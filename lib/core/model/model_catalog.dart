@@ -218,7 +218,7 @@ class MtModelSpec {
 class ModelCatalog {
   ModelCatalog._();
 
-  /// Silero VAD（所有语言包共用，约 630KB）
+  /// Silero VAD（所有语言包共用，约 628KB）
   static const RemoteModelFile sileroVad = RemoteModelFile(
     fileName: 'silero_vad.onnx',
     url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/'
@@ -226,6 +226,24 @@ class ModelCatalog {
     sizeBytes: 643854,
     role: ModelFileRole.vad,
   );
+
+  /// Ten VAD（约 324KB，比 Silero 小一半）
+  ///
+  /// sherpa-onnx 2.x 原生支持的第二套 VAD 后端。特点是 `windowSize` 必须是
+  /// **256**（Silero 是 512），且对轻声 / 短促语音更敏感；但对含 BGM 的
+  /// 素材更容易误触发，所以是可选项而不是默认值。
+  ///
+  /// 直链已实测 HEAD 通（见 HANDOVER 第 5 节）。
+  static const RemoteModelFile tenVad = RemoteModelFile(
+    fileName: 'ten-vad.onnx',
+    url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/'
+        'asr-models/ten-vad.onnx',
+    sizeBytes: 332211,
+    role: ModelFileRole.vad,
+  );
+
+  /// 所有可选 VAD 模型后端（下载页遍历这个列表即可）
+  static const List<RemoteModelFile> vadFiles = [sileroVad, tenVad];
 
   // ---------------------------------------------------------------------------
   // 翻译模型（StreamRevise 流式字幕专用 GGUF）
@@ -507,33 +525,98 @@ class ModelCatalog {
   static List<RemoteModelFile> asrFilesFor(AsrModelVariant variant) =>
       _asrVariants[variant] ?? const [];
 
+  /// VAD 后端枚举名 → 清单里对应的可下载文件
+  ///
+  /// 用字符串而不是 `VadBackend` 枚举做参数，是为了让本文件（模型清单，
+  /// 纯数据层）不反向依赖 `core/audio/vad/vad_types.dart`。
+  /// 传进来的值不认识时退回 Silero，行为与 v1.0 一致。
+  static RemoteModelFile vadFileForBackend(String? backendName) {
+    if (backendName == 'ten') return tenVad;
+    return sileroVad;
+  }
+
   /// 组装一个可下载包
   ///
   /// [withTranslation] 为 true 时附带翻译模型（由 [mtVariant] 决定是哪一份）。
-  /// [withVad] 为 true 时附带 Silero VAD（+约 630KB）。
+  /// [withVad] 为 true 时附带 VAD（+约 630KB / 324KB）。
+  /// [vadBackend] 选哪个 VAD 后端（`'silero'` / `'ten'`），null 或未知值走 Silero。
   static ModelPack pack({
     AsrModelVariant variant = AsrModelVariant.multilingual,
     MtModelVariant mtVariant = MtModelVariant.hyMt3StreamRevise,
     bool withTranslation = true,
     bool withVad = true,
+    String? vadBackend,
   }) {
     final mt = withTranslation ? mtFileFor(mtVariant) : null;
+    final vad = withVad ? vadFileForBackend(vadBackend) : null;
     final files = <RemoteModelFile>[
       ...asrFilesFor(variant),
-      if (withVad) sileroVad,
+      if (vad != null) vad,
       if (mt != null) mt,
     ];
     final parts = <String>[asrVariantLabels[variant] ?? ''];
-    if (withVad) parts.add('VAD');
+    if (vad != null) parts.add(vadBackend == 'ten' ? 'Ten VAD' : 'VAD');
     if (mt != null) parts.add(mtSpec(mtVariant).label);
     return ModelPack(
+      // packId 必须带上 VAD 后端，否则「切后端重下」会被当成同一个包，
+      // 断点续传的 .part 与 packId 归属会串。
       id: '${variant.name}'
-          '${withVad ? '+vad' : ''}'
+          '${withVad ? '+vad-${vadBackend == 'ten' ? 'ten' : 'silero'}' : ''}'
           '${withTranslation ? '+mt-${mtVariant.name}' : ''}',
       label: parts.where((p) => p.isNotEmpty).join(' + '),
       description: asrVariantDetails[variant] ?? '',
       files: files,
       mtSpec: mt == null ? null : mtSpec(mtVariant),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 按需下载（v1.1.0：ASR / VAD / MT 三者独立，不再一键打包）
+  // ---------------------------------------------------------------------------
+
+  /// 只含识别四件套（不含 VAD、不含 MT）
+  ///
+  /// 为什么不再用一个大包：识别模型 60~340MB，VAD 0.3MB，MT 1.0~1.1GB。
+  /// 三者增减互不相干，混在一个包里会出现「只想补下 324KB 的 VAD，
+  /// 却要先点一个「合计约 1.4GB」的按钮」这种荒谬体验。
+  static ModelPack asrOnlyPack({
+    AsrModelVariant variant = AsrModelVariant.multilingual,
+  }) {
+    final files = asrFilesFor(variant);
+    return ModelPack(
+      // packId 必须带 `asr-only`：与整体包区分，否则断点续传的 .part 归属会串
+      id: 'asr-only-${variant.name}',
+      label: asrVariantLabels[variant] ?? variant.name,
+      description: asrVariantDetails[variant] ?? '',
+      files: files,
+    );
+  }
+
+  /// 只含一个 VAD 模型（Silero 或 Ten）
+  static ModelPack vadOnlyPack({String? backendName}) {
+    final file = vadFileForBackend(backendName);
+    final isTen = file.fileName == tenVad.fileName;
+    return ModelPack(
+      id: 'vad-only-${isTen ? 'ten' : 'silero'}',
+      label: isTen ? 'Ten VAD' : 'Silero VAD',
+      description: isTen
+          ? '约 324KB · 对轻声/短促语音更敏感，安静环境更准'
+          : '约 628KB · 通用场景最稳，含背景音乐时误触发少',
+      files: [file],
+    );
+  }
+
+  /// 只含一个翻译权重（StreamRevise 流式版）
+  static ModelPack mtOnlyPack({
+    MtModelVariant mtVariant = MtModelVariant.hyMt3StreamRevise,
+  }) {
+    final spec = mtSpec(mtVariant);
+    return ModelPack(
+      id: 'mt-only-${mtVariant.name}',
+      label: spec.label,
+      description: spec.description,
+      files: [mtFileFor(mtVariant)],
+      mtSpec: spec,
     );
   }
 

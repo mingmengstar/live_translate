@@ -7,8 +7,20 @@ import 'dart:typed_data';
 
 /// VAD 后端类型
 enum VadBackend {
-  /// Silero ONNX 模型（sherpa-onnx，需模型文件）
+  /// Silero ONNX 模型 v4（sherpa-onnx，需模型文件）
   silero,
+
+  /// Ten VAD 模型（sherpa-onnx 2.x 原生支持的第二套后端）
+  ///
+  /// 与 Silero 的区别：
+  /// - `windowSize` 是 **256**（Silero 是 512），即 16ms @16kHz；
+  /// - 模型只有 332KB（`ten-vad.onnx`）/ 129KB（int8），比 Silero 小一半；
+  /// - 对「短促、低能量」的语音更敏感，中文轻声音节召回更好；
+  /// - 但对持续背景音乐更容易误触发，**不适合**看视频时开字幕。
+  ///
+  /// 所以它是「可选项」而不是默认值：安静环境（会议、播客）优先试它，
+  /// 嘈杂或含 BGM 的素材切回 Silero。
+  ten,
 
   /// 自适应能量 VAD（无模型时的兜底，纯 Dart）
   energy,
@@ -54,6 +66,8 @@ String vadBackendToWire(VadBackend backend) {
   switch (backend) {
     case VadBackend.silero:
       return 'silero';
+    case VadBackend.ten:
+      return 'ten';
     case VadBackend.energy:
       return 'energy';
   }
@@ -63,9 +77,46 @@ VadBackend vadBackendFromWire(String value) {
   switch (value) {
     case 'silero':
       return VadBackend.silero;
+    case 'ten':
+      return VadBackend.ten;
     case 'energy':
     default:
       return VadBackend.energy;
+  }
+}
+
+/// 用户可选的 VAD 后端（UI 下拉框用）
+///
+/// 刻意**不包括** [VadBackend.energy]：能量 VAD 是「没有模型时」的自动兜底，
+/// 不是一种用户会主动选择的方案。把它列进选项只会让人误以为它是「轻量版
+/// 好选择」，实际切分精度明显不如两个模型后端。
+const List<VadBackend> kVadSelectableBackends = [
+  VadBackend.silero,
+  VadBackend.ten,
+];
+
+/// 后端显示名
+String vadBackendLabel(VadBackend backend) {
+  switch (backend) {
+    case VadBackend.silero:
+      return 'Silero VAD';
+    case VadBackend.ten:
+      return 'Ten VAD';
+    case VadBackend.energy:
+      return '能量 VAD（兜底）';
+  }
+}
+
+/// 后端一句话说明（UI 展示用）
+String vadBackendDescription(VadBackend backend) {
+  switch (backend) {
+    case VadBackend.silero:
+      return '约 630KB · 通用场景最稳，含背景音乐时误触发少，推荐默认';
+    case VadBackend.ten:
+      return '约 332KB · 对轻声/短促语音更敏感，安静环境（会议、播客）更准；'
+          '含 BGM 的素材易误触发';
+    case VadBackend.energy:
+      return '不需要模型文件，仅按音量判断，切分精度最低';
   }
 }
 
@@ -102,10 +153,23 @@ class VadConfig {
   final int maxBufferFrames;
 
   /// 是否优先尝试 Silero VAD（模型可用时）
+  ///
+  /// 保留这个旧字段是为了不破坏既有测试与调用方；
+  /// 真正决定用哪个后端的是 [preferredBackend]（v1.1.0 起）。
   final bool preferSilero;
+
+  /// 用户显式指定的 VAD 后端
+  ///
+  /// 与 [preferSilero] 的关系：只有当 [preferredBackend] 为 null 时，
+  /// 才回退到旧的「preferSilero → silero / energy」判定。
+  /// 这样既支持「用户明确选 Ten VAD」，又不会让旧代码行为突变。
+  final VadBackend? preferredBackend;
 
   /// Silero 模型路径（null 表示未提供，将直接走能量 VAD）
   final String? sileroModelPath;
+
+  /// Ten VAD 模型路径（null 表示未下载；用户选了 Ten 但没有模型时会降级）
+  final String? tenVadModelPath;
 
   /// Silero 判定阈值
   final double sileroThreshold;
@@ -130,7 +194,9 @@ class VadConfig {
     this.minSpeechFrames = 3,
     this.maxBufferFrames = 300, // 约 9 秒 @ 30ms/帧
     this.preferSilero = true,
+    this.preferredBackend,
     this.sileroModelPath,
+    this.tenVadModelPath,
     this.sileroThreshold = 0.5,
     this.sileroMinSilenceDuration = 0.25,
     this.sileroMinSpeechDuration = 0.25,
@@ -157,7 +223,9 @@ class VadConfig {
     int? minSpeechFrames,
     int? maxBufferFrames,
     bool? preferSilero,
+    VadBackend? preferredBackend,
     String? sileroModelPath,
+    String? tenVadModelPath,
     double? sileroThreshold,
     double? sileroMinSilenceDuration,
     double? sileroMinSpeechDuration,
@@ -175,7 +243,9 @@ class VadConfig {
       minSpeechFrames: minSpeechFrames ?? this.minSpeechFrames,
       maxBufferFrames: maxBufferFrames ?? this.maxBufferFrames,
       preferSilero: preferSilero ?? this.preferSilero,
+      preferredBackend: preferredBackend ?? this.preferredBackend,
       sileroModelPath: sileroModelPath ?? this.sileroModelPath,
+      tenVadModelPath: tenVadModelPath ?? this.tenVadModelPath,
       sileroThreshold: sileroThreshold ?? this.sileroThreshold,
       sileroMinSilenceDuration:
           sileroMinSilenceDuration ?? this.sileroMinSilenceDuration,

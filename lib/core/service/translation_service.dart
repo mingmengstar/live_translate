@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_screen_overlay/flutter_screen_overlay.dart';
 import 'package:live_translate/core/engine/engine.dart';
 import 'package:live_translate/core/audio/audio_capture_service.dart';
+import 'package:live_translate/core/audio/vad/vad_types.dart' as vad;
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/overlay/overlay_controller.dart';
@@ -109,6 +110,46 @@ class TranslationService extends ChangeNotifier {
 
   /// 当前选用的翻译模型
   MtModelVariant get mtModelVariant => _mtModelVariant;
+
+  /// 用户选定的 VAD 后端（v1.1.0）
+  ///
+  /// 只影响「用哪个模型判断有没有人在说话」，不参与喂 ASR 的音频路径。
+  /// 真正生效的后端以 [vadBackendNote] 为准 —— 选中的后端没有模型时
+  /// worker 会降级，并在 note 里写明原因。
+  vad.VadBackend _vadBackend = AppSettingsStore.defaultVadBackend;
+
+  /// 用户选定的 VAD 后端
+  vad.VadBackend get vadBackend => _vadBackend;
+
+  /// 切换 VAD 后端并落盘（真正的重新加载由调用方决定）
+  ///
+  /// 只记录选择，不立即重建 VAD isolate：重建要 8s 超时兜底，
+  /// 在用户点下拉框的瞬间做这件事会让界面卡住。
+  /// 下载页 / 下次 initialize 会按新选择重新启动。
+  Future<void> setVadBackend(vad.VadBackend backend) async {
+    if (_vadBackend == backend) return;
+    _vadBackend = backend;
+    await AppSettingsStore.instance.saveModelChoice(vadBackend: backend);
+    notifyListeners();
+  }
+
+  /// 同时解析 Silero / Ten 两条 VAD 模型路径
+  ///
+  /// 任何一条缺失就给 null（对应后端不可用），绝不抛异常：
+  /// 平台通道在单元测试 / 非 Android 环境不可用，那种情况下必须能让
+  /// 初始化继续走到能量 VAD 兜底，而不是整个流程崩掉。
+  Future<({String? silero, String? ten})> _resolveVadPaths() async {
+    String? silero;
+    String? ten;
+    try {
+      silero = await ModelStorage.instance.resolveSileroVadModelPath();
+      ten = await ModelStorage.instance.resolveTenVadModelPath();
+    } catch (e) {
+      log('[TranslationService] 解析 VAD 模型路径失败: $e',
+          name: 'TranslationService');
+    }
+    return (silero: silero, ten: ten);
+  }
   
   // VAD 后端说明（初始化时写入，UI 可展示「当前用的是 Silero 还是能量 VAD」）
   String? _vadBackendNote;
@@ -248,18 +289,36 @@ class TranslationService extends ChangeNotifier {
     );
 
     // 重新判定模型是否齐全
+    //
+    // ## v1.1.0：不再要求「ASR + MT 全部齐全才往下走」
+    //
+    // 下载已拆成 ASR / VAD / MT 三条独立通道。若这里仍然 `if (!isReady)`
+    // 就提前 return，会出现「用户只下了 VAD（324KB）→ 重载被拦下 →
+    // VAD 永远不生效」，按需下载完全失去意义。
+    //
+    // 现在按「有什么就加载什么」：
+    //   缺 ASR → 不切 ASR，只加载 MT；缺 MT → 反过来；两个都缺 → 只刷 VAD。
     String? engineNote;
-    var modelsReady = false;
+    var asrReady = false;
+    var mtReady = false;
     try {
       final status = await ModelStorage.instance.inspect();
       if (status.hasError) {
         engineNote = '模型检测失败：${status.error}';
-      } else if (status.isReady) {
-        modelsReady = true;
-        engineNote = '模型齐全，正在加载真实引擎';
       } else {
-        engineNote = '模型缺失（${status.presentCount}/${status.totalCount}），'
-            '请先到「模型管理」下载';
+        asrReady = status.asrReady;
+        mtReady = status.mtReady;
+        if (asrReady && mtReady) {
+          engineNote = '模型齐全，正在加载真实引擎';
+        } else if (asrReady || mtReady) {
+          // 部分就绪：说清楚缺什么，同时仍然把已有部分加载起来
+          engineNote = '模型部分就绪（'
+              '${asrReady ? 'ASR 已装' : 'ASR 缺失'} / '
+              '${mtReady ? 'MT 已装' : 'MT 缺失'}），按已装组件加载';
+        } else {
+          engineNote = '模型缺失（${status.presentCount}/${status.totalCount}），'
+              '请先到「模型管理」下载';
+        }
       }
     } catch (e) {
       engineNote = '模型检测异常：$e';
@@ -267,62 +326,64 @@ class TranslationService extends ChangeNotifier {
           name: 'TranslationService');
     }
 
-    if (!modelsReady) {
-      _engineNote = engineNote;
-      _updateStatus('等待模型');
-      _lastError = null;
-      notifyListeners();
-      return false;
-    }
-
     var asrOk = false;
     var mtOk = false;
 
-    asrOk = await _engineManager.switchASREngine(
-      engineId: SherpaASREngine.kEngineId,
-      config: {'language': _asrLanguage},
-    );
-    if (!asrOk) {
-      final reason = _summarizeReason(_engineManager.lastASRError);
-      engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
+    if (asrReady) {
+      asrOk = await _engineManager.switchASREngine(
+        engineId: SherpaASREngine.kEngineId,
+        config: {'language': _asrLanguage},
+      );
+      if (!asrOk) {
+        final reason = _summarizeReason(_engineManager.lastASRError);
+        engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
+      }
     }
 
-    mtOk = await _engineManager.switchMTEngine(
-      engineId: LlamaMTEngine.kEngineId,
-      config: {
-        'sourceLang': _mtSourceLang,
-        'targetLang': _mtTargetLang,
-        'promptStyle': _currentMtPromptStyleName,
-      },
-    );
-    if (!mtOk) {
-      final reason = _summarizeReason(_engineManager.lastMTError);
-      engineNote = '真实 MT 加载失败${reason == null ? '' : '（$reason）'}';
+    if (mtReady) {
+      mtOk = await _engineManager.switchMTEngine(
+        engineId: LlamaMTEngine.kEngineId,
+        config: {
+          'sourceLang': _mtSourceLang,
+          'targetLang': _mtTargetLang,
+          'promptStyle': _currentMtPromptStyleName,
+        },
+      );
+      if (!mtOk) {
+        final reason = _summarizeReason(_engineManager.lastMTError);
+        engineNote = '真实 MT 加载失败${reason == null ? '' : '（$reason）'}';
+      }
     }
 
     _engineNote = engineNote;
 
-    // VAD 模型可能是这次刚下的：重新解析一次路径
+    // VAD 模型可能是这次刚下的：重新解析路径后重新起 VAD isolate
     try {
-      final vadPath = await ModelStorage.instance.resolveVadModelPath();
-      _vadBackendNote = vadPath == null
-          ? '未提供 Silero 模型，使用能量 VAD'
-          : 'Silero VAD 可用';
+      final paths = await _resolveVadPaths();
       await _audioCapture.initialize(
-        sileroModelPath: vadPath,
+        sileroModelPath: paths.silero,
+        tenVadModelPath: paths.ten,
+        preferredBackend: _vadBackend,
         onAudioChunk: _onAudioChunk,
       );
+      _vadBackendNote = _audioCapture.vadBackendNote;
     } catch (e) {
       log('[TranslationService] 重载 VAD 失败: $e', name: 'TranslationService');
     }
 
+    // 返回值语义保持「是否完整可用」：缺任一组件都算没跑通完整链路。
+    // 但这不影响上面已经逐个加载成功的部分（比如只装了 ASR 时 ASR 已在跑）。
     final ok = asrOk && mtOk;
     if (ok) {
       _updateStatus('引擎就绪（真实引擎）');
       _lastError = null;
+    } else if (!asrReady && !mtReady) {
+      // 一个组件都没有：是「还没准备好」，不是「失败」
+      _updateStatus('等待模型');
+      _lastError = null;
     } else {
       _lastError = engineNote;
-      _updateStatus('初始化失败');
+      _updateStatus('部分组件未加载');
     }
     notifyListeners();
 
@@ -477,6 +538,7 @@ class TranslationService extends ChangeNotifier {
     _mtSourceLang = AppSettingsStore.instance.mtSourceLang;
     _mtTargetLang = AppSettingsStore.instance.mtTargetLang;
     _mtModelVariant = AppSettingsStore.instance.mtVariant;
+    _vadBackend = AppSettingsStore.instance.vadBackend;
 
     // 注册真实引擎（需要模型文件；initialize 失败会被 EngineManager 捕获）
     _engineManager.registerASREngine(
@@ -547,25 +609,20 @@ class TranslationService extends ChangeNotifier {
     _engineNote = engineNote;
     // 初始化音频捕获服务
     //
-    // 必须先解析 Silero VAD 模型路径再传进去，否则 VAD 会永远走能量后端：
-    // 下游 vad_types.dart 的 sileroModelPath 为 null 时，
-    // vad_isolate_worker.dart 的 `preferSilero && sileroModelPath != null`
-    // 永远不成立，模型哪怕下载好了也不会被加载。
-    // resolveVadModelPath() 在模型缺失时返回 null，此时自动降级能量 VAD，
-    // 不阻塞主流程。
-    String? vadModelPath;
-    try {
-      vadModelPath = await ModelStorage.instance.resolveVadModelPath();
-    } catch (e) {
-      // 平台通道不可用（单元测试 / 非 Android 环境）时不要中断初始化
-      log(
-        '[TranslationService] resolveVadModelPath 失败: $e',
-        name: 'TranslationService',
-      );
-    }
+    // 必须把**两条**模型路径都解析出来再传进去：
+    //
+    // - 只传 `sileroModelPath` 时，用户选了 Ten VAD 也永远跑 Silero；
+    // - 只传一条时，worker 的降级链（先试另一个模型后端，再退能量 VAD）
+    //   中间那一步永远落空 —— 直接退到能量 VAD 会让「切分变差」无法归因。
+    //
+    // 路径解析失败（平台通道不可用 / 单元测试环境）不中断初始化：
+    // 两条都为 null 时 worker 自动用能量 VAD 兜底。
+    final vadPaths = await _resolveVadPaths();
 
     await _audioCapture.initialize(
-      sileroModelPath: vadModelPath,
+      sileroModelPath: vadPaths.silero,
+      tenVadModelPath: vadPaths.ten,
+      preferredBackend: _vadBackend,
       onAudioChunk: _onAudioChunk,
     );
 
@@ -573,7 +630,8 @@ class TranslationService extends ChangeNotifier {
     _vadBackendNote = _audioCapture.vadBackendNote;
     log(
       '[TranslationService] VAD 后端=${_audioCapture.vadBackend} '
-      'model=$vadModelPath note=$_vadBackendNote',
+      'silero=${vadPaths.silero != null} ten=${vadPaths.ten != null} '
+      'prefer=${_vadBackend.name} note=$_vadBackendNote',
       name: 'TranslationService',
     );
 

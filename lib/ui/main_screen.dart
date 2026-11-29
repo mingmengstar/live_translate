@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:live_translate/core/engine/engine.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
+import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/overlay/overlay_controller.dart';
 import 'package:live_translate/core/overlay/overlay_settings.dart';
@@ -1130,8 +1131,106 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             },
             onChanged: (engineId) => service.switchMTEngine(engineId),
           ),
+
+          const Divider(color: Colors.white10, height: 24),
+
+          // VAD 后端选择（v1.1.0）
+          //
+          // ## 为什么用 Chip 而不是 DropdownButton
+          //
+          // ① 选项只有两个，点一下就切，下拉框反而多一步；
+          // ② `ui_regression_test.dart` 把 `DropdownButton<String>` 的数量
+          //    锁死为 3（三个语言下拉框），新增一个下拉框会直接让守护测试红。
+          //    这里用 Chip 既避免破守护，也不和「语言下拉框」的样式混淆。
+          //
+          // ## 切换是「记下选择」而不是「立即重建」
+          //
+          // 重建 VAD isolate 有 8s 超时兜底，在点按钮的瞬间做会让界面卡住。
+          // 选择会落盘，下次 initialize / 下载完成后 reloadEngines 时生效。
+          _buildVadBackendSelector(service),
         ],
       ),
+    );
+  }
+
+  /// VAD 后端选择器（Silero / Ten）
+  ///
+  /// 只列出 [kVadSelectableBackends]：能量 VAD 是「两个模型都没有」时的
+  /// 自动兜底，不应该让用户主动选它 —— 它的切分精度差一个量级，
+  /// 摆进选项只会让人误以为它是「轻量版好选择」。
+  Widget _buildVadBackendSelector(TranslationService service) {
+    final selected = service.vadBackend;
+    // 实际生效的后端以 note 为准：选了 Ten 但没下 Ten 时会降级，
+    // 这里必须把降级结论显式展示，否则用户会以为「切了没反应」。
+    final note = service.vadBackendNote;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'VAD 后端',
+          style: TextStyle(
+            color: Colors.grey[400],
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '判断「现在有没有人在说话」的模型。不参与喂给识别引擎的音频路径。',
+          style: TextStyle(
+            color: Colors.grey[600],
+            fontSize: 11,
+            height: 1.5,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: kVadSelectableBackends.map((backend) {
+            final isSelected = backend == selected;
+            return FilterChip(
+              label: Text(
+                vadBackendLabel(backend),
+                style: TextStyle(
+                  color: isSelected ? Colors.white : Colors.grey[300],
+                  fontSize: 13,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+              selected: isSelected,
+              onSelected: (_) => service.setVadBackend(backend),
+              selectedColor: Colors.teal.withValues(alpha: 0.3),
+              checkmarkColor: Colors.tealAccent,
+              backgroundColor: const Color(0xFF2A2A2A),
+              side: BorderSide(
+                color: isSelected ? Colors.tealAccent : Colors.white10,
+                width: 1.5,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          vadBackendDescription(selected),
+          style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+        ),
+        if (note != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            '当前实际：$note',
+            style: TextStyle(
+              color: Colors.tealAccent.withValues(alpha: 0.75),
+              fontSize: 10,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ],
     );
   }
 

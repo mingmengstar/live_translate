@@ -70,8 +70,15 @@ class ModelStatus {
       _matches('joiner') &&
       _matches('tokens');
 
-  /// VAD 模型是否齐全（缺失时可降级到能量 VAD，不阻塞主流程）
-  bool get vadReady => presentFiles.contains(ModelStorage.vadFileName);
+  /// 是否装了 Silero VAD 模型
+  bool get hasSileroVad =>
+      presentFiles.contains(ModelStorage.sileroVadFileName);
+
+  /// 是否装了 Ten VAD 模型
+  bool get hasTenVad => presentFiles.contains(ModelStorage.tenVadFileName);
+
+  /// VAD 模型是否齐全（**任一**后端即可；缺失时可降级到能量 VAD，不阻塞主流程）
+  bool get vadReady => hasSileroVad || hasTenVad;
 
   /// MT 权重是否存在（任意 .gguf 都算）
   bool get mtReady => presentFiles.any(ModelStorage.isMtFileName);
@@ -112,8 +119,17 @@ class ModelStorage {
   /// SharedPreferences 中保存自定义目录的键
   static const String prefsCustomPathKey = 'models.custom_directory';
 
-  /// VAD 固定文件名（Silero 官方名，不做变体）
-  static const String vadFileName = 'silero_vad.onnx';
+  /// Silero VAD 固定文件名（官方名，不做变体）
+  static const String sileroVadFileName = 'silero_vad.onnx';
+
+  /// Ten VAD 固定文件名（sherpa-onnx 官方发布名，332KB）
+  ///
+  /// v1.1.0 起 VAD 有两个可选后端，落盘文件名各不相同，检测必须同时认。
+  /// 只认 Silero 的旧实现会让「下载了 Ten VAD」被判定成「没有 VAD」。
+  static const String tenVadFileName = 'ten-vad.onnx';
+
+  /// 旧名兼容：指向 Silero（历史代码 / 测试仍在用）
+  static const String vadFileName = sileroVadFileName;
 
   /// 用户自定义的模型目录（null 表示用默认私有目录）
   String? _customPath;
@@ -159,6 +175,10 @@ class ModelStorage {
   static bool isAsrFileName(String fileName) =>
       asrRoles.any((role) => matchRole(fileName, role));
 
+  /// 是否为 VAD 模型文件（Silero / Ten 都算）
+  static bool isVadFileName(String fileName) =>
+      vadFileNames.contains(fileName.toLowerCase());
+
   /// 是否为 MT 权重
   static bool isMtFileName(String fileName) =>
       fileName.toLowerCase().endsWith('.gguf');
@@ -174,7 +194,10 @@ class ModelStorage {
     'tokens.txt',
   ];
 
-  static const List<String> vadFileNames = [vadFileName];
+  static const List<String> vadFileNames = [
+    sileroVadFileName,
+    tenVadFileName,
+  ];
 
   static const List<String> mtFileNames = [
     'hy-mt3-1.8b-stream-revise-q4_k_m.gguf',
@@ -204,8 +227,8 @@ class ModelStorage {
       kind: ModelKind.asr,
     ),
     ModelFileSpec(
-      fileName: vadFileName,
-      label: 'Silero VAD（可选，缺失则用能量检测）',
+      fileName: sileroVadFileName,
+      label: 'VAD 模型（Silero / Ten 任一，可选，缺失则用能量检测）',
       kind: ModelKind.vad,
     ),
     ModelFileSpec(
@@ -304,8 +327,10 @@ class ModelStorage {
           final name = entity.uri.pathSegments.last;
           if (name.startsWith('.')) continue;
           final lower = name.toLowerCase();
-          final relevant =
-              isAsrFileName(name) || isMtFileName(name) || lower == vadFileName;
+          final relevant = isAsrFileName(name) ||
+              isMtFileName(name) ||
+              lower == sileroVadFileName ||
+              lower == tenVadFileName;
           if (!relevant) continue;
           try {
             final length = await entity.length();
@@ -343,11 +368,30 @@ class ModelStorage {
     return '${status.directoryPath}${Platform.pathSeparator}$name';
   }
 
-  /// 查找 VAD 模型绝对路径
-  Future<String?> resolveVadModelPath() async {
+  /// 查找 Silero VAD 模型绝对路径（缺失返回 null）
+  Future<String?> resolveSileroVadModelPath() async {
     final status = await inspect();
-    if (status.hasError || !status.vadReady) return null;
-    return '${status.directoryPath}${Platform.pathSeparator}$vadFileName';
+    if (status.hasError || !status.hasSileroVad) return null;
+    return '${status.directoryPath}${Platform.pathSeparator}$sileroVadFileName';
+  }
+
+  /// 查找 Ten VAD 模型绝对路径（缺失返回 null）
+  Future<String?> resolveTenVadModelPath() async {
+    final status = await inspect();
+    if (status.hasError || !status.hasTenVad) return null;
+    return '${status.directoryPath}${Platform.pathSeparator}$tenVadFileName';
+  }
+
+  /// 查找 VAD 模型绝对路径（兼容旧调用方）
+  ///
+  /// 优先 Silero，没有再看 Ten。**新代码应当分别解析两个后端**
+  /// （[resolveSileroVadModelPath] / [resolveTenVadModelPath]），把两条路径
+  /// 都交给 `VadConfig`，由 worker 按用户选择决定用哪个、以及降级链怎么走。
+  /// 只取一条会让「用户选了 Ten 但只装了 Silero」这种组合失去降级能力。
+  Future<String?> resolveVadModelPath() async {
+    final silero = await resolveSileroVadModelPath();
+    if (silero != null) return silero;
+    return resolveTenVadModelPath();
   }
 
   /// 查找 MT 权重绝对路径

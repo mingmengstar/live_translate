@@ -1,7 +1,9 @@
-/// 模型管理 / 导入 / 一键下载页
+/// 模型管理 / 导入 / 按需下载页
 ///
 /// 本页提供三条互补的路径：
-/// 1. **一键下载**：按语种选择模型包，自动下载全部必要组件并做 SHA-256 校验；
+/// 1. **按需下载**：识别 / VAD / 翻译三张独立卡片，各自一个按钮，
+///    体积差三个数量级（165MB~340MB / 324KB~628KB / 1.0~1.1GB），
+///    不应强迫用户为了补 324KB 而点一个 1.4GB 的按钮；
 /// 2. **自由目录**：模型目录不再固定，用户可选任意文件夹（含 SD 卡 / 下载目录）；
 /// 3. **手动放置**：给习惯 ADB / 文件管理器的用户保留说明。
 ///
@@ -14,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/model/model_loader.dart';
 import 'package:live_translate/core/model/model_storage.dart';
@@ -37,11 +40,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 当前选择的翻译模型
   MtModelVariant _mtVariant = MtModelVariant.hyMt3StreamRevise;
 
-  /// 是否附带翻译模型
-  bool _withTranslation = true;
-
   /// 是否附带 VAD
   bool _withVad = true;
+
+  /// 下载哪个 VAD 后端（Silero / Ten）
+  VadBackend _vadBackend = AppSettingsStore.defaultVadBackend;
 
   /// 下载中
   bool _downloading = false;
@@ -74,6 +77,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       _variant = store.asrVariant;
       _mtVariant = store.mtVariant;
       _withVad = store.withVad;
+      _vadBackend = store.vadBackend;
     });
   }
 
@@ -272,18 +276,19 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // 一键下载
+  // 下载（ASR / VAD / MT 三条独立通道）
+  //
+  // v1.1.0：用户明确要求「三者分开下载、可自由组合」。三个包体积差三个数量级
+  // （324KB / 165MB / 1.1GB），混在一个按钮里会让「只想补下 VAD」变成
+  // 「点一个合计约 1.4GB 的按钮」。
   // ---------------------------------------------------------------------------
 
-  Future<void> _startDownload() async {
+  /// 下载指定的包
+  ///
+  /// 三条通道共用这一个入口：确认弹窗、进度、取消、热重载全部一致，
+  /// 避免三份几乎相同的代码在改一边时忘记另一边。
+  Future<void> _startDownload(ModelPack pack) async {
     if (_downloading) return;
-
-    final pack = ModelCatalog.pack(
-      variant: _variant,
-      mtVariant: _mtVariant,
-      withTranslation: _withTranslation,
-      withVad: _withVad,
-    );
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -335,6 +340,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       asrVariant: _variant,
       mtVariant: _mtVariant,
       withVad: _withVad,
+      vadBackend: _vadBackend,
     ));
 
     final loader = ModelLoader();
@@ -374,7 +380,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   content: Text(last.fatalError!),
                   action: SnackBarAction(
                     label: '重试',
-                    onPressed: _startDownload,
+                    onPressed: () => _startDownload(pack),
                   ),
                 ),
               );
@@ -506,12 +512,21 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     } else if (!status.hasAnyAsrFile && !status.mtReady) {
       accent = Colors.orangeAccent;
       title = '尚未安装模型';
-      subtitle = '尚未安装任何模型，请在下方一键下载后才能开始翻译';
+      subtitle = '尚未安装任何模型。下方三张卡片可分别下载识别 / VAD / 翻译模型，'
+          '三者可以只装其中一项。';
     } else {
       accent = Colors.orangeAccent;
       title = '模型不完整';
-      subtitle = '已检测 ${status.presentCount} 个相关文件，'
-          '还缺必要组件（识别四件套 + 翻译权重）';
+      // v1.1.0：三个组件独立下载，必须逐项说明缺什么，
+      // 不能只报一个「已检测 N 个文件」——用户无法据此判断该点哪个按钮。
+      final missing = <String>[
+        if (!status.asrReady) '识别模型',
+        if (!status.mtReady) '翻译模型',
+      ];
+      subtitle = missing.isEmpty
+          ? '已检测 ${status.presentCount} 个相关文件'
+          : '已检测 ${status.presentCount} 个相关文件，'
+              '还缺 ${missing.join(' 与 ')}。可以只补缺的那一项。';
     }
 
     return Container(
@@ -558,7 +573,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                     if (status.asrReady)
                       _miniBadge('ASR', Colors.greenAccent),
                     if (status.mtReady) _miniBadge('MT', Colors.greenAccent),
-                    if (status.vadReady) _miniBadge('VAD', Colors.blueAccent),
+                    if (status.hasSileroVad)
+                      _miniBadge('Silero', Colors.blueAccent),
+                    if (status.hasTenVad) _miniBadge('Ten', Colors.tealAccent),
                   ],
                 ),
             ],
@@ -588,56 +605,40 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     );
   }
 
-  /// 一键下载卡片
-  Widget _buildDownloadCard() {
-    final pack = ModelCatalog.pack(
-      variant: _variant,
-      mtVariant: _mtVariant,
-      withTranslation: _withTranslation,
-      withVad: _withVad,
-    );
-    final progress = _progress;
+  // ---------------------------------------------------------------------------
+  // 三块独立下载卡片（ASR / VAD / MT）
+  //
+  // 用户要求：三者分开下载、可自由组合。所以每块卡片自带选择器与下载按钮，
+  // 不再有「一键装齐」的入口（那个入口已沉到 `ModelCatalog.pack()`，
+  // 仍保留给测试与旧调用方）。
+  // ---------------------------------------------------------------------------
 
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Colors.blue.withValues(alpha: 0.12),
-            const Color(0xFF1E1E1E),
-          ],
-        ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.blue.withValues(alpha: 0.25)),
-      ),
+  Widget _buildDownloadCard() {
+    return Column(
+      children: [
+        _buildAsrDownloadCard(),
+        const SizedBox(height: 12),
+        _buildVadDownloadCard(),
+        const SizedBox(height: 12),
+        _buildMtDownloadCard(),
+      ],
+    );
+  }
+
+  /// 识别模型下载卡片
+  Widget _buildAsrDownloadCard() {
+    final pack = ModelCatalog.asrOnlyPack(variant: _variant);
+    final done = _status?.asrReady ?? false;
+
+    return _downloadCardShell(
+      accent: Colors.blue,
+      icon: Icons.record_voice_over_rounded,
+      title: '识别模型',
+      subtitle: '把声音转成文字。缺这个就什么都做不了，体积 60~340MB。',
+      done: done,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(Icons.cloud_download_rounded, size: 18, color: Colors.blue[300]),
-              const SizedBox(width: 8),
-              const Text(
-                '一键下载必要组件',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '一次装齐识别模型、语音活动检测与翻译模型。'
-            '若只想先试用，可关掉「翻译模型」只下识别部分。',
-            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
-          ),
-          const SizedBox(height: 14),
-
-          // 语种选择
           Text(
             '识别语种',
             style: TextStyle(color: Colors.grey[400], fontSize: 12),
@@ -673,150 +674,270 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             ModelCatalog.asrVariantDetails[_variant] ?? '',
             style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
           ),
+          const SizedBox(height: 10),
+          _buildSizeLine(pack),
 
           const SizedBox(height: 12),
-
-          // 可选组件
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: _withVad,
-            onChanged: _downloading
-                ? null
-                : (v) => setState(() => _withVad = v),
-            title: Text(
-              '语音活动检测（Silero VAD）',
-              style: TextStyle(color: Colors.grey[300], fontSize: 12),
-            ),
-            subtitle: Text(
-              '约 629KB。装它能减少静音段的无效识别；不装则自动用能量检测兜底。',
-              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
-            ),
-            activeThumbColor: Colors.blue,
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            value: _withTranslation,
-            onChanged: _downloading
-                ? null
-                : (v) => setState(() => _withTranslation = v),
-            title: Text(
-              '翻译模型（${ModelCatalog.mtSpec(_mtVariant).label}）',
-              style: TextStyle(color: Colors.grey[300], fontSize: 12),
-            ),
-            subtitle: Text(
-              '${ModelCatalog.mtSpec(_mtVariant).description}'
-              '不装则只能看到原文，无法翻译。',
-              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
-            ),
-            activeThumbColor: Colors.blue,
-          ),
-
-          // 翻译模型选择：不同模型的体积/质量/内存需求差 10 倍，
-          // 必须让用户自己选，不能写死一个。
-          if (_withTranslation) ...[
-            const SizedBox(height: 4),
-            Text(
-              '翻译模型',
-              style: TextStyle(color: Colors.grey[400], fontSize: 12),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: MtModelVariant.values.map((v) {
-                final selected = v == _mtVariant;
-                final spec = ModelCatalog.mtSpec(v);
-                return ChoiceChip(
-                  label: Text(
-                    spec.label,
-                    style: TextStyle(
-                      color: selected ? Colors.white : Colors.grey[300],
-                      fontSize: 11,
-                    ),
-                  ),
-                  selected: selected,
-                  onSelected: _downloading
-                      ? null
-                      : (_) => setState(() => _mtVariant = v),
-                  selectedColor: Colors.purple.withValues(alpha: 0.35),
-                  backgroundColor: const Color(0xFF2A2A2A),
-                  side: BorderSide(
-                    color: selected ? Colors.purpleAccent : Colors.white10,
-                  ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              ModelCatalog.mtSpec(_mtVariant).description,
-              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
-            ),
-          ],
-
-          const SizedBox(height: 8),
-
-          // 体积汇总
-          Row(
-            children: [
-              Icon(Icons.data_usage_rounded, size: 14, color: Colors.grey[500]),
-              const SizedBox(width: 6),
-              Text(
-                '合计约 ${pack.totalSizeLabel} · ${pack.files.length} 个文件',
-                style: TextStyle(
-                  color: Colors.grey[400],
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 14),
-
-          // 进度 / 按钮
-          if (progress != null && (_downloading || progress.isFinished)) ...[
-            _buildProgress(progress),
-            const SizedBox(height: 12),
-          ],
-
-          SizedBox(
-            width: double.infinity,
-            height: 46,
-            child: _downloading
-                ? OutlinedButton.icon(
-                    onPressed: _cancelDownload,
-                    icon: const Icon(Icons.stop_rounded, size: 18),
-                    label: const Text('取消下载'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.orangeAccent,
-                      side: BorderSide(
-                        color: Colors.orangeAccent.withValues(alpha: 0.5),
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  )
-                : FilledButton.icon(
-                    onPressed: _startDownload,
-                    icon: const Icon(Icons.download_rounded, size: 18),
-                    label: Text(
-                      progress != null && progress.isCancelled
-                          ? '继续下载'
-                          : '下载并安装',
-                    ),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.blue,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  ),
-          ),
+          _buildDownloadButton(pack, accent: Colors.blue),
         ],
       ),
+    );
+  }
+
+  /// VAD 模型下载卡片
+  Widget _buildVadDownloadCard() {
+    final pack = ModelCatalog.vadOnlyPack(backendName: _vadBackend.name);
+    final status = _status;
+    final installed = _vadBackend == VadBackend.ten
+        ? (status?.hasTenVad ?? false)
+        : (status?.hasSileroVad ?? false);
+
+    return _downloadCardShell(
+      accent: Colors.teal,
+      icon: Icons.graphic_eq_rounded,
+      title: 'VAD 模型',
+      subtitle: '只用于「有没有人在说话」的状态指示，不参与识别路径。约 324KB ~ 628KB。',
+      done: installed,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'VAD 后端',
+            style: TextStyle(color: Colors.grey[400], fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: kVadSelectableBackends.map((backend) {
+              final selected = backend == _vadBackend;
+              return ChoiceChip(
+                label: Text(
+                  vadBackendLabel(backend),
+                  style: TextStyle(
+                    color: selected ? Colors.white : Colors.grey[300],
+                    fontSize: 11,
+                  ),
+                ),
+                selected: selected,
+                onSelected: _downloading
+                    ? null
+                    : (_) => setState(() => _vadBackend = backend),
+                selectedColor: Colors.teal.withValues(alpha: 0.35),
+                backgroundColor: const Color(0xFF2A2A2A),
+                side: BorderSide(
+                  color: selected ? Colors.tealAccent : Colors.white10,
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            vadBackendDescription(_vadBackend),
+            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+          ),
+          const SizedBox(height: 10),
+          _buildSizeLine(pack),
+
+          const SizedBox(height: 12),
+          _buildDownloadButton(pack, accent: Colors.teal),
+        ],
+      ),
+    );
+  }
+
+  /// 翻译模型下载卡片
+  Widget _buildMtDownloadCard() {
+    final pack = ModelCatalog.mtOnlyPack(mtVariant: _mtVariant);
+    final status = _status;
+    // 「已装」要按当前选的变体判断，不能用 mtReady：
+    // 目录里有 Hy-MT2 不代表用户选的 Hy-MT3 已下好。
+    final expected = ModelCatalog.mtFileFor(_mtVariant).fileName;
+    final installed = status?.presentFiles.contains(expected) ?? false;
+
+    return _downloadCardShell(
+      accent: Colors.purple,
+      icon: Icons.translate_rounded,
+      title: '翻译模型',
+      subtitle: '把识别结果译成目标语言。没有它只能看原文。约 1.0~1.1GB，需 2GB 可用内存。',
+      done: installed,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '翻译模型',
+            style: TextStyle(color: Colors.grey[400], fontSize: 12),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: MtModelVariant.values.map((v) {
+              final selected = v == _mtVariant;
+              final spec = ModelCatalog.mtSpec(v);
+              return ChoiceChip(
+                label: Text(
+                  spec.label,
+                  style: TextStyle(
+                    color: selected ? Colors.white : Colors.grey[300],
+                    fontSize: 11,
+                  ),
+                ),
+                selected: selected,
+                onSelected: _downloading
+                    ? null
+                    : (_) => setState(() => _mtVariant = v),
+                selectedColor: Colors.purple.withValues(alpha: 0.35),
+                backgroundColor: const Color(0xFF2A2A2A),
+                side: BorderSide(
+                  color: selected ? Colors.purpleAccent : Colors.white10,
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            ModelCatalog.mtSpec(_mtVariant).description,
+            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+          ),
+          const SizedBox(height: 10),
+          _buildSizeLine(pack),
+
+          const SizedBox(height: 12),
+          _buildDownloadButton(pack, accent: Colors.purple),
+        ],
+      ),
+    );
+  }
+
+  /// 三张卡片共用的外壳（边框色、已就绪徽章、标题行）
+  Widget _downloadCardShell({
+    required Color accent,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool done,
+    required Widget child,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            accent.withValues(alpha: 0.12),
+            const Color(0xFF1E1E1E),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: done
+              ? Colors.greenAccent.withValues(alpha: 0.45)
+              : accent.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (done) _miniBadge('已装', Colors.greenAccent),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
+          ),
+          const SizedBox(height: 14),
+          child,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSizeLine(ModelPack pack) {
+    return Row(
+      children: [
+        Icon(Icons.data_usage_rounded, size: 14, color: Colors.grey[500]),
+        const SizedBox(width: 6),
+        Text(
+          '约 ${pack.totalSizeLabel} · ${pack.files.length} 个文件',
+          style: TextStyle(
+            color: Colors.grey[400],
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 下载按钮 + 进度
+  ///
+  /// 进度只显示在「当前正在下的那个包」上：三张卡片共用一个 `_progress`，
+  /// 靠 packId 判断归属。不判断的话，下 ASR 时 VAD 卡片也会跳出进度条，
+  /// 用户会以为两个在同时下。
+  Widget _buildDownloadButton(ModelPack pack, {required Color accent}) {
+    final progress = _progress;
+    final isThisPack = progress != null && progress.packId == pack.id;
+    final running = _downloading && isThisPack;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (isThisPack && (_downloading || progress.isFinished)) ...[
+          _buildProgress(progress),
+          const SizedBox(height: 12),
+        ],
+        SizedBox(
+          width: double.infinity,
+          height: 46,
+          child: _downloading
+              ? OutlinedButton.icon(
+                  onPressed: _cancelDownload,
+                  icon: const Icon(Icons.stop_rounded, size: 18),
+                  label: Text(running ? '取消下载' : '先取消当前下载'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.orangeAccent,
+                    side: BorderSide(
+                      color: Colors.orangeAccent.withValues(alpha: 0.5),
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                )
+              : FilledButton.icon(
+                  onPressed: () => _startDownload(pack),
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: Text(
+                    isThisPack && progress.isCancelled
+                        ? '继续下载'
+                        : '下载并安装',
+                  ),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+        ),
+      ],
     );
   }
 
@@ -1083,8 +1204,14 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             status: status,
           ),
           _buildRoleRow(
-            role: ModelStorage.vadFileName,
+            role: ModelStorage.sileroVadFileName,
             label: 'Silero VAD',
+            status: status,
+            optional: true,
+          ),
+          _buildRoleRow(
+            role: ModelStorage.tenVadFileName,
+            label: 'Ten VAD',
             status: status,
             optional: true,
           ),
@@ -1130,8 +1257,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     bool exists;
     bool ready;
 
-    if (role == ModelStorage.vadFileName) {
-      exists = status?.vadReady ?? false;
+    if (role == ModelStorage.sileroVadFileName) {
+      exists = status?.hasSileroVad ?? false;
+      ready = exists;
+    } else if (role == ModelStorage.tenVadFileName) {
+      exists = status?.hasTenVad ?? false;
       ready = exists;
     } else if (role == '.gguf') {
       exists = status?.mtReady ?? false;
@@ -1225,6 +1355,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               'adb push joiner.onnx   <目录>/\n'
               'adb push tokens.txt    <目录>/\n'
               'adb push silero_vad.onnx <目录>/\n'
+              'adb push ten-vad.onnx    <目录>/\n'
               'adb push *.gguf         <目录>/',
               style: TextStyle(
                 color: Colors.greenAccent,

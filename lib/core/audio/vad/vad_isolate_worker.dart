@@ -26,7 +26,7 @@ library live_translate.core.audio.vad.vad_isolate_worker;
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'silero_vad_backend.dart';
+import 'model_vad_backend.dart';
 import 'vad_detector.dart';
 import 'vad_segmenter.dart';
 import 'vad_types.dart';
@@ -102,7 +102,7 @@ class _VadWorkerState {
   final VadConfig _config;
 
   VadDetector? _energy;
-  SileroVadBackend? _silero;
+  ModelVadBackend? _modelVad;
   VadSegmenter? _segmenter;
   VadBackend _backend = VadBackend.energy;
 
@@ -134,6 +134,8 @@ class _VadWorkerState {
     }
 
     final modelPath = m['sileroModelPath'];
+    final tenPath = m['tenVadModelPath'];
+    final backendWire = m['preferredBackend'];
     return VadConfig(
       sampleRate: i('sampleRate', 16000),
       frameDurationMs: i('frameDurationMs', 30),
@@ -145,8 +147,13 @@ class _VadWorkerState {
       minSpeechFrames: i('minSpeechFrames', 3),
       maxBufferFrames: i('maxBufferFrames', 300),
       preferSilero: b('preferSilero', true),
+      // 显式指定的后端：null 表示走旧逻辑（preferSilero ? silero : energy）
+      preferredBackend: backendWire is String && backendWire.isNotEmpty
+          ? vadBackendFromWire(backendWire)
+          : null,
       sileroModelPath:
           modelPath is String && modelPath.isNotEmpty ? modelPath : null,
+      tenVadModelPath: tenPath is String && tenPath.isNotEmpty ? tenPath : null,
       sileroThreshold: d('sileroThreshold', 0.5),
       sileroMinSilenceDuration: d('sileroMinSilenceDuration', 0.25),
       sileroMinSpeechDuration: d('sileroMinSpeechDuration', 0.25),
@@ -154,30 +161,75 @@ class _VadWorkerState {
     );
   }
 
+  /// 选择并加载后端
+  ///
+  /// ## 降级顺序（v1.1.0）
+  ///
+  /// ```text
+  /// 用户指定 Ten  → ten 可用 ? ten : (silero 可用 ? silero : energy)
+  /// 用户指定 Silero → silero 可用 ? silero : (ten 可用 ? ten : energy)
+  /// 未指定（旧调用方）→ preferSilero ? silero : energy
+  /// ```
+  ///
+  /// 为什么「指定的后端不可用时要试另一个」而不是直接降级到能量 VAD：
+  /// 用户选 Ten 的真实意图是「换个模型后端试试」，而不是「退回纯音量判定」。
+  /// 能量 VAD 的切分精度差一个量级，一旦退到那里，用户看到的症状
+  /// （句子被切碎 / 整段不切）和他换后端想解决的问题混在一起，无法归因。
+  /// 所以只要还有一个模型后端能用，就先用它，并在 note 里说明降级原因。
   void _boot() {
     var note = '';
 
-    // 1) 优先 Silero（需模型路径 + 原生绑定可用）
-    if (_config.preferSilero && _config.sileroModelPath != null) {
-      _silero = SileroVadBackend.tryCreate(
-        modelPath: _config.sileroModelPath!,
+    final sileroPath = _config.sileroModelPath;
+    final tenPath = _config.tenVadModelPath;
+
+    /// 按后端创建，失败返回 null
+    ModelVadBackend? create(VadBackend backend) {
+      final path = backend == VadBackend.ten ? tenPath : sileroPath;
+      if (path == null || path.isEmpty) return null;
+      return ModelVadBackend.tryCreate(
+        backend: backend,
+        modelPath: path,
         sampleRate: _config.sampleRate,
         threshold: _config.sileroThreshold,
         minSilenceDuration: _config.sileroMinSilenceDuration,
         minSpeechDuration: _config.sileroMinSpeechDuration,
         maxSpeechDuration: _config.sileroMaxSpeechDuration,
       );
-      if (_silero != null) {
-        _backend = VadBackend.silero;
-        note = 'Silero VAD 已加载';
-      } else {
-        note = 'Silero 模型加载失败，已降级为能量 VAD';
-      }
-    } else if (_config.preferSilero) {
-      note = '未提供 Silero 模型，使用能量 VAD';
     }
 
-    // 2) 兜底：能量 VAD + 分段器
+    final preferred = _config.preferredBackend;
+    final candidates = <VadBackend>[];
+    if (preferred != null && preferred != VadBackend.energy) {
+      candidates.add(preferred);
+      // 指定的那个拿不到模型时，再试另一个模型后端
+      for (final b in kVadSelectableBackends) {
+        if (b != preferred) candidates.add(b);
+      }
+    } else if (_config.preferSilero) {
+      candidates.addAll(kVadSelectableBackends);
+    }
+
+    for (final backend in candidates) {
+      final created = create(backend);
+      if (created != null) {
+        _modelVad = created;
+        _backend = backend;
+        note = _degradedNote(preferred, backend) ??
+            '${vadBackendLabel(backend)} 已加载';
+        break;
+      }
+    }
+
+    if (_modelVad == null) {
+      // 没有任何模型后端可用：说明两个模型都没下，或原生绑定不可用
+      note = preferred != null
+          ? '${vadBackendLabel(preferred)} 模型缺失，已降级为能量 VAD'
+          : (_config.preferSilero
+              ? '未提供 VAD 模型，使用能量 VAD'
+              : '使用能量 VAD');
+    }
+
+    // 兜底：能量 VAD + 分段器
     if (_backend == VadBackend.energy) {
       _energy = EnergyVadDetector(
         absoluteThreshold: _config.energyThreshold,
@@ -193,6 +245,13 @@ class _VadWorkerState {
       'backend': vadBackendToWire(_backend),
       'note': note,
     });
+  }
+
+  /// 当实际后端 ≠ 用户指定后端时，生成一句明确的降级说明
+  String? _degradedNote(VadBackend? preferred, VadBackend actual) {
+    if (preferred == null || preferred == actual) return null;
+    return '${vadBackendLabel(preferred)} 模型未就绪，'
+        '已改用 ${vadBackendLabel(actual)}';
   }
 
   void feed(Uint8List pcm, _Sender out) {
@@ -214,8 +273,8 @@ class _VadWorkerState {
   void _processFrame(Uint8List frame, _Sender out) {
     final samples = pcm16ToFloat32(frame);
 
-    if (_backend == VadBackend.silero && _silero != null) {
-      for (final seg in _silero!.feed(samples)) {
+    if (_modelVad != null) {
+      for (final seg in _modelVad!.feed(samples)) {
         _emitSegment(seg, out);
       }
       _maybeEmitLevel(samples, out);
@@ -255,8 +314,8 @@ class _VadWorkerState {
 
   void flush(_Sender out) {
     try {
-      if (_backend == VadBackend.silero && _silero != null) {
-        for (final seg in _silero!.flush()) {
+      if (_modelVad != null) {
+        for (final seg in _modelVad!.flush()) {
           _emitSegment(seg, out);
         }
       } else if (_segmenter != null) {
@@ -279,8 +338,8 @@ class _VadWorkerState {
     _raw.clear();
     _energy?.dispose();
     _energy = null;
-    _silero?.dispose();
-    _silero = null;
+    _modelVad?.dispose();
+    _modelVad = null;
     _segmenter = null;
   }
 }

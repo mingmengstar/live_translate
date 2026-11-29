@@ -269,6 +269,12 @@ class VadService {
   }
 
   /// VadConfig -> 可跨 isolate 传递的 Map（只用原始类型）
+  ///
+  /// ## 这里的 key 必须与 `vad_isolate_worker.dart` 的 `_parse` 严格对齐
+  ///
+  /// 少一个 key 不会报错 —— worker 侧读到 null 就套默认值，表现是
+  /// 「用户明明选了 Ten VAD，实际还在跑 Silero」。这是本项目最容易漏的一类
+  /// 静默失败（见 HANDOVER 历史坑位），增删字段时两边必须同步改。
   static Map<String, Object?> _configToMap(VadConfig c) => {
         'sampleRate': c.sampleRate,
         'frameDurationMs': c.frameDurationMs,
@@ -280,7 +286,10 @@ class VadService {
         'minSpeechFrames': c.minSpeechFrames,
         'maxBufferFrames': c.maxBufferFrames,
         'preferSilero': c.preferSilero,
+        // 用户显式指定的后端；null 时 worker 回退到 preferSilero 判定
+        'preferredBackend': c.preferredBackend?.name,
         'sileroModelPath': c.sileroModelPath,
+        'tenVadModelPath': c.tenVadModelPath,
         'sileroThreshold': c.sileroThreshold,
         'sileroMinSilenceDuration': c.sileroMinSilenceDuration,
         'sileroMinSpeechDuration': c.sileroMinSpeechDuration,

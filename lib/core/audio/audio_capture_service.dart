@@ -160,8 +160,16 @@ class AudioCaptureService {
 
   /// 初始化音频捕获服务
   ///
-  /// [sileroModelPath] 提供时 VAD 会加载 Silero 模型（用于状态指示）；
-  /// 为 null 则用能量 VAD。
+  /// 三个 VAD 参数共同决定「用哪个后端」：
+  ///
+  /// - [sileroModelPath]：Silero 模型绝对路径（没下载就传 null）
+  /// - [tenVadModelPath]：Ten 模型绝对路径（没下载就传 null）
+  /// - [preferredBackend]：用户显式选择的后端；null 表示走旧逻辑
+  ///   （`preferSilero ? silero : energy`）
+  ///
+  /// **不要只传一条路径**：worker 的降级链是「先试另一个模型后端，再退能量
+  /// VAD」。只给一条时，用户选了 Ten 但没下 Ten 就只能直接退到能量 VAD，
+  /// 症状（切分变差）与他想解决的问题混在一起，无法归因。
   ///
   /// [onAudioChunk] 收到的是**连续原始 PCM**，不做任何切分 —— ASR 自己
   /// 用内置端点检测切句（v0.8.0，见文件头）。
@@ -171,12 +179,36 @@ class AudioCaptureService {
   Future<void> initialize({
     VadConfig? config,
     String? sileroModelPath,
+    String? tenVadModelPath,
+    VadBackend? preferredBackend,
     required Function(Uint8List) onAudioChunk,
   }) async {
+    // 先把旧配置存下来：判断“要不要重启 VAD”时要比对新旧后端参数
+    final previous = _config;
     _config = (config ?? const VadConfig()).copyWith(
       sileroModelPath: sileroModelPath ?? config?.sileroModelPath,
+      tenVadModelPath: tenVadModelPath ?? config?.tenVadModelPath,
+      preferredBackend: preferredBackend ?? config?.preferredBackend,
     );
     _onAudioChunk = onAudioChunk;
+
+    // ---- 关键：VAD 已在跑时，若后端参数变了必须先重启 ----
+    //
+    // `VadService.start()` 第一行是 `if (_starting || isReady) return isReady;`
+    // —— 它在 isolate 已就绪时**直接返回**，一个字段都不会重新投递。
+    //
+    // 所以不做这一步的话，「用户切到 Ten VAD → 重新 initialize」看上去
+    // 完全成功（没有异常、没有日志），而底层一直在跑旧的 Silero。
+    // 这正是本项目最怕的一类静默失败。
+    if (_vad.isReady && _vadBackendInputsChanged(previous, _config)) {
+      log(
+        '[AudioCapture] VAD 后端参数变化，重启 VAD isolate '
+        '(prefer ${previous.preferredBackend?.name ?? 'auto'} → '
+        '${_config.preferredBackend?.name ?? 'auto'})',
+        name: 'AudioCapture',
+      );
+      await _vad.dispose();
+    }
 
     // 启动 VAD isolate（失败不抛异常，降级继续）
     //
@@ -201,9 +233,23 @@ class AudioCaptureService {
     // 屏幕录制授权推迟到 start() 中按需请求
     log(
       '[AudioCapture] 初始化完成: ${_config.sampleRate}Hz, '
-      '${_config.frameDurationMs}ms/帧, VAD=${_vad.backend}',
+      '${_config.frameDurationMs}ms/帧, VAD=${_vad.backend} '
+      '(prefer=${_config.preferredBackend?.name ?? 'auto'}, '
+      'silero=${_config.sileroModelPath != null}, '
+      'ten=${_config.tenVadModelPath != null})',
       name: 'AudioCapture',
     );
+  }
+
+  /// 判断「影响后端选择」的参数是否变了
+  ///
+  /// 只看三个字段：两条模型路径 + 用户指定后端。
+  /// 阈值 / 时长类参数不走重启（它们只影响切分细节，不需要重建 isolate），
+  /// 避免为了一次阈值微调白白丢掉 isolate 与模型加载状态。
+  static bool _vadBackendInputsChanged(VadConfig a, VadConfig b) {
+    return a.preferredBackend != b.preferredBackend ||
+        a.sileroModelPath != b.sileroModelPath ||
+        a.tenVadModelPath != b.tenVadModelPath;
   }
 
   /// 开始捕获系统音频

@@ -24,6 +24,7 @@ library live_translate.core.service.app_settings;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 
@@ -42,6 +43,7 @@ class AppSettingsStore {
   static const String _kAsrVariant = 'app.asr_variant';
   static const String _kMtVariant = 'app.mt_variant';
   static const String _kWithVad = 'app.with_vad';
+  static const String _kVadBackend = 'app.vad_backend';
 
   // ---- 默认值 ----
   static const String defaultAsrLanguage = 'en';
@@ -52,6 +54,12 @@ class AppSettingsStore {
       MtModelVariant.hyMt3StreamRevise;
   static const bool defaultWithVad = true;
 
+  /// 默认 VAD 后端：Silero
+  ///
+  /// 不默认 Ten：Ten 对轻声音节更敏感，但对含背景音乐的素材（看视频、听播客）
+  /// 更容易误触发，「边看视频边看字幕」是本项目的主场景，所以默认用更稳的。
+  static const VadBackend defaultVadBackend = VadBackend.silero;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -59,6 +67,7 @@ class AppSettingsStore {
   AsrModelVariant _asrVariant = defaultAsrVariant;
   MtModelVariant _mtVariant = defaultMtVariant;
   bool _withVad = defaultWithVad;
+  VadBackend _vadBackend = defaultVadBackend;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -67,6 +76,9 @@ class AppSettingsStore {
   AsrModelVariant get asrVariant => _asrVariant;
   MtModelVariant get mtVariant => _mtVariant;
   bool get withVad => _withVad;
+
+  /// 用户选定的 VAD 后端（只可能是 [kVadSelectableBackends] 里的值）
+  VadBackend get vadBackend => _vadBackend;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -111,6 +123,7 @@ class AppSettingsStore {
       _asrVariant = _asrVariantFromWire(prefs.getString(_kAsrVariant));
       _mtVariant = _mtVariantFromWire(prefs.getString(_kMtVariant));
       _withVad = prefs.getBool(_kWithVad) ?? defaultWithVad;
+      _vadBackend = _vadBackendFromWire(prefs.getString(_kVadBackend));
       _loaded = true;
     } catch (_) {
       // 保持默认值，但**不**置 _loaded，下次还能再试一次
@@ -148,21 +161,27 @@ class AppSettingsStore {
     }
   }
 
-  /// 保存「下载哪种识别模型 / 翻译模型 / 要不要 VAD」
+  /// 保存「下载哪种识别模型 / 翻译模型 / 要不要 VAD / 用哪个 VAD 后端」
   Future<void> saveModelChoice({
     AsrModelVariant? asrVariant,
     MtModelVariant? mtVariant,
     bool? withVad,
+    VadBackend? vadBackend,
   }) async {
     if (asrVariant != null) _asrVariant = asrVariant;
     if (mtVariant != null) _mtVariant = mtVariant;
     if (withVad != null) _withVad = withVad;
+    // 写入也要过白名单：能量 VAD 不是「用户能选的方案」，不应被持久化成选择值
+    if (vadBackend != null && kVadSelectableBackends.contains(vadBackend)) {
+      _vadBackend = vadBackend;
+    }
     _loaded = true;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kAsrVariant, _asrVariant.name);
       await prefs.setString(_kMtVariant, _mtVariant.name);
       await prefs.setBool(_kWithVad, _withVad);
+      await prefs.setString(_kVadBackend, _vadBackend.name);
     } catch (_) {
       // 同上
     }
@@ -176,6 +195,7 @@ class AppSettingsStore {
     _asrVariant = defaultAsrVariant;
     _mtVariant = defaultMtVariant;
     _withVad = defaultWithVad;
+    _vadBackend = defaultVadBackend;
     _loaded = false;
   }
 
@@ -208,5 +228,17 @@ class AppSettingsStore {
       if (v.name == wire) return v;
     }
     return defaultMtVariant;
+  }
+
+  /// VAD 后端解析：只接受用户可选项
+  ///
+  /// 持久化里可能残留 `energy`（旧版本或手工改过）——
+  /// 那不是一个可选方案，必须退回默认而不是原样返回，
+  /// 否则 UI 下拉框会拿到一个不在 items 里的值直接抛断言。
+  static VadBackend _vadBackendFromWire(String? wire) {
+    for (final b in kVadSelectableBackends) {
+      if (b.name == wire) return b;
+    }
+    return defaultVadBackend;
   }
 }
