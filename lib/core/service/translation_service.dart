@@ -203,8 +203,23 @@ class TranslationService extends ChangeNotifier {
   /// 这三种的修法完全不同。把 code 一并透出，才能一眼定位。
   String? _overlayErrorCode;
 
-  /// 悬浮窗是否已显示
-  bool get isOverlayVisible => _overlay.isShowing;
+  /// 悬浮窗是否**确实**显示在屏幕上（P0-B 修复）
+  ///
+  /// ## 为什么不能直接读 `_overlay.isShowing`
+  ///
+  /// `_overlay.isShowing` 只是 `OverlayController` 的内存标记，`show()` 内部
+  /// 赋值，**不反映系统真实状态**。历史症状就是：界面写「已显示」，
+  /// `dumpsys window` 里却没有本应用的 APPLICATION_OVERLAY 窗口。
+  ///
+  /// 现在改成三态判断：
+  /// 1. 先看原生诊断缓存 `confirmedAttached`（`isAttachedToWindow`，最准）；
+  /// 2. 缓存为 null（诊断不可用 / 非 Android / 测试环境）时，退化到
+  ///    `_overlay.isShowing` —— 这是**唯一可接受的退化**，而且只在
+  ///    拿不到真相时发生。
+  ///
+  /// 刻意保持同步 getter（不改成 Future）：`main_screen` 在 build 里直接读，
+  /// 改成异步会让每次 rebuild 都打一次平台通道。
+  bool get isOverlayVisible => _overlay.confirmedAttached ?? _overlay.isShowing;
 
   /// 悬浮窗状态说明（如「未获得悬浮窗权限」）
   String? get overlayNote => _overlayNote;
@@ -485,6 +500,10 @@ class TranslationService extends ChangeNotifier {
     if (problem == null) {
       _consecutiveHealthFailures = 0;
       _healthNote = null;
+      // 顺手对账一次悬浮窗：窗口可能已被系统回收，而 isShowing 还留着 true。
+      // 与引擎健康无关，失败也不计入 _consecutiveHealthFailures
+      // （否则「窗口没了」会被误判成「引擎死了」并触发重载）。
+      unawaited(_verifyOverlayStillAttached());
       return true;
     }
 
@@ -504,6 +523,38 @@ class TranslationService extends ChangeNotifier {
       return false;
     }
     return false;
+  }
+
+  /// 周期性对账悬浮窗是否真的还在屏幕上
+  ///
+  /// 与引擎健康检查**刻意分开**：窗口消失不代表引擎坏掉，不能计入
+  /// `_consecutiveHealthFailures`，否则会触发一次毫无意义的引擎重载
+  /// （重载要吃掉几秒和一大块内存）。
+  ///
+  /// 只在「服务在跑、且用户没有主动收起」时才查：这两种情况下
+  /// 窗口本来就该在，查不到才是异常。
+  Future<void> _verifyOverlayStillAttached() async {
+    if (!_isServiceRunning || _overlayDismissedByUser) return;
+    if (!_overlay.isShowing) return;
+    try {
+      final stillAttached = await _overlay.verifyStillAttached();
+      if (!stillAttached) {
+        // 窗口没了：恢复到「未显示」并给出可定位的原因，
+        // 用户可以点主界面的「重新显示」把窗口补回来。
+        _overlayNote = '悬浮窗已从屏幕消失（可能被系统回收），可点下方按钮重新显示';
+        _overlayErrorCode = 'NOT_ATTACHED';
+        log(
+          '[TranslationService] 悬浮窗对账失败：窗口已不在屏幕上',
+          name: 'TranslationService',
+        );
+        notifyListeners();
+      }
+    } catch (e) {
+      log(
+        '[TranslationService] 悬浮窗对账异常: $e',
+        name: 'TranslationService',
+      );
+    }
   }
 
   /// 初始化服务：注册真实引擎、初始化音频捕获

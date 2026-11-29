@@ -89,6 +89,138 @@ class OverlayShowResult {
       ok ? 'OverlayShowResult(ok)' : 'OverlayShowResult(fail: $code/$reason)';
 }
 
+/// 悬浮窗真实状态诊断快照（v1.1.0）
+///
+/// 原生侧 `MainActivity.diagnoseOverlay()` 用反射一次性读出「权限 / 服务 /
+/// 窗口挂载 / 引擎缓存」四项，本类负责把它翻译成强类型。
+///
+/// ## 为什么所有字段都可空
+///
+/// `null` 在这里的含义是 **「读不到，未知」**，不是 false。原生侧反射失败
+/// （插件类被裁剪 / 字段改名 / 非 Android 环境）时就返回 null，调用方必须
+/// 按「无法确认」处理。
+///
+/// **绝不允许把 null 当成 `true`（已挂载）** —— 那正是历史 P0-A 的原始症状：
+/// 界面上写着「已显示」，`dumpsys window` 里却一个窗口都没有。
+///
+/// 反过来，把 null 当成 `false`（未挂载）是**安全**的：最坏结果是多显示一次
+/// 失败提示，不会让用户对着空屏幕等。
+class OverlayDiagnostics {
+  const OverlayDiagnostics({
+    this.permissionGranted,
+    this.serviceRunning,
+    this.viewExists,
+    this.viewAttached,
+    this.windowManagerPresent,
+    this.engineCached,
+    this.sdkInt,
+  });
+
+  /// 「显示在其他应用上层」权限是否真的授予（原生 `Settings.canDrawOverlays`）
+  ///
+  /// 注意：这是**系统真相**，比 `dumpsys package` 里的 `granted=true`
+  /// （那只是 manifest 声明）可信。等价于 `appops get ... SYSTEM_ALERT_WINDOW`。
+  final bool? permissionGranted;
+
+  /// `OverlayService.isRunning` 是否为 true
+  ///
+  /// ⚠️ 这个字段在 `addView()` **之前**就被置 true，所以 true 只代表
+  /// 「服务跑到了中途」，不代表窗口挂上了。判断挂载必须看 [viewAttached]。
+  final bool? serviceRunning;
+
+  /// `OverlayService.flutterView != null`（**弱判据**）
+  ///
+  /// ⚠️ 也不是「已挂载」的证据。实测插件源码：
+  /// `OverlayService.java:167` 就 `new FlutterView(...)` 赋给该字段，
+  /// 而真正的 `windowManager.addView()` 在第 264 行 —— 中间存在一个时间窗。
+  ///
+  /// 它的用途只有区分两种失败：
+  /// - `false`：服务还没走到「建 View」这一步（多半死在引擎缓存 / 权限）
+  /// - `true` 且 [viewAttached] 为 false：View 建了但 addView 失败（BadToken）
+  final bool? viewExists;
+
+  /// **强判据**：`flutterView.isAttachedToWindow`
+  ///
+  /// 这是唯一准确的挂载证据：
+  /// - `addView()` 成功后才变 true；
+  /// - `removeView()` / `detachOverlayView()` 后立刻变回 false。
+  ///
+  /// 判断「窗口到底在不在屏幕上」只能看这个字段。
+  final bool? viewAttached;
+
+  /// `OverlayService.windowManager != null`
+  ///
+  /// 辅助判据：为 false 说明服务连 WindowManager 都没拿到，
+  /// 通常意味着 `onCreate` 早期就失败了。
+  final bool? windowManagerPresent;
+
+  /// `FlutterEngineCache` 里是否存在 `myCachedEngine`
+  ///
+  /// 为 false 时 `OverlayService.onCreate` 会走冷启动分支（约 5s），
+  /// 或者直接 `stopSelf`（取决于插件版本）。这是「点了开始要干等很久」
+  /// 和「窗口永远不出现」的常见原因。
+  final bool? engineCached;
+
+  /// 系统 SDK 版本（用于区分 Android 12+ 后台启动限制等分支）
+  final int? sdkInt;
+
+  /// 从原生返回的 Map 构造
+  ///
+  /// key 必须与 `MainActivity.diagnoseOverlay()` 写入的完全一致：
+  /// `permissionGranted` / `serviceRunning` / `overlayViewExists` /
+  /// `overlayViewAttached` / `windowManagerPresent` / `overlayEngineCached` /
+  /// `sdkInt`。
+  ///
+  /// 类型转换刻意宽松（`bool` / `int` 两种原生类型都可能出现）：
+  /// Platform Channel 传 `Boolean` 过来是 `bool`，传 `Integer` 是 `int`，
+  /// 但某些 ROM / 插件版本会包装成 `String`，这里一并兜住。
+  /// 任何不认识的值一律给 null，**不做猜测性默认**。
+  factory OverlayDiagnostics.fromMap(Map<String, Object?> raw) {
+    return OverlayDiagnostics(
+      permissionGranted: _asBool(raw['permissionGranted']),
+      serviceRunning: _asBool(raw['serviceRunning']),
+      viewExists: _asBool(raw['overlayViewExists']),
+      viewAttached: _asBool(raw['overlayViewAttached']),
+      windowManagerPresent: _asBool(raw['windowManagerPresent']),
+      engineCached: _asBool(raw['overlayEngineCached']),
+      sdkInt: _asInt(raw['sdkInt']),
+    );
+  }
+
+  static bool? _asBool(Object? v) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final lower = v.toLowerCase();
+      if (lower == 'true') return true;
+      if (lower == 'false') return false;
+    }
+    return null;
+  }
+
+  static int? _asInt(Object? v) {
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v is String) return int.tryParse(v);
+    return null;
+  }
+
+  /// 是否**确证**窗口挂在屏幕上
+  ///
+  /// 三态语义，刻意不用 bool：
+  /// - `true`：`viewAttached == true`
+  /// - `false`：诊断可用且 `viewAttached == false`
+  /// - `null`：诊断不可用 / 字段读不到 → 调用方自行决定退化判据
+  bool? get isAttached => viewAttached;
+
+  /// 给日志 / 界面用的一行摘要
+  @override
+  String toString() =>
+      'OverlayDiagnostics(perm=$permissionGranted, service=$serviceRunning, '
+      'viewExists=$viewExists, viewAttached=$viewAttached, '
+      'wm=$windowManagerPresent, engine=$engineCached, sdk=$sdkInt)';
+}
+
 /// 悬浮字幕条的高度（dp）
 ///
 /// 需要容纳：顶部 34dp 控制栏 + 原文一行 + 译文一行 + 内边距。
@@ -226,6 +358,120 @@ class OverlayController {
     }
   }
 
+  /// 悬浮窗的真实诊断快照（v1.1.0）
+  ///
+  /// ## 为什么 `isActuallyActive()` 还不够
+  ///
+  /// 读插件源码可知，`OverlayService.isRunning = true` 是在
+  /// **`addView()` 之前** 就置上的（`OverlayService.java` 里紧跟
+  /// `if (windowManager != null || flutterView != null) detachOverlayView();`
+  /// 之后）。真正的失败分支（`BadTokenException` / 引擎不在缓存 /
+  /// 通道未初始化 / WindowManager 拿不到）会把它改回 false 并 `stopSelf`，
+  /// 但存在一个时间窗：`isRunning == true` 而窗口尚未成功挂上。
+  ///
+  /// 于是「先 waitUntilActive 命中 true → 报成功 → 屏幕上什么都没有」
+  /// 这条路径在理论上是可能的，也是历史 P0-A 里最难自证的环节。
+  ///
+  /// 要彻底闭环，唯一可信的证据是「`WindowManager` 是否真的持有那个
+  /// FlutterView」——这是插件没有暴露的私有字段。原生侧用反射读出来，
+  /// 通过 `diagnoseOverlay` 一次性返回：
+  ///
+  /// - `permissionGranted`：`Settings.canDrawOverlays()`（系统真相）
+  /// - `serviceRunning`：`OverlayService.isRunning`
+  /// - `overlayViewAttached`：`flutterView != null`（**关键判据**）
+  /// - `windowManagerPresent`：`windowManager != null`
+  /// - `overlayEngineCached`：`FlutterEngineCache` 里是否有 `myCachedEngine`
+  ///
+  /// 任何一项读不到就给 null（未知），**绝不**把「读不到」当成「已挂载」：
+  /// 那会重新制造「界面说已显示、屏幕上是空的」这个原始症状。
+  ///
+  /// 非 Android / 单元测试环境返回 null，调用方按「无法确认」处理。
+  Future<OverlayDiagnostics?> diagnose() async {
+    try {
+      final raw = await _permissionChannel
+          .invokeMapMethod<String, Object?>('diagnoseOverlay');
+      if (raw == null) return null;
+      return OverlayDiagnostics.fromMap(raw);
+    } catch (e) {
+      log('[Overlay] diagnoseOverlay 不可用: $e', name: 'OverlayController');
+      return null;
+    }
+  }
+
+  /// 窗口是否**确实**挂到了 WindowManager 上
+  ///
+  /// 优先级：原生 `viewAttached`（`isAttachedToWindow`，最强）
+  /// → 退化到插件 `isActive()`。
+  ///
+  /// 退化不是「等价替代」：`isRunning` 可能先于 `addView` 变 true。
+  /// 所以 [OverlayDiagnostics.viewAttached] 为 null（诊断通道不可用）时，
+  /// 只能退回一个弱判据，并在日志里明确标注，便于真机上区分。
+  Future<bool> isViewReallyAttached() async {
+    final diag = await diagnose();
+    if (diag != null && diag.viewAttached != null) {
+      return diag.viewAttached!;
+    }
+    log(
+      '[Overlay] 无法读取 overlayViewAttached，退化到 isRunning 判据'
+      '（该判据可能先于 addView 变 true）',
+      name: 'OverlayController',
+    );
+    return isActuallyActive();
+  }
+
+  /// 最近一次诊断快照（供 UI 展示，避免每帧都跨通道查询）
+  OverlayDiagnostics? _lastDiagnostics;
+
+  /// 最近一次诊断结果（可能为 null = 从未诊断 / 诊断不可用）
+  OverlayDiagnostics? get lastDiagnostics => _lastDiagnostics;
+
+  /// 刷新并缓存诊断快照
+  ///
+  /// 与 [diagnose] 的区别：这个方法会把结果存下来，供 UI 读写时不产生
+  /// 额外的平台通道往返。返回 null 表示诊断不可用（非 Android / 测试环境）。
+  Future<OverlayDiagnostics?> refreshDiagnostics() async {
+    final diag = await diagnose();
+    _lastDiagnostics = diag;
+    return diag;
+  }
+
+  /// 诊断结论是否显示「窗口确实在屏幕上」
+  ///
+  /// 三态：
+  /// - `true`：确证在屏幕上（`isAttachedToWindow == true`）
+  /// - `false`：确证不在（诊断可用且挂载判据为 false）
+  /// - `null`：诊断不可用，调用方需自行退化
+  bool? get confirmedAttached => _lastDiagnostics?.viewAttached;
+
+  /// 复查「我以为在显示」的窗口是否真的还在屏幕上
+  ///
+  /// ## 为什么需要这个
+  ///
+  /// [confirmedAttached] 只是**上一次**查询的快照。窗口可能在此之后被
+  /// 系统回收（低内存 / 用户在最近任务里划掉 / ROM 清理后台），而这个类
+  /// 不会收到任何通知 —— 于是 UI 会一直显示「已显示」，屏幕却是空的。
+  /// 那正是 P0-B 的原始症状，只是换了个位置复现。
+  ///
+  /// 所以需要一个周期性的「对账」入口，由 `TranslationService` 的健康检查
+  /// 调用（30s 一次，频率足够且不会造成通道压力）。
+  ///
+  /// 发现已脱离时会主动把 [isShowing] 置 false，让上层回到「未显示」，
+  /// 用户可以点「重新显示」恢复。
+  ///
+  /// @return 是否仍然挂载
+  Future<bool> verifyStillAttached() async {
+    if (!_isShowing) return false;
+    final attached = await isViewReallyAttached();
+    if (!attached) {
+      log(
+        '[Overlay] 复查发现窗口已不在屏幕上（可能被系统回收），清除显示标记',
+        name: 'OverlayController',
+      );
+      _isShowing = false;
+    }
+    return attached;
+  }
+
   /// 预热是否已完成（成功或失败都算「已结束」）
   ///
   /// 为什么要记这个：`initialize()` 里是 `unawaited(warmUp())`，
@@ -314,11 +560,11 @@ class OverlayController {
     // 原生说不在 → 说明窗口被系统回收了（低内存 / 后台限制），
     // 清掉乐观标记继续往下走，而不是短路返回一个假的成功。
     if (_isShowing) {
-      if (await isActuallyActive()) {
+      if (await isViewReallyAttached()) {
         return OverlayShowResult.success;
       }
       log(
-        '[Overlay] 本地标记为已显示，但原生侧窗口已消失，重新创建',
+        '[Overlay] 本地标记为已显示，但窗口实际未挂载，重新创建',
         name: 'OverlayController',
       );
       _isShowing = false;
@@ -464,17 +710,43 @@ class OverlayController {
     }
   }
 
-  /// 轮询 `isActive()`，直到窗口真的挂上或超时
+  /// 轮询「窗口真的挂上屏幕」，直到成立或超时
   ///
   /// 为什么需要轮询：`startService()` 是异步的，`showOverlay()` 的
   /// `result.success` 返回时 `OverlayService.onCreate()` 可能还没执行，
   /// 立刻查必然是 false（会误判成失败）。
+  ///
+  /// ## 为什么不再用 `isActuallyActive()`
+  ///
+  /// `isActive()` 读的是 `OverlayService.isRunning`，而它在
+  /// `OverlayService.java:157` 就被置 true —— 比真正的
+  /// `windowManager.addView()`（第 264 行）早了整整一百行。
+  /// 拿它当判据的结果就是历史 P0-A：界面报「已显示」，屏幕上空的。
+  ///
+  /// 现在优先走原生 `viewAttached`（`View.isAttachedToWindow`）：
+  /// 只有 addView 成功后才 true。诊断通道不可用（测试 / 非 Android）
+  /// 时才退化到 `isActive()`，并在日志里标注。
+  ///
+  /// ⚠️ 每轮都会打一次平台通道往返。40 轮 × 300ms 是上限，
+  /// 正常路径第一轮就命中，不会真的跑满。
   Future<bool> _waitUntilActive() async {
     for (var i = 0; i < _kVerifyAttempts; i++) {
-      if (await isActuallyActive()) return true;
+      if (await _checkAttachedOnce()) return true;
       await Future<void>.delayed(_kVerifyInterval);
     }
     // 最后一轮：避免刚好在最后一次 delay 之后才就绪
+    return _checkAttachedOnce();
+  }
+
+  /// 单次挂载检查，并顺手刷新诊断缓存
+  Future<bool> _checkAttachedOnce() async {
+    final diag = await diagnose();
+    if (diag != null && diag.viewAttached != null) {
+      _lastDiagnostics = diag;
+      return diag.viewAttached!;
+    }
+    // 诊断不可用：记一次 null 快照（保持 UI 语义为「未知」），退化到弱判据
+    _lastDiagnostics = diag;
     return isActuallyActive();
   }
 
@@ -493,6 +765,10 @@ class OverlayController {
       log('[Overlay] closeOverlay 失败: $e', name: 'OverlayController');
     } finally {
       _isShowing = false;
+      // 清掉诊断缓存：窗口已经关了，再留着 true 会让 UI 显示「已显示」。
+      // 这里刻意置 null（未知）而不是构造一个全 false 的快照 ——
+      // 我们并没有真的去查，编一个假快照又回到 P0-B 的老路。
+      _lastDiagnostics = null;
     }
   }
 
@@ -534,10 +810,14 @@ class OverlayController {
   /// 否则新的验证会读到旧的 true 而误报成功。
   Future<OverlayShowResult> reposition(SubtitlePosition position) async {
     await hide();
-    // 等原生侧 isRunning 真的变 false（最多 600ms），
+    // 等原生侧窗口真的卸下来（最多 900ms），
     // 避免新窗口的验证读到旧窗口的残留状态。
+    //
+    // 用 isViewReallyAttached 而不是 isActuallyActive：`isRunning` 在
+    // detach 之后才被置 false，但 `isAttachedToWindow` 在 removeView 的
+    // 瞬间就变 false —— 后者更早，等待时间更短且不会误判。
     for (var i = 0; i < 3; i++) {
-      if (!await isActuallyActive()) break;
+      if (!await isViewReallyAttached()) break;
       await Future<void>.delayed(_kVerifyInterval);
     }
     return show(position: position);

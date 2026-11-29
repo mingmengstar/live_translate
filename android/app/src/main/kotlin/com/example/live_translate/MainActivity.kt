@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -105,6 +106,9 @@ class MainActivity : FlutterActivity() {
                 "openOverlaySettings" -> {
                     openOverlaySettings()
                     result.success(true)
+                }
+                "diagnoseOverlay" -> {
+                    result.success(diagnoseOverlay())
                 }
                 else -> result.notImplemented()
             }
@@ -273,6 +277,104 @@ class MainActivity : FlutterActivity() {
             pendingProjectionCallback = null
             callback(false)
         }
+    }
+
+    /// 悬浮窗诊断：一次性返回「权限 / 服务 / 窗口挂载 / 引擎缓存」四项真实状态
+    ///
+    /// ## 为什么必须用反射读私有字段
+    ///
+    /// 历史问题（HANDOVER P0-A/P0-B）：
+    /// - `showOverlay()` 返回 success 只代表 `startService(intent)` 没抛异常；
+    /// - 插件自己导出的 `isOverlayActive` 读的是 `OverlayService.isRunning`，
+    ///   而该字段在 `onStartCommand` 里是 **addView 之前** 置 true 的
+    ///   （OverlayService.java 第 157 行），所以它也可能是「执行到一半」；
+    /// - 于是 Dart 侧看到「已显示」，`dumpsys window` 里却没有窗口。
+    ///
+    /// ## ⚠️ `flutterView != null` 也不是可靠判据（实测插件源码）
+    ///
+    /// ```
+    /// OverlayService.java:167  flutterView = new FlutterView(...)      ← 非 null
+    /// OverlayService.java:264  windowManager.addView(flutterView, ...) ← 真正挂载
+    /// OverlayService.java:271  catch → detachOverlayView() → 置 null
+    /// ```
+    ///
+    /// 也就是说 167~264 之间存在一个时间窗：`flutterView != null` 但窗口
+    /// **还没挂上去**。若拿它当判据，会重新制造「界面说已显示、屏幕上空的」。
+    ///
+    /// 唯一准确的判据是 `View.isAttachedToWindow`：它只在 `addView()` 成功
+    /// 后才返回 true，`removeView()` 后立刻变回 false。
+    ///
+    /// 所以这里同时返回两个字段：
+    /// - `overlayViewExists`：`flutterView != null`（弱判据，仅用于区分
+    ///   「服务还没建 View」与「View 建了但没挂上」）
+    /// - `overlayViewAttached`：`flutterView.isAttachedToWindow`（**强判据**）
+    ///
+    /// 读不到就给 null（未知），由 Dart 侧按「未知」处理，
+    /// **绝不**把「读不到」当成「已挂载」。
+    private fun diagnoseOverlay(): Map<String, Any?> {
+        val info = mutableMapOf<String, Any?>()
+
+        info["permissionGranted"] = checkOverlayPermission()
+
+        // 服务与引擎状态：读插件的静态字段，读不到就给 null（未知）
+        var running: Boolean? = null
+        var engineCached: Boolean? = null
+        var viewExists: Boolean? = null
+        var viewAttached: Boolean? = null
+        var windowManagerPresent: Boolean? = null
+
+        try {
+            val serviceClass = Class.forName(
+                "flutter.overlay.window.flutter_overlay_window.OverlayService"
+            )
+            running = serviceClass.getField("isRunning").getBoolean(null)
+
+            val instanceField = serviceClass.getDeclaredField("instance")
+            instanceField.isAccessible = true
+            val instance = instanceField.get(null)
+
+            if (instance != null) {
+                val viewField = serviceClass.getDeclaredField("flutterView")
+                viewField.isAccessible = true
+                val view = viewField.get(instance) as? View
+                viewExists = view != null
+                // 强判据：只有 addView 成功后 isAttachedToWindow 才是 true。
+                // view 为 null 时明确是「没挂载」，不是「未知」。
+                viewAttached = view?.isAttachedToWindow ?: false
+
+                val wmField = serviceClass.getDeclaredField("windowManager")
+                wmField.isAccessible = true
+                windowManagerPresent = wmField.get(instance) != null
+            } else {
+                // 服务实例不存在：明确表示「没挂载」，不是「未知」
+                viewExists = false
+                viewAttached = false
+                windowManagerPresent = false
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("MainActivity", "diagnoseOverlay 读取插件状态失败: ${e.message}", e)
+        }
+
+        try {
+            val cacheClass = Class.forName("io.flutter.embedding.engine.FlutterEngineCache")
+            val getInstance = cacheClass.getMethod("getInstance")
+            val cache = getInstance.invoke(null)
+            val get = cacheClass.getMethod("get", String::class.java)
+            // "myCachedEngine" 是插件 OverlayConstants.CACHED_TAG 的字面值。
+            // 刻意写字面量而不是引用插件类：插件未进 classpath 时
+            // 反射读不到会抛异常，这里必须保证诊断本身永不崩。
+            engineCached = get.invoke(cache, "myCachedEngine") != null
+        } catch (e: Throwable) {
+            android.util.Log.w("MainActivity", "diagnoseOverlay 读取引擎缓存失败: ${e.message}", e)
+        }
+
+        info["serviceRunning"] = running
+        info["overlayViewExists"] = viewExists
+        info["overlayViewAttached"] = viewAttached
+        info["windowManagerPresent"] = windowManagerPresent
+        info["overlayEngineCached"] = engineCached
+        info["sdkInt"] = Build.VERSION.SDK_INT
+        return info
     }
 
     /// 打开悬浮窗权限设置页
