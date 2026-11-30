@@ -23,6 +23,11 @@ on:
         options:
           - all
           - arm64-v8a
+      ref:
+        description: '要构建的分支/提交（默认 master = 最新开发线）'
+        required: false
+        default: 'master'
+        type: string
 
 permissions:
   contents: read
@@ -38,6 +43,10 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
         with:
+          # 必须显式指定 ref：本工作流文件位于默认分支 main，
+          # 而 main 落后 master 33 个提交（llama_cpp_dart 还是 ^0.2.2 的旧版）。
+          # 不指定的话，构建的会是旧代码，测出来的结果毫无意义。
+          ref: ${{ github.event.inputs.ref || 'master' }}
           fetch-depth: 1
 
       # 2. 立即删除桌面端目录（与 release 流程一致，防符号链接权限问题）
