@@ -154,6 +154,17 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
                         const SizedBox(height: 16),
 
+                        // 悬浮窗原生诊断（v0.12.0）：把 OverlayService 的
+                        // 5 条静默失败路径变成屏幕上的布尔值，不再靠 logcat 猜。
+                        _buildOverlayDiagnosticsCard(context, service),
+
+                        const SizedBox(height: 16),
+
+                        // 性能埋点：先测后改，见 translation_perf_stats.dart
+                        _buildPerfCard(service),
+
+                        const SizedBox(height: 16),
+
                         // 语言设置卡片
                         _buildLanguageCard(context, service),
 
@@ -842,6 +853,252 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         const SnackBar(content: Text('权限已授予，点开始即可显示悬浮窗')),
       );
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 悬浮窗原生诊断卡（v0.12.0）
+  // ---------------------------------------------------------------------------
+
+  /// 显示 `MainActivity.diagnoseOverlay()` 读到的五项真实状态。
+  ///
+  /// ## 为什么必须把它搬到屏幕上
+  ///
+  /// 读插件源码可知，`OverlayService` 的失败路径**全部是静默的**：
+  /// `isRunning=false` + `stopSelf()`，不通知 Dart 侧。没有这张卡片，
+  /// 真机上「窗口没出来」就只能靠 logcat 一条条猜。
+  ///
+  /// ## 每一项的三态语义
+  ///
+  /// `null` 永远是「未知」，**绝不当成 true**：把读不到当已挂载，
+  /// 正是历史 P0 的原始症状（界面写着已显示、屏幕是空的）。
+  Widget _buildOverlayDiagnosticsCard(
+    BuildContext context,
+    TranslationService service,
+  ) {
+    final diag = service.overlayDiagnostics;
+    final conclusion = _overlayDiagnosisConclusion(diag);
+    final ok = diag?.viewAttached == true;
+
+    return _buildCard(
+      title: '悬浮窗诊断',
+      icon: Icons.bug_report_rounded,
+      action: TextButton.icon(
+        onPressed: () async {
+          await service.refreshOverlayDiagnostics();
+          if (!context.mounted) return;
+        },
+        icon: const Icon(Icons.refresh_rounded, size: 15),
+        label: const Text('刷新诊断', style: TextStyle(fontSize: 12)),
+        style: TextButton.styleFrom(
+          foregroundColor: Colors.blue[300],
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          minimumSize: const Size(0, 32),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionHint(
+            '这是原生侧读到的真实状态。服务能否启动、View 是否真的挂到 '
+            'WindowManager 上，只看这里；「未知」不等于「已挂载」。',
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _buildDiagPill('权限', diag?.permissionGranted),
+              _buildDiagPill('服务', diag?.serviceRunning),
+              _buildDiagPill('View 创建', diag?.viewExists),
+              _buildDiagPill('View 挂载', diag?.viewAttached),
+              _buildDiagPill('WindowManager', diag?.windowManagerPresent),
+              _buildDiagPill('引擎缓存', diag?.engineCached),
+              if (diag?.sdkInt != null)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    'SDK ${diag!.sdkInt}',
+                    style: TextStyle(color: Colors.grey[400], fontSize: 10),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                ok ? Icons.check_circle_rounded : Icons.info_outline_rounded,
+                size: 14,
+                color: ok ? Colors.greenAccent : Colors.orangeAccent,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  conclusion,
+                  style: TextStyle(
+                    color: ok ? Colors.greenAccent[200] : Colors.orangeAccent[200],
+                    fontSize: 11,
+                    height: 1.6,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (diag == null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '提示：诊断通道不可用只代表「读不到」，不是「没显示」。',
+              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            ),
+          ],
+          // 原始快照：长按可复制，用户直接贴回来即可，
+          // 不需要教他开 logcat / 跑 dumpsys。
+          if (diag != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.04),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SelectableText(
+                diag.toString(),
+                style: TextStyle(
+                  color: Colors.grey[400],
+                  fontSize: 10,
+                  height: 1.5,
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 单个诊断布尔值的小胶囊（三态：是 / 否 / 未知）
+  Widget _buildDiagPill(String label, bool? value) {
+    final Color color;
+    final String text;
+    if (value == null) {
+      color = Colors.grey;
+      text = '未知';
+    } else if (value) {
+      color = Colors.greenAccent;
+      text = '是';
+    } else {
+      color = Colors.redAccent;
+      text = '否';
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(color: Colors.grey[400], fontSize: 10),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 按 HANDOVER P0-2 的四行布尔表给出结论
+  static String _overlayDiagnosisConclusion(OverlayDiagnostics? d) {
+    if (d == null) return '诊断不可用（从未读取到原生状态），请点右上角「刷新诊断」';
+    if (d.permissionGranted == false) {
+      return '① 权限未授予 → 悬浮窗不可能显示，先点上方「去授权」';
+    }
+    if (d.serviceRunning == false) {
+      return '② 服务没起来 → OverlayService 未运行（Android 12+ 后台启动限制 / startForegroundService）';
+    }
+    if (d.viewExists == false) {
+      return '③ 死在引擎缓存 → 服务在跑，但 FlutterView 未创建（myCachedEngine 缺失）';
+    }
+    if (d.viewAttached == false) {
+      return '④ addView 失败 → View 已创建但没挂到 WindowManager（BadToken）';
+    }
+    if (d.viewAttached == true) {
+      return '✅ 已确证：窗口真的挂在屏幕上';
+    }
+    return '诊断字段不完整（viewAttached 未知），不能判定为已显示';
+  }
+
+  // ---------------------------------------------------------------------------
+  // 性能诊断卡（先测后改，见 HANDOVER P0-1）
+  // ---------------------------------------------------------------------------
+
+  Widget _buildPerfCard(TranslationService service) {
+    final p = service.perfStats;
+    final hasData = p.mtCompletedRuns > 0 || p.asrResultCount > 0;
+    return _buildCard(
+      title: '性能诊断（实测）',
+      icon: Icons.speed_rounded,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionHint(
+            '这三组数字是调参的唯一依据：没有实测数据，不改 nCtx / maxTokens / '
+            'nThreads / ASR 端点参数。开始说几句话后这里会自动出数。',
+          ),
+          const SizedBox(height: 10),
+          _buildStatusRow('ASR 推送频率', p.asrSummary),
+          _buildStatusRow('MT 首字延迟', p.firstTokenSummary),
+          _buildStatusRow('MT 总耗时', p.totalSummary),
+          _buildStatusRow('排队等待', p.queueSummary),
+          _buildStatusRow('队列积压', p.backlogSummary),
+          if (!hasData) ...[
+            const SizedBox(height: 4),
+            Text(
+              '还没有数据：点「开始」说几句话，这里会实时刷新。',
+              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            ),
+          ],
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.04),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: SelectableText(
+              p.oneLine,
+              style: TextStyle(
+                color: Colors.grey[400],
+                fontSize: 10,
+                height: 1.5,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildStatusRow(

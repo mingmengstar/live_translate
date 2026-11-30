@@ -16,6 +16,7 @@ import 'package:live_translate/core/overlay/overlay_controller.dart';
 import 'package:live_translate/core/overlay/overlay_protocol.dart';
 import 'package:live_translate/core/overlay/overlay_settings.dart';
 import 'package:live_translate/core/service/app_settings.dart';
+import 'package:live_translate/core/service/translation_perf_stats.dart';
 
 class TranslationService extends ChangeNotifier {
   final EngineManager _engineManager = EngineManager();
@@ -27,6 +28,12 @@ class TranslationService extends ChangeNotifier {
   String _statusMessage = '就绪';
   String? _lastError;
   
+  // ---- 性能埋点（临时诊断设施，见 translation_perf_stats.dart）----
+  final TranslationPerfStats _perf = TranslationPerfStats();
+
+  /// 当前会话的实时性能统计（UI 展示 / 真机复测取值）
+  TranslationPerfStats get perfStats => _perf;
+
   // 字幕缓冲区（用于悬浮窗显示）
   final List<SubtitleEntry> _subtitleBuffer = [];
   static const int _maxSubtitleEntries = 50;
@@ -92,6 +99,16 @@ class TranslationService extends ChangeNotifier {
   /// 没有它，旧推理的尾部 token 会把新推理刚写上的译文又盖回去，
   /// 屏幕上的字幕会来回跳。
   int _mtRunId = 0;
+
+  // ---- MT 耗时埋点的单次运行上下文（见 translation_perf_stats.dart）----
+  /// 当前被埋点的那次推理的 runId
+  int _perfRunId = -1;
+
+  /// 当前被埋点的那次推理的开始时间（ms）
+  int _perfRunStartMs = 0;
+
+  /// 当前被埋点的那次推理的首 token 延迟（ms）；null 表示还没出过 token
+  int? _perfFirstTokenMs;
 
   /// 最近一次已推给界面的「流式部分译文」
   ///
@@ -220,6 +237,23 @@ class TranslationService extends ChangeNotifier {
   /// 刻意保持同步 getter（不改成 Future）：`main_screen` 在 build 里直接读，
   /// 改成异步会让每次 rebuild 都打一次平台通道。
   bool get isOverlayVisible => _overlay.confirmedAttached ?? _overlay.isShowing;
+
+  /// 最近一次原生悬浮窗诊断快照（null = 从未诊断 / 诊断不可用）
+  ///
+  /// 数据源是 `MainActivity.diagnoseOverlay()` → `OverlayController.lastDiagnostics`。
+  /// UI 直接读这个 getter，就能在没有 logcat 的情况下看到
+  /// 「权限 / 服务 / View / 挂载 / 引擎缓存」五项真实状态。
+  OverlayDiagnostics? get overlayDiagnostics => _overlay.lastDiagnostics;
+
+  /// 主动刷新一次悬浮窗诊断快照（供 UI 的「刷新诊断」按钮调用）
+  Future<OverlayDiagnostics?> refreshOverlayDiagnostics() async {
+    final diag = await _overlay.refreshDiagnostics();
+    // 同时打一行 logcat：真机取不到截图时，这一行就是排查依据。
+    log('[OverlayDiag] ${diag?.toString() ?? 'null(诊断不可用)'}',
+        name: 'TranslationService');
+    notifyListeners();
+    return diag;
+  }
 
   /// 悬浮窗状态说明（如「未获得悬浮窗权限」）
   String? get overlayNote => _overlayNote;
@@ -972,6 +1006,8 @@ class TranslationService extends ChangeNotifier {
       await _audioCapture.start();
 
       _isServiceRunning = true;
+      // 新一轮服务：性能统计从零开始，避免上一轮的数字污染复测结论
+      _perf.reset();
       _subtitleBuffer.clear();
       // 新一轮服务：清空流式翻译的全部状态。
       // 不清的话，上一轮的译文链会作为 previousTranslation 传给模型，
@@ -1023,6 +1059,9 @@ class TranslationService extends ChangeNotifier {
 
     final result = await _overlay.show();
     _applyOverlayResult(result);
+    // 无论成败都刷新一次原生诊断快照，让主界面的「诊断」卡片
+    // 能直接显示失败落在哪一项（权限 / 服务 / View / 挂载 / 引擎缓存）。
+    await _overlay.refreshDiagnostics();
     if (!result.ok) {
       // 把 code 一并打出来：真机复测时靠它区分「权限没给」/
       // 「前台服务被后台启动限制挡住」/「服务起来了但 View 没挂上」。
@@ -1055,6 +1094,7 @@ class TranslationService extends ChangeNotifier {
     _overlayDismissedByUser = false;
     final result = await _overlay.show();
     _applyOverlayResult(result);
+    await _overlay.refreshDiagnostics();
     if (result.ok) {
       await _pushOverlaySettings();
       await _pushOverlayState();
@@ -1092,6 +1132,8 @@ class TranslationService extends ChangeNotifier {
       // 停止时也要清掉流式状态：本轮已定稿的句子不该出现在下一轮的
       // previousTranslation / 前文上下文里。
       _resetStreamingState();
+      // 停止时打一份完整摘要：真机跑完一轮后，直接从 logcat 取这行即可。
+      log('[Perf] 汇总 ${_perf.oneLine}', name: 'TranslationService');
       _updateStatus('服务已停止');
       notifyListeners();
     } catch (e, stack) {
@@ -1146,6 +1188,12 @@ class TranslationService extends ChangeNotifier {
     final text = result.text.trim();
     if (text.isEmpty) return;
 
+    // 性能埋点：ASR 推送频率（只统计非空结果，空串没有意义）
+    _perf.recordAsrResult(DateTime.now().millisecondsSinceEpoch);
+    if (_perf.asrResultCount % 20 == 0) {
+      log('[Perf] ${_perf.asrSummary}', name: 'TranslationService');
+    }
+
     log(
       '[TranslationService] ASR: "$text" (final: ${result.isFinal})',
       name: 'TranslationService',
@@ -1194,13 +1242,25 @@ class TranslationService extends ChangeNotifier {
   String _queuedText = '';
   bool _queuedIsFinal = false;
 
+  /// 待办槽位被写入的时间（ms）；用于统计「排队等了多久才开跑」
+  int? _queuedAtMs;
+
   /// 把「翻译当前句」排进待办（最新优先，不打断在跑的推理）
   void _enqueueTranslation({required bool isFinal}) {
     // 定稿请求一旦入队，后续迟到的中间结果不得覆盖它的文本。
     if (_queuedIsFinal && !isFinal) return;
 
+    // 性能埋点：记录「入队时队列是否已经忙」。
+    // busy 且待办槽位已有内容 = 这次请求把上一条待办**覆盖**掉了，
+    // 也就是真正的积压（最新优先会丢弃中间态）。
+    _perf.recordEnqueue(
+      mtRunning: _mtLoopRunning,
+      pendingExists: _queuedHasWork,
+    );
+
     _queuedText = _sentenceSource;
     _queuedHasWork = true;
+    _queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (isFinal) _queuedIsFinal = true;
     unawaited(_drainTranslationQueue());
   }
@@ -1215,6 +1275,14 @@ class TranslationService extends ChangeNotifier {
         final text = _queuedText;
         final isFinal = _queuedIsFinal;
         _queuedIsFinal = false;
+        // 性能埋点：从入队到真正开始推理的等待（就是用户感知的「排队延迟」）
+        final queuedAt = _queuedAtMs;
+        _queuedAtMs = null;
+        if (queuedAt != null) {
+          _perf.recordQueueWait(
+            DateTime.now().millisecondsSinceEpoch - queuedAt,
+          );
+        }
         if (text.isEmpty) continue;
         _sentenceSource = text;
         await _translateCurrentSentence(isFinal: isFinal);
@@ -1255,6 +1323,10 @@ class TranslationService extends ChangeNotifier {
     // 还会在「prefill 超过 cancel 的 5s 等待」时把新请求推进
     // llama.cpp 的并发闸门 -> `another generate is already in flight`。
     _isTranslating = true;
+    // 性能埋点：从「开始推理」到「首 token」/「整体结束」的耗时
+    _perfRunId = runId;
+    _perfRunStartMs = DateTime.now().millisecondsSinceEpoch;
+    _perfFirstTokenMs = null;
     final previous = _sentenceTranslation;
     final previousSource = _sentencePreviousSource;
 
@@ -1374,6 +1446,24 @@ class TranslationService extends ChangeNotifier {
       );
       notifyListeners();
     } finally {
+      // 性能埋点：无论成功 / 失败都记一次整体耗时，便于对比
+      if (runId == _perfRunId) {
+        _perf.recordMtCompleted(
+          totalMs:
+              DateTime.now().millisecondsSinceEpoch - _perfRunStartMs,
+          firstTokenMs: _perfFirstTokenMs,
+          textLength: text.length,
+          isFinal: isFinal,
+        );
+        // 同时打 logcat：`logcat -s TranslationService:V` 就能取到
+        log(
+          '[Perf] run=${_perf.mtCompletedRuns} '
+          'firstToken=${_perf.lastFirstTokenMs}ms '
+          'total=${_perf.lastTotalMs}ms '
+          'textLen=${text.length} final=$isFinal',
+          name: 'TranslationService',
+        );
+      }
       // 只有「还是最新那次」才能清标志位。
       //
       // 旧推理被新识别结果取代后也会走到 finally，如果无脑清零，
@@ -1411,6 +1501,11 @@ class TranslationService extends ChangeNotifier {
     final partial = chunk.text.trim();
     if (partial.isEmpty) return;
     if (partial == _lastStreamedPartial) return;
+    // 性能埋点：首 token 延迟（只在这次推理的第一次有效 chunk 上记）
+    if (runId == _perfRunId && _perfFirstTokenMs == null) {
+      _perfFirstTokenMs =
+          DateTime.now().millisecondsSinceEpoch - _perfRunStartMs;
+    }
     _lastStreamedPartial = partial;
     _currentTranslatedPartial = partial;
     // 走同一条节流链路：悬浮窗与主界面拿到的东西必须与最终结果同源，
@@ -1478,6 +1573,8 @@ class TranslationService extends ChangeNotifier {
     // 不清的话，停止服务后残余 token 还会往缓冲区里补一条字幕。
     _mtRunId += 1;
     _lastStreamedPartial = '';
+    _perfFirstTokenMs = null;
+    _perfRunId = -1;
     _pendingSourceText = '';
     _pendingTranslatedText = '';
     _pendingIsFinal = false;
