@@ -1,0 +1,189 @@
+name: Build Debug APK
+
+# 用途：只出 debug APK，供所有者快速真机迭代（不需等 release 全流程）。
+#
+# ⚠️ debug 包能测什么、不能测什么（写在最前面，避免误判）：
+#   ✅ 能测：悬浮窗到底出不出、诊断卡六项布尔、logcat 里的 [OverlayDiag] / [Perf] 原始行、
+#           UI 布局、按钮行为、权限流程。
+#   ❌ 不能测：翻译「快不快」。debug 走 Dart VM 的 JIT，没有 AOT 优化，
+#              推理/字符串处理都明显慢于 release。debug 下的 [Perf] 数字
+#              **不得**用来判断是否达到「实时」，也不得据此调 nCtx/maxTokens。
+#
+# 与 build_and_release.yml 的关系：完全独立，不修改、不复用其 job。
+# 那边带 AOT 快照校验与 llama.cpp 原生库硬门禁，debug 构建跑它们必然误报，
+# 所以这里刻意不照抄那三道门禁。
+on:
+  workflow_dispatch:
+    inputs:
+      abi:
+        description: '要构建的 ABI（all = 三个都出，推荐）'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - arm64-v8a
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      # 1. 检出代码
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # 2. 立即删除桌面端目录（与 release 流程一致，防符号链接权限问题）
+      - name: Remove desktop directories
+        run: |
+          rm -rf linux macos windows 2>/dev/null || true
+
+      # 3. 删除 sherpa-onnx 模型目录（防被打进 APK 撑爆体积）
+      - name: Remove sherpa-onnx model directories
+        run: |
+          rm -rf sherpa-onnx-streaming-zipformer-* 2>/dev/null || true
+          rm -rf sherpa-onnx-streaming-zipformer-*.tar.bz2 2>/dev/null || true
+
+      # 4. Java 17
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      # 5. 手动安装 Flutter（与 release 流程保持同一套做法，避免 flutter-action 缓存坑）
+      - name: Setup Flutter manually
+        run: |
+          cd $HOME
+          git clone -b stable --depth 1 https://github.com/flutter/flutter.git
+          echo "$HOME/flutter/bin" >> $GITHUB_PATH
+          export PATH="$PATH:$HOME/flutter/bin"
+          flutter config --no-enable-linux-desktop --no-enable-macos-desktop --no-enable-windows-desktop
+          flutter --version
+
+      # 6. 补齐 Android 引擎产物（缺 flutter.jar 会让 Kotlin 插件编译失败）
+      - name: Precache Android engine artifacts
+        run: |
+          ENGINE_DIR="$HOME/flutter/bin/cache/artifacts/engine"
+          flutter precache --android --no-ios || true
+
+          for abi in android-arm android-arm64 android-x64; do
+            if [ ! -f "$ENGINE_DIR/$abi/flutter.jar" ]; then
+              echo "Detected incomplete cache for $abi, forcing re-download..."
+              rm -rf "$ENGINE_DIR/$abi"
+              flutter precache --android --no-ios --force || true
+              break
+            fi
+          done
+
+          MISSING=0
+          for abi in android-arm android-arm64 android-x64; do
+            if [ ! -f "$ENGINE_DIR/$abi/flutter.jar" ]; then
+              echo "::error::FATAL: missing $ENGINE_DIR/$abi/flutter.jar"
+              MISSING=1
+            fi
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            echo "flutter.jar still missing after precache. Aborting before Gradle."
+            exit 1
+          fi
+          echo "All required flutter.jar artifacts present."
+
+      # 7. Android licenses
+      - name: Accept Android licenses
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses
+
+      # 8. 清理构建缓存
+      - name: Flutter clean
+        run: flutter clean
+
+      # 9. Gradle 内存限制防 OOM（与 release 流程一致）
+      - name: Configure Gradle memory
+        run: |
+          cat >> android/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx4g -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false -Dorg.gradle.parallel=false
+          android.enableAapt2Daemon=false
+          EOF
+
+      # 10. 依赖
+      - name: Get dependencies
+        run: flutter pub get
+
+      # 11. 静态分析（只挡 error，info 是材质库弃用提示，不管）
+      #     注意：debug 流水线刻意不跑 flutter test，
+      #     目的是把出包时间压到最短，测试已在 release 流水线里跑。
+      - name: Analyze code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      # 12. 构建 Debug APK
+      - name: Build Debug APK
+        run: |
+          echo "=== Building debug APK at $(date) ==="
+          if [ "${{ github.event.inputs.abi }}" = "arm64-v8a" ]; then
+            flutter build apk --debug --target-platform android-arm64
+          else
+            flutter build apk --debug --split-per-abi
+          fi
+          echo "=== Build finished at $(date) ==="
+
+      # 13. 列出产物
+      - name: Find APK files
+        run: |
+          echo "=== build/app/outputs ==="
+          find build/app/outputs -name "*.apk" -printf "%p  %s bytes\n" 2>/dev/null || true
+          echo "=== flutter-apk dir ==="
+          ls -la build/app/outputs/flutter-apk/ 2>/dev/null || true
+
+      # 14. 验证 arm64 debug 包里有没有 llama.cpp 原生库（**仅报告，不拦**）
+      #     理由：debug 包也必须能真实翻译，否则所有者测出来的「慢」其实是
+      #     「原生库缺失 → MT 根本加载不了」。但 debug 下 native assets 钩子的
+      #     行为与 release 可能不同，这里只打印事实，不因它失败。
+      - name: Report llama.cpp native libs in debug APK (informational)
+        run: |
+          APK=$(ls build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk 2>/dev/null \
+                 || ls build/app/outputs/flutter-apk/app-debug.apk 2>/dev/null || echo "")
+          if [ -z "$APK" ]; then
+            echo "No arm64 debug APK found, skipping."
+            exit 0
+          fi
+          echo "=== Inspecting $APK ==="
+          unzip -l "$APK" | grep -E "lib/arm64-v8a/.*\.so" || echo "(no .so found via unzip)"
+          echo "--- expected: libllama.so / libggml*.so / libmtmd.so ---"
+
+      # 15. 上传 artifact（不创建 Release，避免污染版本列表）
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-apk-${{ github.run_number }}
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      # 16. 把下载入口直接打到 Summary，省得去翻 artifact 页面
+      - name: Write summary
+        if: always()
+        run: |
+          {
+            echo "## Debug APK 已构建"
+            echo ""
+            echo "- 触发：\`${{ github.event_name }}\`"
+            echo "- Commit：\`${{ github.sha }}\`"
+            echo "- Run：[${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+            echo ""
+            echo "### 下载"
+            echo "本页底部 **Artifacts** → \`debug-apk-${{ github.run_number }}\`"
+            echo ""
+            echo "### ⚠️ debug 包只能测这些"
+            echo "| 能测 | 不能测 |"
+            echo "|---|---|"
+            echo "| 悬浮窗出不出、诊断卡布尔值、logcat 原始行、UI/权限流程 | 翻译「快不快」（JIT 无 AOT 优化，数字不可用） |"
+          } >> $GITHUB_STEP_SUMMARY
