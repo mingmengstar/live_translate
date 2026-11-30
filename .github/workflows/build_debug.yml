@@ -41,7 +41,7 @@ jobs:
     steps:
       # 1. 检出代码
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # 必须显式指定 ref：本工作流文件位于默认分支 main，
           # 而 main 落后 master 33 个提交（llama_cpp_dart 还是 ^0.2.2 的旧版）。
@@ -170,7 +170,7 @@ jobs:
 
       # 15. 上传 artifact（不创建 Release，避免污染版本列表）
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: debug-apk-${{ github.run_number }}
           path: build/app/outputs/flutter-apk/*.apk
