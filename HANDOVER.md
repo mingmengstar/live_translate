@@ -533,9 +533,15 @@ CI Run 46466089425    → success，27 步全绿
 |---|---|
 | 触发方式 | 仅 `workflow_dispatch`（不随 push 触发，不会污染日常提交） |
 | 输入 | `abi`（all / arm64-v8a）、`ref`（默认 `master`） |
-| CI Run | `46472612472` **success**，17 步全绿 |
-| 产物 | artifact `debug-apk-1`，169,739,000 B（未创建 Release，14 天保留） |
-| arm64 debug APK | 125,732,619 B |
+| CI Run | `46538682761` **success**，17 步全绿，**0 warning**（`46472612472` 为首次成功） |
+| 产物 | artifact `debug-apk-2`，169,738,998 B（未创建 Release，14 天保留） |
+| arm64 debug APK | 125,732,619 B，md5 `2cd20a064539af585b1cc66b08984e65` |
+| 已落到手机 | `/sdcard/Download/live_translate-debug-arm64.apk` |
+
+> `actions/checkout` / `actions/upload-artifact` 已升到 **v7**：
+> v4 会触发 `Node.js 20 is deprecated` 警告（GitHub 强制在 Node 24 上跑）。
+> 那次警告**不影响构建**，但升级后 Run 页面已无任何 annotation。
+> **注意：`build_and_release.yml` 仍用 v4，同样会出这条警告（无害），本轮未动它。**
 
 **⚠️ 这一节踩到的坑，后来者必读（否则一定重复浪费一小时）**
 
