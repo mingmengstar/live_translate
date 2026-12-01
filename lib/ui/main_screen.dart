@@ -877,7 +877,15 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   ) {
     final diag = service.overlayDiagnostics;
     final conclusion = _overlayDiagnosisConclusion(diag);
-    final ok = diag?.viewAttached == true;
+
+    // ⚠️ ok 的判据必须同时看「挂载」与「几何」。
+    //
+    // 真机教训（v0.12.0）：viewAttached=true 就显示绿色「已确证在屏幕上」，
+    // 但用户屏幕上什么都看不见 —— 因为窗口虽然 addView 成功，
+    // 它的坐标 / 尺寸 / alpha 可能让它在可视区之外。
+    // 把这种情况报成「已确证」比不报更糟：它会让排查方向彻底跑偏。
+    final geometry = diag?.geometryLooksVisible;
+    final ok = diag?.viewAttached == true && geometry != false;
 
     return _buildCard(
       title: '悬浮窗诊断',
@@ -956,6 +964,69 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             Text(
               '提示：诊断通道不可用只代表「读不到」，不是「没显示」。',
               style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            ),
+          ],
+          // ---- 几何实测（v0.12.1）----
+          //
+          // 六项布尔全 true 却看不见时，唯一能继续定位的就是这几个数：
+          // 窗口的像素尺寸、屏幕坐标、gravity、alpha、窗口 type。
+          if (diag != null && diag.viewAttached == true) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: (geometry == false
+                        ? Colors.redAccent
+                        : Colors.greenAccent)
+                    .withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: (geometry == false
+                          ? Colors.redAccent
+                          : Colors.greenAccent)
+                      .withValues(alpha: 0.25),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    geometry == false
+                        ? '⚠️ 几何异常：窗口在，但不在可视区 / 尺寸异常'
+                        : '几何实测（窗口真实像素）',
+                    style: TextStyle(
+                      color: geometry == false
+                          ? Colors.redAccent[200]
+                          : Colors.grey[300],
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    diag.geometrySummary,
+                    style: TextStyle(
+                      color: Colors.grey[400],
+                      fontSize: 10,
+                      height: 1.6,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  if (diag.screenY != null && diag.screenHeightPx != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '顶部 y=${diag.screenY} / 屏幕高=${diag.screenHeightPx}'
+                      '（y 为负或 ≥ 屏高 = 跑出可视区）',
+                      style: TextStyle(
+                        color: Colors.grey[500],
+                        fontSize: 10,
+                        height: 1.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
           // 原始快照：长按可复制，用户直接贴回来即可，
@@ -1043,7 +1114,41 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       return '④ addView 失败 → View 已创建但没挂到 WindowManager（BadToken）';
     }
     if (d.viewAttached == true) {
-      return '✅ 已确证：窗口真的挂在屏幕上';
+      // ⚠️ 挂载成功 ≠ 看得见（v0.12.1 真机教训）
+      //
+      // 用户实测：六项布尔全 true（含 viewAttached），屏幕上却什么都没有。
+      // 所以这里必须再往下看几何，否则又会给出「已确证」这种错误结论，
+      // 把排查方向带偏（v0.12.0 就栽在这句话上）。
+      final geo = d.geometryLooksVisible;
+      if (geo == false) {
+        final reasons = <String>[];
+        final lpW = d.lpWidth;
+        final lpH = d.lpHeight;
+        final sw = d.screenWidthPx;
+        final sh = d.screenHeightPx;
+        if (lpW != null && lpW > 0 && sw != null && lpW > sw) {
+          reasons.add('窗口宽 ${lpW}px 超出屏幕 ${sw}px（dp/px 被重复换算）');
+        }
+        if (lpH != null && lpH > 0 && sh != null && lpH > sh) {
+          reasons.add('窗口高 ${lpH}px 超出屏幕 ${sh}px');
+        }
+        if (d.lpAlpha != null && d.lpAlpha! <= 0.0) {
+          reasons.add('整窗 alpha=${d.lpAlpha}（完全透明）');
+        }
+        if (d.viewVisible == false) {
+          reasons.add('View 被隐藏（visibility≠VISIBLE）');
+        }
+        final sy = d.screenY;
+        if (sy != null && sh != null && (sy >= sh || sy < 0)) {
+          reasons.add('窗口 y=$sy 落在屏幕外（0~$sh）');
+        }
+        if (reasons.isEmpty) reasons.add('尺寸/坐标异常，详见上方几何');
+        return '⑤ 已挂载但看不见 → ${reasons.join('；')}';
+      }
+      if (geo == null) {
+        return '✅ viewAttached=true，但几何字段读不到（无法确证可见）';
+      }
+      return '✅ 已确证：窗口挂在屏幕上，且几何在可视区内';
     }
     return '诊断字段不完整（viewAttached 未知），不能判定为已显示';
   }

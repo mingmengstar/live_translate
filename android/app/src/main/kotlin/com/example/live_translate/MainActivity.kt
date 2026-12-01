@@ -374,6 +374,73 @@ class MainActivity : FlutterActivity() {
         info["windowManagerPresent"] = windowManagerPresent
         info["overlayEngineCached"] = engineCached
         info["sdkInt"] = Build.VERSION.SDK_INT
+
+        // ---- 几何诊断（v0.12.1 新增）----
+        //
+        // ## 为什么必须加这一段
+        //
+        // 真机实测出现过这样的组合：六项布尔全 true（含 viewAttached，
+        // 即 addView 确实成功），但屏幕上什么都看不见。
+        // 那一刻所有「服务没起来 / 引擎丢了 / addView 失败」的解释都被排除，
+        // 只剩一种可能：**窗口在，但几何或可见性让它不出现在可视区域**。
+        //
+        // 光凭布尔值无法继续定位，必须拿到真实像素坐标：
+        // - width/height == 0            → 尺寸塌成 0（对齐后就是不可见）
+        // - y / top 落在屏幕外            → 被 y 偏移（-statusBarHeight）推出去
+        // - alpha == 0                   → 整窗透明
+        // - visibility != VISIBLE         → 被系统或自身隐藏
+        // - width/height 远大于屏幕       → dp 被重复换算，撑爆可视区
+        //
+        // 这些值直接来自 View 与 LayoutParams，不依赖任何插件私有语义。
+        try {
+            val serviceClass = Class.forName(
+                "flutter.overlay.window.flutter_overlay_window.OverlayService"
+            )
+            val instanceField = serviceClass.getDeclaredField("instance")
+            instanceField.isAccessible = true
+            val instance = instanceField.get(null)
+            val viewField = serviceClass.getDeclaredField("flutterView")
+            viewField.isAccessible = true
+            val view = viewField.get(instance) as? View
+
+            if (view != null) {
+                info["viewWidth"] = view.width
+                info["viewHeight"] = view.height
+                info["viewVisible"] = view.visibility == View.VISIBLE
+                info["viewAlpha"] = view.alpha
+
+                // 视图在屏幕上的真实矩形（相对屏幕左上角）
+                val loc = IntArray(2)
+                view.getLocationOnScreen(loc)
+                info["screenX"] = loc[0]
+                info["screenY"] = loc[1]
+
+                // WindowManager 实际生效的 LayoutParams：这才是窗口的权威几何
+                val lp = view.layoutParams as? android.view.WindowManager.LayoutParams
+                if (lp != null) {
+                    info["lpWidth"] = lp.width
+                    info["lpHeight"] = lp.height
+                    info["lpX"] = lp.x
+                    info["lpY"] = lp.y
+                    info["lpGravity"] = lp.gravity
+                    info["lpAlpha"] = lp.alpha
+                    info["lpFormat"] = lp.format
+                    info["lpFlags"] = lp.flags
+                    info["lpType"] = lp.type
+                }
+
+                // 屏幕尺寸：用于判断窗口是否被推到可视区之外
+                val dm = android.util.DisplayMetrics()
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.getRealMetrics(dm)
+                info["screenWidthPx"] = dm.widthPixels
+                info["screenHeightPx"] = dm.heightPixels
+                info["densityDpi"] = dm.densityDpi
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("MainActivity", "diagnoseOverlay 几何诊断失败: ${e.message}", e)
+        }
+
         return info
     }
 

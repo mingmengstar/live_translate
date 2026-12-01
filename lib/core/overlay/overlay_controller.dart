@@ -114,7 +114,122 @@ class OverlayDiagnostics {
     this.windowManagerPresent,
     this.engineCached,
     this.sdkInt,
+    this.viewWidth,
+    this.viewHeight,
+    this.viewVisible,
+    this.viewAlpha,
+    this.screenX,
+    this.screenY,
+    this.lpWidth,
+    this.lpHeight,
+    this.lpX,
+    this.lpY,
+    this.lpGravity,
+    this.lpAlpha,
+    this.lpFlags,
+    this.lpType,
+    this.screenWidthPx,
+    this.screenHeightPx,
   });
+
+  // ---- 几何字段（v0.12.1 新增）----
+  //
+  // ## 为什么需要这些
+  //
+  // 真机出现过「六项布尔全 true 但屏幕上看不见」。布尔值到此为止，
+  // 无法再区分下面几种完全不同的成因，而它们的修法互不相同：
+  //
+  // | 观测 | 结论 |
+  // |---|---|
+  // | viewWidth/Height == 0 | 尺寸塌成 0，对齐后不可见 |
+  // | lpY 为负 / screenY < 0 | 被 y 偏移推到屏幕外 |
+  // | lpAlpha == 0 | 整窗透明 |
+  // | viewVisible == false | 被隐藏 |
+  // | lpWidth 远大于 screenWidthPx | dp 被重复换算，撑出可视区 |
+  //
+  // 全部可空：读不到就是「未知」，绝不猜。
+
+  /// View 的实际像素宽（布局后的测量值）
+  final int? viewWidth;
+
+  /// View 的实际像素高
+  final int? viewHeight;
+
+  /// `view.visibility == VISIBLE`
+  final bool? viewVisible;
+
+  /// `view.alpha`
+  final double? viewAlpha;
+
+  /// View 左边缘在屏幕上的 x 像素
+  final int? screenX;
+
+  /// View 上边缘在屏幕上的 y 像素（负值/超出屏幕高度 = 跑出可视区）
+  final int? screenY;
+
+  /// WindowManager.LayoutParams.width（-1=MATCH_PARENT, -2=WRAP_CONTENT）
+  final int? lpWidth;
+
+  /// WindowManager.LayoutParams.height
+  final int? lpHeight;
+
+  /// WindowManager.LayoutParams.x
+  final int? lpX;
+
+  /// WindowManager.LayoutParams.y
+  final int? lpY;
+
+  /// WindowManager.LayoutParams.gravity
+  final int? lpGravity;
+
+  /// WindowManager.LayoutParams.alpha
+  final double? lpAlpha;
+
+  /// WindowManager.LayoutParams.flags
+  final int? lpFlags;
+
+  /// WindowManager.LayoutParams.type（2038 = APPLICATION_OVERLAY）
+  final int? lpType;
+
+  /// 屏幕物理宽度
+  final int? screenWidthPx;
+
+  /// 屏幕物理高度
+  final int? screenHeightPx;
+
+  /// 几何是否显示「窗口落在可视区域内且非零尺寸」
+  ///
+  /// 这是一个**保守**判断：任何一项读不到就返回 null（未知），
+  /// 不返回 true —— 免得又制造「界面说没问题、屏幕是空的」。
+  bool? get geometryLooksVisible {
+    final w = lpWidth;
+    final h = lpHeight;
+    final sw = screenWidthPx;
+    final sh = screenHeightPx;
+    if (w == null || h == null || sw == null || sh == null) return null;
+    // MATCH_PARENT(-1) / WRAP_CONTENT(-2) 不算异常
+    final wOk = w == -1 || w == -2 || (w > 0 && w <= sw * 2);
+    final hOk = h == -1 || h == -2 || (h > 0 && h <= sh * 2);
+    if (viewVisible == false) return false;
+    if (lpAlpha != null && lpAlpha! <= 0.0) return false;
+    final sy = screenY;
+    if (sy != null && (sy >= sh || sy + (viewHeight ?? 0) <= 0)) return false;
+    return wOk && hOk;
+  }
+
+  /// 几何摘要（给 UI / logcat 一行）
+  String get geometrySummary {
+    final parts = <String>[];
+    parts.add('view=${viewWidth ?? '?'}x${viewHeight ?? '?'}');
+    parts.add('lp=${lpWidth ?? '?'}x${lpHeight ?? '?'}@(${lpX ?? '?'},${lpY ?? '?'})');
+    parts.add('grav=${lpGravity ?? '?'}');
+    parts.add('screen=${screenWidthPx ?? '?'}x${screenHeightPx ?? '?'}');
+    parts.add('pos=(${screenX ?? '?'},${screenY ?? '?'})');
+    parts.add('vis=${viewVisible ?? '?'}');
+    parts.add('alpha=${lpAlpha ?? '?'}');
+    parts.add('type=${lpType ?? '?'}');
+    return parts.join(' ');
+  }
 
   /// 「显示在其他应用上层」权限是否真的授予（原生 `Settings.canDrawOverlays`）
   ///
@@ -184,7 +299,31 @@ class OverlayDiagnostics {
       windowManagerPresent: _asBool(raw['windowManagerPresent']),
       engineCached: _asBool(raw['overlayEngineCached']),
       sdkInt: _asInt(raw['sdkInt']),
+      // 几何字段：原生读不到就不传，这里自然得到 null（未知）
+      viewWidth: _asInt(raw['viewWidth']),
+      viewHeight: _asInt(raw['viewHeight']),
+      viewVisible: _asBool(raw['viewVisible']),
+      viewAlpha: _asDouble(raw['viewAlpha']),
+      screenX: _asInt(raw['screenX']),
+      screenY: _asInt(raw['screenY']),
+      lpWidth: _asInt(raw['lpWidth']),
+      lpHeight: _asInt(raw['lpHeight']),
+      lpX: _asInt(raw['lpX']),
+      lpY: _asInt(raw['lpY']),
+      lpGravity: _asInt(raw['lpGravity']),
+      lpAlpha: _asDouble(raw['lpAlpha']),
+      lpFlags: _asInt(raw['lpFlags']),
+      lpType: _asInt(raw['lpType']),
+      screenWidthPx: _asInt(raw['screenWidthPx']),
+      screenHeightPx: _asInt(raw['screenHeightPx']),
     );
+  }
+
+  static double? _asDouble(Object? v) {
+    if (v is double) return v;
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v);
+    return null;
   }
 
   static bool? _asBool(Object? v) {
