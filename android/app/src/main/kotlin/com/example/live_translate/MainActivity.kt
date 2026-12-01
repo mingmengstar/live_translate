@@ -436,12 +436,104 @@ class MainActivity : FlutterActivity() {
                 info["screenWidthPx"] = dm.widthPixels
                 info["screenHeightPx"] = dm.heightPixels
                 info["densityDpi"] = dm.densityDpi
+
+                // ---- 渲染像素探针（v0.12.2 新增）----
+                //
+                // ## 为什么还需要这一段
+                //
+                // 几何诊断只能证明「窗口的位置和尺寸合法」，证明不了
+                // 「窗口里画了东西」。真机上完全可能出现：
+                // 窗口在 WindowManager 里、几何全部合法、isAttachedToWindow=true，
+                // 但 FlutterView 内部一个像素都没画出来 —— 屏幕就是空的。
+                //
+                // 插件 `OverlayService.java:167` 是这样建 View 的：
+                // ```java
+                // flutterView = new FlutterView(ctx, new FlutterTextureView(ctx));
+                // ```
+                // 内部是 **TextureView**（不是 SurfaceView）。TextureView 的内容
+                // 由 View 树自己合成，所以 `TextureView.getBitmap()` 真的能读到
+                // Flutter 绘制出来的像素。这就是「窗口在但看不见」的决定性判据：
+                //
+                // - 非透明像素 == 0  且 available == true  → **画了，但是全透明**
+                // - 非透明像素 == 0  且 available == false → **Surface 没就绪**（首帧没提交）
+                // - 非透明像素 > 0                        → 内容确实画出来了，
+                //                                            那看不见的原因只能是
+                //                                            被遮挡 / 层级 / 用户在别的界面
+                //
+                // 读不到就一律不写这个 key（Dart 侧得到 null = 未知），
+                // 绝不用猜测值填空。
+                try {
+                    val textureView = findTextureView(view)
+                    info["renderBackend"] = if (textureView != null) "texture" else "none"
+                    if (textureView != null) {
+                        val available = textureView.isAvailable
+                        info["renderAvailable"] = available
+                        // ⚠️ 必须先判 isAvailable 再采样。
+                        // TextureView.getBitmap() 在 Surface 未就绪时会抛
+                        // IllegalStateException。虽然外面有 catch 兜底，
+                        // 但那条路径会把「首帧没提交」这个**我们要的结论**
+                        // 变成一条异常日志 —— 既刷屏又掩盖真相。
+                        // avail=false 本身就是答案，不需要再去采样。
+                        if (available) {
+                            val outW = textureView.width
+                            val outH = textureView.height
+                            if (outW > 0 && outH > 0) {
+                                // 降采样：只需要判断「有没有像素」，不需要原分辨率，
+                                // 免得每次诊断都分配一张 1440x720 的 Bitmap。
+                                val maxDim = 320
+                                val scale = Math.max(1, Math.max(outW, outH) / maxDim)
+                                val bw = Math.max(1, outW / scale)
+                                val bh = Math.max(1, outH / scale)
+                                val bmp = textureView.getBitmap(bw, bh)
+                                if (bmp != null) {
+                                    val pixels = IntArray(bw * bh)
+                                    bmp.getPixels(pixels, 0, bw, 0, 0, bw, bh)
+                                    var nonTransparent = 0
+                                    // alpha 阈值 8：抗锯齿边缘会有极低 alpha 的
+                                    // 半透明像素，那不算「画了东西」。
+                                    for (p in pixels) {
+                                        if (((p ushr 24) and 0xFF) > 8) nonTransparent++
+                                    }
+                                    info["renderNonTransparentPx"] = nonTransparent
+                                    info["renderSampledPx"] = bw * bh
+                                    info["renderBitmapW"] = bw
+                                    info["renderBitmapH"] = bh
+                                    bmp.recycle()
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Throwable) {
+                    android.util.Log.w("MainActivity", "渲染像素探针失败: ${e.message}", e)
+                }
             }
         } catch (e: Throwable) {
             android.util.Log.w("MainActivity", "diagnoseOverlay 几何诊断失败: ${e.message}", e)
         }
 
         return info
+    }
+
+    /// 在 View 树里找 TextureView
+    ///
+    /// ## 为什么需要递归
+    ///
+    /// 插件建的是 `new FlutterView(ctx, new FlutterTextureView(ctx))`。
+    /// `FlutterView` 真实类型在不同 Flutter 版本里是 `FlutterTextureView`
+    /// 的直接或间接容器，我们**不去赌它的继承链**：直接按 `TextureView`
+    /// 类型做深度优先搜索，找到第一个就返回。
+    ///
+    /// 找不到返回 null —— 调用方据此把 `renderBackend` 写成 `none`，
+    /// Dart 侧得到 null（未知），绝不当成「画了」。
+    private fun findTextureView(root: View): android.view.TextureView? {
+        if (root is android.view.TextureView) return root
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findTextureView(root.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     /// 打开悬浮窗权限设置页

@@ -130,6 +130,10 @@ class OverlayDiagnostics {
     this.lpType,
     this.screenWidthPx,
     this.screenHeightPx,
+    this.renderBackend,
+    this.renderAvailable,
+    this.renderNonTransparentPx,
+    this.renderSampledPx,
   });
 
   // ---- 几何字段（v0.12.1 新增）----
@@ -196,6 +200,78 @@ class OverlayDiagnostics {
 
   /// 屏幕物理高度
   final int? screenHeightPx;
+
+  // ---- 渲染像素探针（v0.12.2 新增）----
+  //
+  // ## 为什么几何还不够
+  //
+  // 几何只能证明「窗口的位置和尺寸合法」。真机上出现过完全合法的几何 +
+  // `isAttachedToWindow=true`，但屏幕还是空的。那种情况下唯一还没被排除的
+  // 可能就是：**View 挂上了，但里面一个像素都没画出来**。
+  //
+  // 插件 `OverlayService.java:167` 用的是
+  // `new FlutterView(ctx, new FlutterTextureView(ctx))` —— 内部是
+  // **TextureView**，内容由 View 树自己合成，所以 `getBitmap()` 能读到
+  // Flutter 真实绘制的像素。数一遍非透明像素，就能把「看不见」一分为二：
+  //
+  // | 读数 | 结论 |
+  // |---|---|
+  // | `renderNonTransparentPx == 0` + `renderAvailable == true` | 画了，但全透明 |
+  // | `renderNonTransparentPx == 0` + `renderAvailable == false` | Surface 没就绪（首帧没提交） |
+  // | `renderNonTransparentPx > 0` | 内容确实画出来了 → 问题在遮挡/层级 |
+  //
+  // 全部可空：读不到就是「未知」，绝不猜。
+
+  /// 渲染后端（`texture` / `none`）
+  final String? renderBackend;
+
+  /// `TextureView.isAvailable`（Surface 是否就绪）
+  final bool? renderAvailable;
+
+  /// 采样的 Bitmap 里「非透明」像素个数（alpha > 8）
+  final int? renderNonTransparentPx;
+
+  /// 采样的总像素数（分母，用于算比例）
+  final int? renderSampledPx;
+
+  /// **内容是否真的画出来了**（决定性判据）
+  ///
+  /// 三态，绝不把「读不到」当 `true`：
+  /// - `true`：确实有非透明像素 → 内容在，看不见的原因只能是遮挡 / 层级
+  /// - `false`：探针可用但一个非透明像素都没有 → **窗口空着**
+  /// - `null`：没有 TextureView / 没采样到 / 读不到 → 未知
+  ///
+  /// ⚠️ 注意 `false` 的含义很强：它同时覆盖「全透明」和「Surface 没就绪」
+  /// 两种成因。两者修法不同，所以调用方还要看 [renderAvailable]：
+  /// - `renderAvailable == true` 且 0 像素 → 画了但透明
+  /// - `renderAvailable == false` 且 0 像素 → 根本没画（首帧没提交）
+  bool? get contentActuallyPainted {
+    final n = renderNonTransparentPx;
+    if (n == null) return null;
+    // backend=none 表示压根没找到 TextureView，此时数字无意义
+    if (renderBackend != null && renderBackend != 'texture') return null;
+    final sampled = renderSampledPx;
+    if (sampled != null && sampled <= 0) return null;
+    return n > 0;
+  }
+
+  /// 渲染探针摘要（给 UI / logcat 一行）
+  String get renderSummary {
+    final parts = <String>[];
+    parts.add('backend=${renderBackend ?? '?'}');
+    parts.add('avail=${renderAvailable ?? '?'}');
+    final n = renderNonTransparentPx;
+    final s = renderSampledPx;
+    if (n == null || s == null) {
+      parts.add('pixels=?/?');
+    } else if (s <= 0) {
+      parts.add('pixels=$n/0');
+    } else {
+      final pct = (n * 100 / s).toStringAsFixed(1);
+      parts.add('pixels=$n/$s($pct%)');
+    }
+    return parts.join(' ');
+  }
 
   /// 几何是否显示「窗口落在可视区域内且非零尺寸」
   ///
@@ -316,6 +392,11 @@ class OverlayDiagnostics {
       lpType: _asInt(raw['lpType']),
       screenWidthPx: _asInt(raw['screenWidthPx']),
       screenHeightPx: _asInt(raw['screenHeightPx']),
+      // 渲染像素探针：原生没写这个 key 就是 null（未知）
+      renderBackend: raw['renderBackend'] as String?,
+      renderAvailable: _asBool(raw['renderAvailable']),
+      renderNonTransparentPx: _asInt(raw['renderNonTransparentPx']),
+      renderSampledPx: _asInt(raw['renderSampledPx']),
     );
   }
 
@@ -357,7 +438,8 @@ class OverlayDiagnostics {
   String toString() =>
       'OverlayDiagnostics(perm=$permissionGranted, service=$serviceRunning, '
       'viewExists=$viewExists, viewAttached=$viewAttached, '
-      'wm=$windowManagerPresent, engine=$engineCached, sdk=$sdkInt)';
+      'wm=$windowManagerPresent, engine=$engineCached, sdk=$sdkInt, '
+      'render={$renderSummary})';
 }
 
 /// 悬浮字幕条的高度（dp）
@@ -752,6 +834,25 @@ class OverlayController {
         width: (size.width * dpr).round(),
         alignment: alignment,
         flag: overlay.OverlayFlag.defaultFlag,
+        // ⚠️ 必须显式传 startPosition(0,0)，否则吃插件的双重 dp 换算 bug。
+        //
+        // 读 `OverlayService.java:236-237 / 303 / 391-395` 得到的完整链路：
+        // ```java
+        // int dy = startY == DEFAULT_XY ? -statusBarHeightPx() : startY;
+        // params.y = -statusBarHeightPx();      // 242 行先写死
+        // ...
+        // moveOverlay(dx, dy, null);            // 303 行再覆盖一次
+        // // moveOverlay 内部：
+        // params.y = dpToPx(y);                 // 395 行
+        // ```
+        // `statusBarHeightPx()` 返回的**已经是物理像素**（getDimensionPixelSize），
+        // 却在下游被 `dpToPx()` **再乘一次 density**。真机 dpr=4.0，
+        // 于是设计上的 -96px 偏移实际变成 -384px，把字幕条整体推离可视区。
+        //
+        // 传 (0,0) 后：`dx=dy=0` → `dpToPx(0)=0` → 偏移归零，
+        // 位置完全交给 gravity（topCenter / center / bottomCenter）决定。
+        // 这不是「绕过问题」，而是把插件这个已知缺陷在调用侧抵消掉。
+        startPosition: const overlay.OverlayPosition(0, 0),
         // 显式指定通知可见性：插件原生侧 `WindowSetup.setNotificationVisibility`
         // 直接对传入值调 `name.equalsIgnoreCase(...)`，**没有 null 保护**。
         // 依赖 Dart 默认值虽然当前可用，但显式传参可以彻底排除
@@ -794,6 +895,9 @@ class OverlayController {
             width: (size.width * dpr).round(),
             alignment: alignment,
             flag: overlay.OverlayFlag.defaultFlag,
+            // 与首轮完全一致（含 startPosition 抵消插件双重 dp 换算）。
+            // 两条路径不一致时，自愈重开后位置会突然跳一次，极难排查。
+            startPosition: const overlay.OverlayPosition(0, 0),
             visibility: overlay.NotificationVisibility.visibilitySecret,
             overlayTitle: '实时翻译正在运行',
             overlayContent: '字幕显示中，点字幕条上的按钮可调节',

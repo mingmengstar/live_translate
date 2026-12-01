@@ -885,7 +885,13 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     // 它的坐标 / 尺寸 / alpha 可能让它在可视区之外。
     // 把这种情况报成「已确证」比不报更糟：它会让排查方向彻底跑偏。
     final geometry = diag?.geometryLooksVisible;
-    final ok = diag?.viewAttached == true && geometry != false;
+    // v0.12.2：几何合法还不够，必须再加上「内容真的画出来了」。
+    // 历史教训（v0.12.0 / v0.12.1 各栽一次）：每当我们以为「到这个判据就够了」，
+    // 真机就会给出一个该判据全过、屏幕依然空的组合。所以这里取最严格合取。
+    final painted = diag?.contentActuallyPainted;
+    final ok = diag?.viewAttached == true &&
+        geometry != false &&
+        painted != false;
 
     return _buildCard(
       title: '悬浮窗诊断',
@@ -1025,6 +1031,22 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                       ),
                     ),
                   ],
+                  // ---- 渲染像素探针（v0.12.2）----
+                  //
+                  // 这是唯一能区分「窗口不在」和「窗口在但没画东西」的读数。
+                  // 0 个非透明像素 = 窗口空着，屏幕上当然什么都没有。
+                  const SizedBox(height: 6),
+                  SelectableText(
+                    '渲染像素：${diag.renderSummary}',
+                    style: TextStyle(
+                      color: diag.contentActuallyPainted == false
+                          ? Colors.redAccent[200]
+                          : Colors.grey[400],
+                      fontSize: 10,
+                      height: 1.6,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -1148,7 +1170,29 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       if (geo == null) {
         return '✅ viewAttached=true，但几何字段读不到（无法确证可见）';
       }
-      return '✅ 已确证：窗口挂在屏幕上，且几何在可视区内';
+
+      // ---- 几何合法之后，还必须证明「里面真的画了东西」（v0.12.2）----
+      //
+      // 这是本轮补上的最后一环。历史教训是按「几何合法」就下结论
+      // 「已确证可见」，但真机上窗口可以几何完全合法、isAttachedToWindow=true，
+      // 而 FlutterView 里一个像素都没有 —— 屏幕依旧空的。
+      // 现在有了 TextureView 的像素探针，可以把这句话说死：
+      final painted = d.contentActuallyPainted;
+      if (painted == false) {
+        if (d.renderAvailable == false) {
+          return '⑥ 窗口在、几何合法，但 Surface 未就绪'
+              '（avail=false，首帧没提交）→ overlayMain 没跑起来';
+        }
+        return '⑥ 窗口在、几何合法，但内容全透明'
+            '（采样 ${d.renderNonTransparentPx ?? '?'}/${d.renderSampledPx ?? '?'} 个非透明像素）'
+            '→ Flutter 画了但没画出可见像素';
+      }
+      if (painted == null) {
+        return '✅ 已确认挂载且几何合法，但像素探针不可用'
+            '（${d.renderSummary}）→ 还不能断言看得见';
+      }
+      return '✅ 已确证：窗口在可视区，且内容真的画出来了'
+          '（${d.renderSummary}）';
     }
     return '诊断字段不完整（viewAttached 未知），不能判定为已显示';
   }
