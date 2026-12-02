@@ -248,8 +248,19 @@ class OverlayDiagnostics {
   bool? get contentActuallyPainted {
     final n = renderNonTransparentPx;
     if (n == null) return null;
-    // backend=none 表示压根没找到 TextureView，此时数字无意义
-    if (renderBackend != null && renderBackend != 'texture') return null;
+    // backend=none 表示压根没找到任何渲染表面，此时数字无意义。
+    //
+    // v0.12.5：渲染表面已从 TextureView 换成 SurfaceView（见插件
+    // OverlayService），后端取值新增 'surface'。两者的数字来源不同：
+    //   - texture：TextureView.getBitmap()（层内采样，受合成影响）
+    //   - surface：FlutterJNI.getBitmap()（引擎自己栅格化的最后一帧，
+    //              不受层合成影响，判据更强）
+    // 两种都是可信的「内容有没有画出来」证据，因此都放行。
+    if (renderBackend != null &&
+        renderBackend != 'texture' &&
+        renderBackend != 'surface') {
+      return null;
+    }
     final sampled = renderSampledPx;
     if (sampled != null && sampled <= 0) return null;
     return n > 0;

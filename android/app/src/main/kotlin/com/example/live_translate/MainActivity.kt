@@ -463,9 +463,103 @@ class MainActivity : FlutterActivity() {
                 // 读不到就一律不写这个 key（Dart 侧得到 null = 未知），
                 // 绝不用猜测值填空。
                 try {
+                    // v0.12.5：渲染表面已换成 FlutterSurfaceView。
+                    // 先识别实际用的是哪种后端，Dart 侧据此判断数字是否可信。
+                    val surfaceView = findSurfaceView(view)
                     val textureView = findTextureView(view)
-                    info["renderBackend"] = if (textureView != null) "texture" else "none"
-                    if (textureView != null) {
+
+                    if (surfaceView != null) {
+                        // ---- SurfaceView 路径（当前生产路径）----
+                        //
+                        // SurfaceView 有独立 SurfaceFlinger 层，**不能**用
+                        // getBitmap() 采样。所以「内容到底有没有画出来」
+                        // 改问引擎自己：FlutterJNI.getBitmap() 读的是
+                        // 引擎最近一次栅格化的结果，与用哪种 View 无关。
+                        //
+                        // 这个判据比原来的 TextureView 采样**更强**：
+                        // 它直接回答「Flutter 有没有产出内容」，
+                        // 不受「层是否被合成」干扰，能把两种失败分开：
+                        //   enginePixels>0 且屏幕仍空 → 层/合成问题
+                        //   enginePixels=0            → 引擎根本没画（overlayMain 没跑）
+                        info["renderBackend"] = "surface"
+                        info["renderAvailable"] =
+                            surfaceView.holder?.surface?.isValid == true
+                        info["renderSurfaceViewVisible"] = surfaceView.isShown
+
+                        try {
+                            val engine = Class.forName(
+                                "io.flutter.embedding.engine.FlutterEngineCache"
+                            ).getMethod("getInstance").invoke(null)
+                            val cached = engine.javaClass
+                                .getMethod("get", String::class.java)
+                                .invoke(engine, "myCachedEngine")
+                            if (cached != null) {
+                                // FlutterEngine.getRenderer() 是 public
+                                val renderer = cached.javaClass
+                                    .getMethod("getRenderer").invoke(cached)
+                                // ⚠️ FlutterRenderer 里的 flutterJNI 是
+                                // `private final` 字段，**没有 getter**
+                                // （已核对 flutter 3.50.1 源码：
+                                //  FlutterRenderer.java:96 只有字段声明）。
+                                // 所以必须走 getDeclaredField + isAccessible，
+                                // 用 getMethod("getFlutterJNI") 会直接抛
+                                // NoSuchMethodException，被 catch 吞掉后
+                                // 探针就永远没有读数。
+                                val jniField = renderer.javaClass
+                                    .getDeclaredField("flutterJNI")
+                                jniField.isAccessible = true
+                                val jni = jniField.get(renderer)
+                                if (jni != null) {
+                                    // ⚠️ FlutterJNI.getBitmap() 内部第一句就是
+                                    // `ensureRunningOnMainThread()`，非主线程调用
+                                    // 直接抛 RuntimeException（已核对
+                                    // FlutterJNI.java:1715-1721）。这里显式检查，
+                                    // 避免它变成一条被吞掉的异常日志 ——
+                                    // 那样探针会「看起来工作、其实永远没数」。
+                                    val onMainThread =
+                                        android.os.Looper.myLooper() ==
+                                            android.os.Looper.getMainLooper()
+                                    if (!onMainThread) {
+                                        android.util.Log.w(
+                                            "MainActivity",
+                                            "引擎帧采样跳过：不在主线程（${Thread.currentThread().name}）"
+                                        )
+                                    } else {
+                                        val bmp = jni.javaClass
+                                            .getMethod("getBitmap")
+                                            .invoke(jni) as? android.graphics.Bitmap
+                                        if (bmp != null) {
+                                            val w = bmp.width
+                                            val h = bmp.height
+                                            if (w > 0 && h > 0) {
+                                                val pixels = IntArray(w * h)
+                                                bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                                                var nonTransparent = 0
+                                                for (p in pixels) {
+                                                    if (((p ushr 24) and 0xFF) > 8) {
+                                                        nonTransparent++
+                                                    }
+                                                }
+                                                info["renderNonTransparentPx"] = nonTransparent
+                                                info["renderSampledPx"] = w * h
+                                                info["renderBitmapW"] = w
+                                                info["renderBitmapH"] = h
+                                                bmp.recycle()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            android.util.Log.w(
+                                "MainActivity",
+                                "引擎帧采样失败（不影响其它判据）: ${e.message}",
+                                e
+                            )
+                        }
+                    } else if (textureView != null) {
+                        // ---- TextureView 路径（兼容旧插件版本）----
+                        info["renderBackend"] = "texture"
                         val available = textureView.isAvailable
                         info["renderAvailable"] = available
                         // ⚠️ 必须先判 isAvailable 再采样。
@@ -502,6 +596,8 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                         }
+                    } else {
+                        info["renderBackend"] = "none"
                     }
                 } catch (e: Throwable) {
                     android.util.Log.w("MainActivity", "渲染像素探针失败: ${e.message}", e)
@@ -530,6 +626,32 @@ class MainActivity : FlutterActivity() {
         if (root is android.view.ViewGroup) {
             for (i in 0 until root.childCount) {
                 val found = findTextureView(root.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    /// 在 View 树里找 SurfaceView
+    ///
+    /// ## v0.12.5：渲染表面已换成 SurfaceView
+    ///
+    /// `FlutterTextureView` 在 `TYPE_APPLICATION_OVERLAY` 这类无 Activity 的
+    /// 窗口里拿不到有效合成：真机读数是 `avail=true` + `pixels=0`，
+    /// 而且换 Impeller/Skia 后端读数逐字不变 —— 证明问题不在 GPU 后端，
+    /// 而在 TextureView 这条「依赖宿主 View 树 draw pass」的路径。
+    ///
+    /// 现在插件已改用 `FlutterSurfaceView(ctx, true)`（透明模式），
+    /// 它拥有独立的 SurfaceFlinger 层，不依赖宿主 draw pass。
+    ///
+    /// SurfaceView **无法** `getBitmap()` 采样（那是 TextureView 的能力），
+    /// 所以像素判据改走引擎自身的栅格化结果（见下面的 engineFrame 段）。
+    /// 这里只负责**识别出用的是哪种后端**，供 Dart 侧判断数字是否可信。
+    private fun findSurfaceView(root: View): android.view.SurfaceView? {
+        if (root is android.view.SurfaceView) return root
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findSurfaceView(root.getChildAt(i))
                 if (found != null) return found
             }
         }

@@ -46,67 +46,7 @@
             android:name="flutterEmbedding"
             android:value="2" />
 
-        <!-- ============================================================
-             P0-A 定位实验（v0.12.4）：关闭 Impeller，回退 Skia 渲染
-             ============================================================
-
-             ## 为什么做这一个改动
-
-             真机读数已经把悬浮窗「看不见」的其它成因全部排除（有数字背书）：
-
-                 几何: view=1344x720 lp=1344x720@(0,0) alpha=1.0 vis=true type=2038
-                 渲染: backend=texture  avail=true  pixels=0/60480(0.0%)
-                 六项: perm/service/viewExists/viewAttached/wm/engine 全 true
-
-             即：窗口在、几何合法、Surface 就绪、探针能采样，但
-             **Flutter 一个可见像素都没提交**。唯一还没被排除的环节是
-             「引擎 → 渲染表面」这一段。
-
-             ## 为什么 impeller 是首要嫌疑（更正一处此前的误判）
-
-             此前文档称插件 `OverlayService.java:167` 的
-             `new FlutterView(ctx, new FlutterTextureView(ctx))` 是「废弃用法」。
-             读过 flutter 3.50.1 源码后确认**这个说法不准确**：
-             被 @Deprecated 的是 `FlutterView(Context, RenderMode)` 和
-             `FlutterView(Context, TransparencyMode)`，而
-             `FlutterView(Context, FlutterTextureView)` 恰恰是官方推荐的替代路径。
-
-             真正的嫌疑点是**后端组合**，不是构造重载：
-             - Impeller 在 Android 默认优先 Vulkan（android_surface_vk_impeller）；
-             - 而 TextureView 内部是 SurfaceTexture（BufferQueue 生产方）；
-             - Impeller(Vulkan) 在这条路径上产出可读帧的把握最小，
-               而 Skia(GLES) 走 SurfaceTexture 是十年老路径，最稳。
-
-             所以本次实验是「换后端」，不是「躲废弃 API」。
-
-             ## 怎么读结果（纯数字判据，不掺杂主观描述）
-
-             | 读数                          | 结论                                      |
-             |===============================|===========================================|
-             | pixels > 0                    | Impeller 就是根因 → 保留本项，P0-A 关闭    |
-             | pixels 仍 = 0 且 avail = true | Impeller 不是唯一原因 → 转查 overlayMain   |
-             | avail 变成 false              | 换后端后 Surface 生命周期变了 → 查回调     |
-
-             ## 代价与可逆性
-
-             - 这是 **App 全局**开关，主界面也会一起回退 Skia。
-               主界面是设置/诊断类页面，Skia 性能完全够用，几乎无感。
-             - Flutter 3.50 的 Skia 回退路径**仍然存在**，只在 shell.cc 里
-               打印一条 "Impeller opt-out deprecated" 警告，不会拒绝启动。
-               该 opt-out 未来版本会移除，所以本项定位为**临时诊断开关**：
-               拿到 pixel 读数后必须按结论决定去留，不要长期留着。
-             - 删除本 meta-data 即可完全回滚，无其它耦合改动。
-
-             ## 为什么不能只给 overlay 引擎关
-
-             `FlutterEngineGroup.Options` 没有 shell args / impeller 字段，
-             impeller 开关是在 FlutterLoader 里按 manifest 全局解析的。
-             要按引擎粒度关只能改插件侧，改动面更大且不可逆 —— 违背
-             「一次只推一个焦点改动」的 CI 纪律。
-             -->
-        <meta-data
-            android:name="io.flutter.embedding.android.EnableImpeller"
-            android:value="false" />
+        
         
         <!-- 悬浮字幕窗口服务（flutter_screen_overlay 插件提供）
              ⚠️ 该 Service 必须由宿主 App 声明：插件自己的 AndroidManifest.xml
