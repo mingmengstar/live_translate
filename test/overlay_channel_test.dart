@@ -146,20 +146,57 @@ void main() {
       );
     });
 
-    test('main.dart 必须 import overlay_screen.dart（否则文件不进编译图）', () {
+    test('main.dart 必须 import overlay_screen.dart（否则 UI 不进编译图）', () {
       expect(
         mainDart.contains("import 'package:live_translate/ui/overlay_screen.dart'"),
         true,
         reason: '没有这条 import，overlay_screen.dart 完全不参与编译，'
-            'release APK 里不会有 overlayMain',
+            'OverlayApp / OverlayScreen 整棵 widget 树都不会进 libapp.so',
       );
     });
 
-    test('main.dart 必须以真实引用持有 overlayMain（不能只在注释里提到）', () {
+    // ================================================================
+    // v0.12.6 真机根因（本条是新的钢印，勿回退）
+    // ================================================================
+    //
+    // 事故：`overlayMain` 原本定义在 overlay_screen.dart，main.dart 里
+    // `import ... show overlayMain` 后由 kEmbeddedEntrypoints 持有 tear-off。
+    // 这保证了「进编译图」，但**不足以被找到**：
+    //
+    //   插件：new DartEntrypoint(bundlePath, "overlayMain")  → library = null
+    //   引擎：dart_isolate.cc:922
+    //         library_handle = library_name ? LookupLibrary() : Dart_RootLibrary()
+    //         user_entrypoint_function = Dart_GetField(library_handle, "overlayMain")
+    //   VM  ：Dart_GetField → Library::InvokeGetter → Library::LookupLocalObject
+    //         → LookupEntry（**只查本库自己的顶层条目表，不追 import**）
+    //
+    // 于是 root library(main.dart) 里查不到 overlayMain → RunFromLibrary 的
+    // InvokeMainEntrypoint 失败 → Dart isolate 根本不跑。
+    // 而 attachToFlutterEngine 照样成功 → 所有布尔判据全绿，
+    // 引擎却从未栅格化一帧：真机读数 `backend=surface avail=true pixels=0`，
+    // 且换渲染表面 / 关 Impeller **逐字不变**。
+    //
+    // 行为测试抓不到（没有任何异常，只是不画），只能做源码位置断言。
+
+    test('overlayMain 必须声明在 main.dart（root library）本体里', () {
       expect(
-        mainDart.contains('overlayMain'),
+        RegExp(r"@pragma\('vm:entry-point'\)\s*\n\s*void\s+overlayMain\s*\(")
+            .hasMatch(mainDart),
         true,
-        reason: '仅 import 不引用，入口点仍可能被 tree-shake',
+        reason: '入口点必须写在 root library。'
+            '插件传 library=null，引擎只会 Dart_RootLibrary() 里按名字查，'
+            '而 Library::LookupLocalObject 不追 import —— 定义在别的文件里'
+            '（即使 main.dart import 了）也找不到，Dart isolate 直接不跑。',
+      );
+    });
+
+    test('overlay_screen.dart 不得再定义 overlayMain（否则契约二义）', () {
+      expect(
+        RegExp(r'void\s+overlayMain\s*\(').hasMatch(overlayScreen),
+        false,
+        reason: '入口点已迁到 main.dart。两个库各定义一份会让'
+            '「哪份才是被 InvokeMainEntrypoint 调用的」变得不可判定，'
+            '也为将来有人把 pragma 写错位置留下隐患。',
       );
     });
 
@@ -178,14 +215,14 @@ void main() {
 
     test('overlayMain 必须带 @pragma(vm:entry-point)', () {
       expect(
-        overlayScreen.contains("@pragma('vm:entry-point')"),
+        mainDart.contains("@pragma('vm:entry-point')"),
         true,
         reason: '缺少 entry-point 注解，AOT 会把它当死代码删掉',
       );
       // 注解必须紧贴函数声明（中间只允许空白行）
       expect(
         RegExp(r"@pragma\('vm:entry-point'\)\s*\n\s*void\s+overlayMain\s*\(")
-            .hasMatch(overlayScreen),
+            .hasMatch(mainDart),
         true,
         reason: '@pragma 必须直接修饰 overlayMain 函数',
       );

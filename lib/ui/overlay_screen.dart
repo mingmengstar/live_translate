@@ -37,28 +37,44 @@ library live_translate.ui.overlay_screen;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:live_translate/core/overlay/overlay_protocol.dart';
 import 'package:live_translate/core/overlay/overlay_settings.dart';
 import 'package:flutter_screen_overlay/flutter_screen_overlay.dart' as overlay;
 
-/// 悬浮窗入口点（必须标记为 vm:entry-point）
+/// 悬浮窗入口点（`overlayMain`）已**迁移到 `lib/main.dart`**。
 ///
-/// 注意：这个 `@pragma` 只能防止「已进编译图」的函数被 tree-shake，
-/// 它**不能**把一份没被任何文件 import 的文件拉进编译图。
-/// 真正保证它进 AOT 的是 `lib/main.dart` 里的 import + `kEmbeddedEntrypoints`。
-@pragma('vm:entry-point')
-void overlayMain() {
-  // 设置系统 UI 覆盖样式
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: Colors.transparent,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
-
-  runApp(const OverlayApp());
-}
+/// ## 为什么必须迁走（v0.12.6 根因，勿回退）
+///
+/// 插件原生侧启动 overlay 引擎时用的是**两参数**构造函数：
+///
+/// ```java
+/// new DartExecutor.DartEntrypoint(bundlePath, "overlayMain")   // library = null
+/// ```
+///
+/// 引擎侧（`engine/src/flutter/runtime/dart_isolate.cc:922-938`）对
+/// `library == null` 的解析是**写死**的：
+///
+/// ```cpp
+/// auto library_handle = library_name ? Dart_LookupLibrary(...) : Dart_RootLibrary();
+/// auto user_entrypoint_function = ::Dart_GetField(library_handle, entrypoint_handle);
+/// ```
+///
+/// 而 `Dart_GetField` → `Library::InvokeGetter` → `Library::LookupLocalObject`
+/// → `LookupEntry`，查的是**该 library 自己的顶层字典**。
+/// `LookupLocalObject` 顾名思义**不追 import**：`main.dart` 里
+/// `import ... show overlayMain` 只是把名字放进 main.dart 的 import 命名空间，
+/// **不会**写进 main.dart 自己的 local entry table。
+///
+/// 结论：入口点**必须声明在 `main.dart`（root library）本体里**。
+/// 放在 `overlay_screen.dart`（还带显式 `library` 指令）时，
+/// `Dart_GetField(rootLibrary, "overlayMain")` 返回 not-found，
+/// `RunFromLibrary` 里的 `InvokeMainEntrypoint` 失败、引擎日志一行 ERROR 后
+/// **Dart isolate 根本不跑** —— 但 `flutterView.attachToFlutterEngine(engine)`
+/// 照样成功，于是所有布尔判据（serviceRunning / viewAttached / 引擎已缓存）
+/// 全绿，而引擎从未栅格化任何一帧 → 真机读数 `pixels=0`。
+///
+/// 这也解释了为什么换 SurfaceView / 关 Impeller 都「逐字不变」：
+/// 问题从来不在渲染表面，而在**根本没有 Dart 内容可画**。
 
 class OverlayApp extends StatelessWidget {
   const OverlayApp({super.key});
