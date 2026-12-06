@@ -627,9 +627,41 @@ public class OverlayService extends Service implements View.OnTouchListener {
 
     @Override
     public boolean onTouch(View view, MotionEvent event) {
+        // [OverlayTap] 诊断埋点（v0.14.2）：用户实测「点字幕条没反应」，
+        // 之前点击链路 0 日志，无法区分下面三种情况：
+        //   A. 触摸事件根本没到这个 View（窗口 FLAG_NOT_TOUCHABLE / alpha / 尺寸为零）
+        //   B. 到了这里但被 enableDrag 关掉的分支提前 return
+        //   C. 到了 Dart，但 UI 没有可见变化
+        // 这条日志打在 guard **之前**，所以只要出现就是 A 已排除。
+        if (event.getAction() == MotionEvent.ACTION_DOWN
+                || event.getAction() == MotionEvent.ACTION_UP) {
+            WindowManager.LayoutParams p = null;
+            try {
+                if (flutterView != null) {
+                    p = (WindowManager.LayoutParams) flutterView.getLayoutParams();
+                }
+            } catch (Exception ignored) {
+            }
+            Log.d("OverlayService", "[OverlayTap] native onTouch action="
+                    + (event.getAction() == MotionEvent.ACTION_DOWN ? "DOWN" : "UP")
+                    + " xy=(" + (int) event.getRawX() + "," + (int) event.getRawY() + ")"
+                    + " enableDrag=" + WindowSetup.enableDrag
+                    + " dragging=" + dragging
+                    + (p == null ? " params=null"
+                            : " w=" + p.width + " h=" + p.height
+                              + " x=" + p.x + " y=" + p.y
+                              + " alpha=" + p.alpha
+                              + " flags=0x" + Integer.toHexString(p.flags)));
+        }
         // Guard: flutterView may be null if detachOverlayView() ran concurrently
         // (e.g. closeOverlay called while a touch event is being processed).
         if (windowManager == null || flutterView == null || !WindowSetup.enableDrag) {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                Log.d("OverlayService", "[OverlayTap] native guard return false"
+                        + " (wm=" + (windowManager != null)
+                        + " view=" + (flutterView != null)
+                        + " enableDrag=" + WindowSetup.enableDrag + ")");
+            }
             return false;
         }
         WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();

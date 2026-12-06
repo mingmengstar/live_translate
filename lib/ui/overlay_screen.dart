@@ -139,10 +139,25 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 下发节流。字幕 50ms 就来一次，不能每次都改窗口。
   DateTime _lastResizeAt = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// 被节流吃掉的那次 resize 的补发定时器（v0.14.1）
+  ///
+  /// 旧实现是「节流窗口内直接 return」，那会把这次高度变化**永久丢弃**。
+  /// 典型场景就是点一下呼出控制栏：高度只变一次，正好撞上 200ms
+  /// 节流就直接没了 —— 窗口长不回去，控制栏被 Flexible 裁掉，
+  /// 用户看到的就是「点了没反应 / 点开是空的」。
+  Timer? _resizeRetryTimer;
+
   /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
   /// 上限留足两段 × 两行 × 字号 24 的极端情况。
   static const double _minWindowHeightDp = 12.0;
   static const double _maxWindowHeightDp = 400.0;
+
+  /// 单段文字最多显示几行（v0.14.1：2 → 4）
+  ///
+  /// 原来是硬编码 2，长句被截成两行加省略号，用户看不到后半句译文。
+  /// 现在放宽到 4 行，窗口高度仍由 TextPainter 按实际行数算，
+  /// 并受 [_maxWindowHeightDp] 兜底，不会顶出黄黑条纹。
+  static const int _kMaxTextLines = 4;
   String _pendingSource = '';
   String _pendingTranslated = '';
   bool _pendingFinal = false;
@@ -163,6 +178,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     _dataSubscription?.cancel();
     _debounceTimer?.cancel();
     _chromeTimer?.cancel();
+    _resizeRetryTimer?.cancel();
     super.dispose();
   }
 
@@ -207,11 +223,16 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 1.2s 足够覆盖主侧 `_handleOverlayCommand` 的同步段（真正的重活
   /// `reposition` / `stopService` 是 `unawaited` 出去的，不在此等待范围内）。
   Future<void> _sendCommand(OverlayCommand command) async {
+    final sentAt = DateTime.now();
+    debugPrint('[OverlayTap] send start: ${command.wire}');
     try {
-      await overlay.FlutterScreenOverlay.shareData(
+      final reply = await overlay.FlutterScreenOverlay.shareData(
         buildCommandMessage(command),
       ).timeout(const Duration(milliseconds: 1200));
-      debugPrint('[Overlay] Sent command: ${command.wire}');
+      final ms = DateTime.now().difference(sentAt).inMilliseconds;
+      // reply==null 说明原生已经投递但主引擎没回包（handler detach / 主 isolate 已死）。
+      // 这是「命令发出去了但没人执行」的唯一可观测信号。
+      debugPrint('[OverlayTap] send ok: ${command.wire} (${ms}ms) reply=$reply');
     } on TimeoutException {
       // 主 App 没回包：命令其实已经投递出去了（Intent/消息都发出去了），
       // 只是回执丢了。不要重试 —— 重试会让「切位置」连做两次。
@@ -361,11 +382,19 @@ class _OverlayScreenState extends State<OverlayScreen>
   }
 
   void _toggleChrome() {
+    // [OverlayTap] 诊断埋点：区分「点击根本没进 Dart」和「进了但无可见变化」。
+    // 两条日志必须成对出现，用户 logcat 里只看到前者才是原生侧吞了事件。
+    debugPrint(
+      '[OverlayTap] dart onTap hit (chromeVisible=$_chromeVisible '
+      'running=$_serviceRunning src=${_sourceText.length} '
+      'dst=${_translatedText.length})',
+    );
     if (_chromeVisible) {
       _hideChrome();
     } else {
       _showChrome();
     }
+    debugPrint('[OverlayTap] dart onTap done (chromeVisible=$_chromeVisible)');
   }
 
   void _scheduleResize() {
@@ -399,9 +428,29 @@ class _OverlayScreenState extends State<OverlayScreen>
     if (applied != null && (desired - applied).abs() < 3.0) return;
 
     final now = DateTime.now();
-    if (now.difference(_lastResizeAt) < const Duration(milliseconds: 200)) {
+    const minGap = Duration(milliseconds: 200);
+    final sinceLast = now.difference(_lastResizeAt);
+    if (sinceLast < minGap) {
+      // 节流窗口内：**不能直接 return**。
+      //
+      // 字幕高频推送时确实要节流，但「呼出控制栏」「字号变化」这类
+      // **单次**高度变化走的是同一个入口。撞上节流就被丢掉，窗口永远
+      // 长不回去，控制栏被 Flexible 裁掉 —— 表现就是「点了没反应」。
+      // 改成延到窗口外补发，保证最后一次请求一定被执行。
+      _resizeRetryTimer?.cancel();
+      _resizeRetryTimer = Timer(minGap - sinceLast, () {
+        if (!mounted) return;
+        unawaited(_applyResize());
+      });
+      // [OverlayResize] 这个分支就是「点了控制栏但窗口没变高」的高发点：
+      // 只要看到这条日志、后面却没有 applied，说明补发没跑到。
+      debugPrint(
+        '[OverlayResize] throttle defer ${sinceLast.inMilliseconds}ms '
+        '-> want=${desired.round()}dp (chrome=$_chromeVisible)',
+      );
       return;
     }
+    _resizeRetryTimer?.cancel();
     _lastResizeAt = now;
     _appliedWindowHeightDp = desired;
 
@@ -414,7 +463,10 @@ class _OverlayScreenState extends State<OverlayScreen>
         desired.round(),
         true,
       );
-      debugPrint('[Overlay] resize -> ${widthDp.round()}x${desired.round()}dp');
+      debugPrint(
+        '[OverlayResize] applied ${widthDp.round()}x${desired.round()}dp '
+        '(chrome=$_chromeVisible)',
+      );
     } catch (e) {
       // 窗口正好被回收时会抛。必须把已下发值清掉，否则下次相同高度会被
       // 「变化 < 3dp 就跳过」直接挡掉，窗口永远停在旧尺寸上。
@@ -471,7 +523,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                 fontWeight: FontWeight.w400,
               ),
               textWidth,
-              2,
+              _kMaxTextLines,
               scaler,
             );
       final target = _translatedText.isEmpty
@@ -484,7 +536,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                 fontWeight: FontWeight.w600,
               ),
               textWidth,
-              2,
+              _kMaxTextLines,
               scaler,
             );
       content = source + target;
@@ -529,11 +581,6 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 请求主 App 停止服务（连悬浮窗一起收）
   Future<void> _requestStop() async {
     await _sendCommand(OverlayCommand.stopService);
-  }
-
-  /// 仅收起悬浮窗，服务继续跑
-  Future<void> _requestHide() async {
-    await _sendCommand(OverlayCommand.hideOverlay);
   }
 
   @override
@@ -708,7 +755,7 @@ class _OverlayScreenState extends State<OverlayScreen>
             text: _sourceText,
             color: fg.withValues(alpha: 0.78),
             icon: Icons.mic_rounded,
-            maxLines: 2,
+            maxLines: _kMaxTextLines,
             accent: fg,
           );
 
@@ -720,7 +767,7 @@ class _OverlayScreenState extends State<OverlayScreen>
             text: _translatedText,
             color: fg,
             icon: Icons.translate_rounded,
-            maxLines: 2,
+            maxLines: _kMaxTextLines,
             accent: fg,
             emphasize: true,
           );
@@ -847,12 +894,6 @@ class _OverlayScreenState extends State<OverlayScreen>
             icon: Icons.swap_vert_rounded,
             onTap: _toggleOrder,
             tooltip: '切换上下顺序（当前：${_settings.order.label}）',
-            color: fg,
-          ),
-          _buildIconButton(
-            icon: Icons.visibility_off_rounded,
-            onTap: _requestHide,
-            tooltip: '收起悬浮窗（服务继续运行）',
             color: fg,
           ),
           _buildIconButton(

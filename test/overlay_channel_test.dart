@@ -279,15 +279,18 @@ void main() {
         overlayScreen.contains('showOverlay('),
         false,
       );
-      // 但必须真的把命令发出去
+      // 但必须真的把命令发出去。
+      // v0.14.1：用户要求删掉「收起」按钮，overlay 侧不再发 hideOverlay
+      // （隐藏/停止只由主 App 执行）。这里反向锁死，防止有人把按钮加回来。
       expect(
         overlayScreen.contains('OverlayCommand.hideOverlay'),
-        true,
-        reason: '收起按钮必须发命令回主 App',
+        false,
+        reason: '收起按钮已按用户要求删除，overlay 不应再发 hideOverlay',
       );
       expect(
         overlayScreen.contains('OverlayCommand.stopService'),
         true,
+        reason: '停止按钮必须发命令回主 App',
       );
     });
 
