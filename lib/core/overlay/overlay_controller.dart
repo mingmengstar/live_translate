@@ -458,7 +458,67 @@ class OverlayDiagnostics {
 /// 需要容纳：顶部 34dp 控制栏 + 原文一行 + 译文一行 + 内边距。
 /// 实际渲染内容超过这个高度时，overlay 侧会裁剪（maxLines + ellipsis），
 /// 因此这里是「上限」而不是「精确值」。
+/// 字号为默认值（16）时的字幕条高度基线（dp）
+///
+/// 真实高度由 [kOverlayHeightDpFor] 按字号算，这个常量只作为
+/// 「默认字号下应该是多高」的参考值与兜底。
 const double kOverlayHeightDp = 180.0;
+
+/// 顶部停靠时为避开状态栏而额外让出的高度（dp）
+///
+/// ## 为什么必须让（真机实测）
+///
+/// 插件 `OverlayService.java:289` 把 `params.y` 的初值写死成
+/// `-statusBarHeightPx()`，随后第 353 行 `moveOverlay(dx, dy, null)`
+/// 用 `params.y = dpToPx(y)` **覆盖**它。我们在调用侧显式传了
+/// `startPosition(0,0)` 来抵消双重 dp 换算（否则 dpr=4 时偏移会变成
+/// -384px 把窗口推出屏幕），代价就是 `y` 变成 0 ——
+/// 于是 gravity=`TOP` 时窗口顶边贴在**屏幕物理 0 点**，正好压住状态栏。
+///
+/// 窗口是 clickable flag，压住状态栏的直接后果是「从状态栏下拉通知」
+/// 的手势被它吃掉。用户原话：「放到上面和那个状态栏重叠的，他根本就移不开」。
+///
+/// 26dp 是常见状态栏高度（含刘海机 24~28dp）的保守值：
+/// 少让一点仍会压住，多让一点只是往下挪几像素，无副作用。
+const double kOverlayTopAvoidDp = 26.0;
+
+/// 按字号计算字幕条高度（dp）
+///
+/// ## 为什么必须随字号变（真机截图里的 bug）
+///
+/// 旧实现是写死 180dp。而字号可调到 [OverlaySettings.maxFontSize] = 24，
+/// 两行正文 × 2 行上限 × 1.35 行距 ≈ 130dp，再加控制栏 34dp、内边距 16dp
+/// 就已经 180dp 打满 —— 24 号字真机直接画出
+/// 「BOTTOM OVERFLOWED BY 49 PIXELS」的黄黑条纹。
+///
+/// 现在按 `fontSize * 1.35 * 2 行 * 2 段` 精确算，并给上下限：
+/// - 下限 150dp：字号 12 时也要能放下两行，不至于把正文挤成一条缝；
+/// - 上限 330dp：接近竖屏可视区的 1/3，再高就成了「半个屏幕的黑块」。
+double kOverlayHeightDpFor(double fontSize) {
+  // 控制栏 34 + 内容上下内边距 16 + 两段各 2 行正文 + 段间距 6
+  final content = fontSize * 1.35 * 2 * 2 + 6;
+  return (content + 34 + 16).clamp(150.0, 330.0);
+}
+
+/// 计算 `showOverlay(startPosition:)` 该传什么
+///
+/// - 非顶部：`(0, 0)`，把插件写死的 `-statusBarHeight` 偏移抵消掉
+///   （否则 dpr=4 时会被 `dpToPx` 再乘一次，变成 -384px 推出屏幕）；
+/// - 顶部：`(0, kOverlayTopAvoidDp)`，在抵消之后再往下挪一个状态栏高度。
+///
+/// ⚠️ 传给插件的 `startPosition` 是**逻辑 dp**：原生侧 `moveOverlay`
+/// 内部只有一层 `dpToPx()`。这是本项目唯一允许出现 dp 字面量的地方，
+/// 不要在这里预乘 dpr。
+///
+/// 抽成独立函数是为了让「首轮 showOverlay」和「自愈重开 showOverlay」
+/// 强制走同一条计算 —— 两处手写字面量时，改一处漏一处会导致
+/// 「第一次显示正常、自愈重开后位置突然跳一下」，极难排查（约束 30）。
+overlay.OverlayPosition effectTopAvoidOffset(SubtitlePosition position) {
+  if (position == SubtitlePosition.top) {
+    return const overlay.OverlayPosition(0, kOverlayTopAvoidDp);
+  }
+  return const overlay.OverlayPosition(0, 0);
+}
 
 /// 悬浮字幕条左右各留的边距（dp）
 const double kOverlaySidePaddingDp = 12.0;
@@ -752,7 +812,10 @@ class OverlayController {
     }
     final width = (screenWidthDp - kOverlaySidePaddingDp * 2)
         .clamp(240.0, kOverlayMaxWidthDp);
-    return (width: width, height: kOverlayHeightDp);
+    return (
+      width: width,
+      height: kOverlayHeightDpFor(OverlaySettingsStore.instance.current.fontSize),
+    );
   }
 
   /// 显示悬浮字幕窗口
@@ -836,8 +899,13 @@ class OverlayController {
         ? 1.0
         : PlatformDispatcher.instance.views.first.devicePixelRatio;
     final size = _targetSizeDp();
-    final alignment =
-        (position ?? OverlaySettingsStore.instance.current.position).alignment;
+    final effectivePosition =
+        position ?? OverlaySettingsStore.instance.current.position;
+    final alignment = effectivePosition.alignment;
+
+    // 顶部停靠必须下移，否则窗口顶边贴在屏幕物理 0 点、压住状态栏。
+    // 推导见 [kOverlayTopAvoidDp]；首轮与自愈重开强制共用这一个值。
+    final startPosition = effectTopAvoidOffset(effectivePosition);
 
     try {
       await overlay.FlutterScreenOverlay.showOverlay(
@@ -863,7 +931,7 @@ class OverlayController {
         // 传 (0,0) 后：`dx=dy=0` → `dpToPx(0)=0` → 偏移归零，
         // 位置完全交给 gravity（topCenter / center / bottomCenter）决定。
         // 这不是「绕过问题」，而是把插件这个已知缺陷在调用侧抵消掉。
-        startPosition: const overlay.OverlayPosition(0, 0),
+        startPosition: startPosition,
         // 显式指定通知可见性：插件原生侧 `WindowSetup.setNotificationVisibility`
         // 直接对传入值调 `name.equalsIgnoreCase(...)`，**没有 null 保护**。
         // 依赖 Dart 默认值虽然当前可用，但显式传参可以彻底排除
@@ -908,7 +976,7 @@ class OverlayController {
             flag: overlay.OverlayFlag.defaultFlag,
             // 与首轮完全一致（含 startPosition 抵消插件双重 dp 换算）。
             // 两条路径不一致时，自愈重开后位置会突然跳一次，极难排查。
-            startPosition: const overlay.OverlayPosition(0, 0),
+            startPosition: startPosition,
             visibility: overlay.NotificationVisibility.visibilitySecret,
             overlayTitle: '实时翻译正在运行',
             overlayContent: '字幕显示中，点字幕条上的按钮可调节',

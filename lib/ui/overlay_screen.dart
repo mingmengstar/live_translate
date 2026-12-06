@@ -433,12 +433,20 @@ class _OverlayScreenState extends State<OverlayScreen>
       );
     }
 
+    // v0.13.0：不再渲染「原文 / 译文」两行文字标签。
+    //
+    // 用户明确要求「那两个字就不要了」——它们是纯装饰，却各自占掉一整行
+    // 高度（fontSize * 0.65 的字号 + 行距）。去掉之后同一块窗口能多显示
+    // 近一行正文，而且字号调到 24 时也不会再顶出
+    // 「BOTTOM OVERFLOWED BY 49 PIXELS」的黄黑条纹。
+    //
+    // 靠什么区分哪行是译文：译文用了 w600 加粗 + 更高不透明度，
+    // 左侧图标也不同（麦克风 = 原文，翻译符号 = 译文）。
     final sourceRow = _sourceText.isEmpty
         ? null
         : _buildTextRow(
-            label: '原文',
             text: _sourceText,
-            color: fg.withValues(alpha: 0.92),
+            color: fg.withValues(alpha: 0.78),
             icon: Icons.mic_rounded,
             maxLines: 2,
             accent: fg,
@@ -449,7 +457,6 @@ class _OverlayScreenState extends State<OverlayScreen>
     final targetRow = _translatedText.isEmpty
         ? null
         : _buildTextRow(
-            label: '译文',
             text: _translatedText,
             color: fg,
             icon: Icons.translate_rounded,
@@ -469,9 +476,25 @@ class _OverlayScreenState extends State<OverlayScreen>
       rows.add(row);
     }
 
+    // ## 为什么每行都要包 Flexible(loose)
+    //
+    // 窗口高度是**固定**的（由 OverlayController 算好的 dp），而字号是
+    // **用户可调**的（12~24）。旧实现把 rows 直接塞进 Column：字号 16 时
+    // 勉强够，调到 24 就必然超出窗口高度 —— 真机截图里那条
+    // 「BOTTOM OVERFLOWED BY 49 PIXELS」黄黑条纹就是它。
+    //
+    // Flexible(fit: loose) 允许子项**比固有高度更矮**，超出的部分由
+    // Text 自己的 maxLines + ellipsis 裁掉。于是无论窗口多矮、字号多大，
+    // 最坏情况是「少显示半行」，而不是画出调试条纹。
+    //
+    // 底部对齐（end）：字幕是从下往上长出来的，行数变化时视觉重心不跳。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      children: rows,
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        for (final row in rows)
+          Flexible(fit: FlexFit.loose, child: row),
+      ],
     );
   }
 
@@ -651,11 +674,15 @@ class _OverlayScreenState extends State<OverlayScreen>
     );
   }
 
-  /// 文本行（标签 + 内容）
+  /// 文本行（图标 + 内容）
   ///
-  /// [emphasize] 为 true 时加粗 —— 用于译文，让「哪一行是要读的」一眼分明。
+  /// v0.13.0：移除了「原文 / 译文」文字标签（用户要求）。少一层 Column
+  /// 之后这一行的高度就等于 `fontSize * 1.35 * maxLines`，可直接参与
+  /// 窗口高度计算（见 `OverlayController.kOverlayHeightDpFor`）。
+  ///
+  /// [emphasize] 为 true 时加粗 + 不透明 —— 用于译文，让「哪一行是要读的」
+  /// 一眼分明。这是去标签后唯一的区分手段，不要关掉。
   Widget _buildTextRow({
-    required String label,
     required String text,
     required Color color,
     required IconData icon,
@@ -668,38 +695,25 @@ class _OverlayScreenState extends State<OverlayScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: 2),
+          padding: const EdgeInsets.only(top: 3),
           child: Icon(
             icon,
             size: 13,
-            color: accentColor.withValues(alpha: 0.75),
+            color: accentColor.withValues(alpha: 0.7),
           ),
         ),
         const SizedBox(width: 7),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  color: accentColor.withValues(alpha: 0.6),
-                  fontSize: _settings.fontSize * 0.65,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              Text(
-                text,
-                style: TextStyle(
-                  color: color,
-                  fontSize: _settings.fontSize,
-                  height: 1.35,
-                  fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
-                ),
-                maxLines: maxLines,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+          child: Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: _settings.fontSize,
+              height: 1.35,
+              fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
+            ),
+            maxLines: maxLines,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],

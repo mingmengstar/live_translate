@@ -90,10 +90,15 @@ enum SubtitlePosition {
 ///
 /// 这是纯展示偏好，与识别/翻译链路无关，所以只影响渲染顺序。
 enum SubtitleOrder {
-  /// 原文在上，译文在下（默认，符合「读原文再对照」的习惯）
+  /// 原文在上，译文在下
   sourceFirst,
 
-  /// 译文在上，原文在下（只关注译文时更省眼力）
+  /// 译文在上，原文在下（**当前默认**）
+  ///
+  /// v0.13.0 起默认值从 sourceFirst 改成 targetFirst。理由是真机反馈：
+  /// 使用时绝大多数时间在读**译文**，译文放上面视线落点更靠上、
+  /// 不用往下找；学语言需要对照原文的用户仍可在设置里切回来
+  /// （悬浮窗控制栏的 ↕ 按钮 + 主界面「悬浮窗设置」的 chip，两处都保留）。
   targetFirst;
 
   String get label {
@@ -107,11 +112,16 @@ enum SubtitleOrder {
 
   String get wire => name;
 
+  /// 从持久化 / 消息载荷解析
+  ///
+  /// 未知值退回 [SubtitleOrder.targetFirst]（与 [OverlaySettings] 的
+  /// 默认值保持一致）。两处默认值必须同步，否则「字段缺失时用默认值」
+  /// 和「构造函数默认值」会指向不同顺序，窗口重建后顺序会莫名跳一次。
   static SubtitleOrder fromWire(String? wire) {
     for (final o in SubtitleOrder.values) {
       if (o.wire == wire) return o;
     }
-    return SubtitleOrder.sourceFirst;
+    return SubtitleOrder.targetFirst;
   }
 }
 
@@ -189,7 +199,7 @@ class OverlaySettings {
     this.fontSize = defaultFontSize,
     this.opacity = defaultOpacity,
     this.position = SubtitlePosition.bottom,
-    this.order = SubtitleOrder.sourceFirst,
+    this.order = SubtitleOrder.targetFirst,
     this.backgroundColor = SubtitleBgColor.midnight,
   });
 

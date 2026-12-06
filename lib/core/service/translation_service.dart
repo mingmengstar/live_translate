@@ -1417,6 +1417,9 @@ class TranslationService extends ChangeNotifier {
       // 更新译文链：下一轮请求要带这一版作为 previousTranslation
       _sentenceTranslation = translated;
       _currentTranslatedPartial = translated;
+      // 同步「屏幕上显示的那一版」：这一轮已经完整结束，它的结果就是
+      // 下一轮做前缀比对时的基准。
+      _displayedTranslation = translated;
 
       // 推给悬浮窗与 UI（内部有 100ms 防抖）
       _scheduleDebouncedUpdate(
@@ -1501,6 +1504,21 @@ class TranslationService extends ChangeNotifier {
     final partial = chunk.text.trim();
     if (partial.isEmpty) return;
     if (partial == _lastStreamedPartial) return;
+
+    // ## 防止「已经翻出来的内容重新再出现一次」
+    //
+    // 新一轮推理的累计文本从空开始，所以早期的 chunk 是上一版译文的
+    // **前缀**。直接上屏会让字幕从整句瞬间缩成两三个字，再慢慢长回来，
+    // 观感就是「同一段被重复翻译了一遍」。详见 [_displayedTranslation]。
+    //
+    // 判据刻意用「严格更短 + 是前缀」两条同时成立：
+    // - 只判前缀不判长度：等长的重复内容已被 `_lastStreamedPartial` 挡掉；
+    // - 只判长度不判前缀：模型改写时会误判成「回退」而把正确的新译文吞掉。
+    if (partial.length < _displayedTranslation.length &&
+        _displayedTranslation.startsWith(partial)) {
+      return;
+    }
+    _displayedTranslation = partial;
     // 性能埋点：首 token 延迟（只在这次推理的第一次有效 chunk 上记）
     if (runId == _perfRunId && _perfFirstTokenMs == null) {
       _perfFirstTokenMs =
@@ -1545,6 +1563,9 @@ class TranslationService extends ChangeNotifier {
     // 清去重基准：下一句的第一版部分译文即使与这句的最终译文相同，
     // 也必须能显示出来，否则新句开头会「先空一段」。
     _lastStreamedPartial = '';
+    // 同理清显示基准：新句的第一版译文必须能上屏，不能被上一句的
+    // 长文本误判成「回退」而整句吞掉。
+    _displayedTranslation = '';
   }
 
   /// 前文上下文（供引擎读取，测试也用它做断言）
@@ -1552,6 +1573,33 @@ class TranslationService extends ChangeNotifier {
 
   /// 当前句的上一版译文（供测试断言「前缀保留」链路是否生效）
   String get currentSentenceTranslation => _sentenceTranslation;
+
+  /// 屏幕上**当前正在显示**的译文
+  ///
+  /// ## 为什么需要它（v0.13.0，真机「重复出现」根因）
+  ///
+  /// `MTChunk.text` 是**本次生成**的累计文本（见 `llama_mt.dart` 的
+  /// `_buffer.toString()`），而每来一次新的 ASR 结果就会开一轮**新**推理，
+  /// 新推理的累计文本从**空**开始。
+  ///
+  /// 于是真机上看到的序列是：
+  ///
+  /// ```text
+  /// t0  完整一句：「完全没有干巴巴的感觉，有一种独特的风味，每吃一口都愈发美味。」
+  /// t1  新一轮开始，第一个 chunk = 「完」        ← 屏幕上瞬间只剩一个字
+  /// t2  第二个 chunk = 「完全没」
+  /// t3  ……慢慢长回来
+  /// ```
+  ///
+  /// 用户的描述正是：「刚刚那一段的后面已经翻译出来了，他会重新又出现一次」。
+  ///
+  /// StreamRevise 的语义是「沿用仍然正确的前缀、只补新内容」，所以新一轮
+  /// 的早期 chunk 几乎总是上一版译文的**前缀**。对这种情况直接不上屏，
+  /// 等它长过已有长度再替换 —— 观感就从「重头再来」变成「继续往后写」。
+  ///
+  /// 只有当新 chunk **不是**上一版前缀时（= 模型真的改写了旧内容）才立即
+  /// 替换，因为那时说明旧内容有错，准确性优先于观感。
+  String _displayedTranslation = '';
 
   /// 清空全部流式翻译状态（服务启动 / 停止时调用）
   ///
