@@ -76,6 +76,8 @@ class StreamTranslateRequest {
     this.previousSource = '',
     this.recentSources = const [],
     this.isFinal = false,
+    this.quickPass = false,
+    this.tokenBudget,
   });
 
   /// 本句**当前**完整识别文本（不是增量片段）
@@ -110,6 +112,28 @@ class StreamTranslateRequest {
   /// - `false`（进行中）：只翻译已出现内容，不猜后文，不补句尾标点；
   /// - `true`（本句结束）：保留前缀并补齐结尾标点。
   final bool isFinal;
+
+  /// 轻量快译（v0.14.0）
+  ///
+  /// 只用于 **中间结果**（`isFinal == false`）。真机读数表明完整
+  /// StreamRevise 模板的首字要 7s 量级，达不到「边识别边出字」。
+  ///
+  /// 打开后：
+  /// - Hy-MT3：省掉【背景信息】长段落与前文上下文块（这两块占了 prompt
+  ///   的大头，且对「把这半句译出来」没有贡献）；
+  /// - Hy-MT2：直接走官方「整句锚点」短模板，跳过长修订链；
+  /// - `previousTranslation` 仍然保留 —— 它是「前缀复用」的唯一输入，
+  ///   留着既能稳住措辞，也能让模型少生成一截（反而更快）。
+  ///
+  /// 定稿（`isFinal == true`）**必须**走完整模板，否则会丢掉
+  /// StreamRevise 的补全标点 / 前缀修订能力。
+  final bool quickPass;
+
+  /// 本次生成的 token 上限覆盖（null = 用引擎默认 `_maxTokens`）
+  ///
+  /// 中间结果只需要覆盖「已经说出来的那半句」，按原文长度收紧就能
+  /// 显著缩短生成时间。上限本身仍由调用方夹取，引擎不再二次判断。
+  final int? tokenBudget;
 
   bool get isEmpty => text.trim().isEmpty;
 }
@@ -469,6 +493,33 @@ class LlamaMTEngine implements MTEngine {
   /// - 首译时**整块省略** `上一版译文：`；
   /// - 目标语言用**中文名**（`日语` 而不是 `Japanese`）。
   String _buildHyMt3Prompt(StreamTranslateRequest request, String targetName) {
+    // ## 轻量快译分支（v0.14.0）
+    //
+    // 结构标记与语言名仍然复用 Hy-MT3 官方模板（中文标记 + 中文语言名），
+    // 只是砍掉两块「对半句没用、却占了大半 prompt」的内容：
+    // 【背景信息】那段说明文字、以及前文上下文列表。
+    //
+    // 只留下：上一版译文（前缀复用靠它）+ 状态 + 待翻译文本。
+    // 这条路径专供中间结果，定稿永远走下面的完整模板。
+    if (request.quickPass) {
+      final quick = StringBuffer();
+      final previous = request.previousTranslation.trim();
+      if (previous.isNotEmpty) {
+        quick
+          ..writeln('上一版译文：')
+          ..writeln(previous)
+          ..writeln();
+      }
+      quick
+        ..writeln('状态：进行中')
+        ..writeln()
+        ..writeln('请将以下文本翻译为$targetName，'
+            '注意只需要输出翻译后的结果，不要额外解释。')
+        ..writeln()
+        ..writeln('【待翻译文本】')
+        ..write(request.text.trim());
+      return quick.toString();
+    }
     final buffer = StringBuffer()
       ..writeln('【背景信息】')
       ..writeln('这是实时语音字幕翻译：结合上下文与上一版译文，'
@@ -540,6 +591,21 @@ class LlamaMTEngine implements MTEngine {
   ///   `Previous translation of the current source` 是**两个不同字段**，
   ///   绝不能拿同一个值填两遍（那会让模型以为译文就是原文，前缀对照失效）。
   String _buildHyMt2Prompt(StreamTranslateRequest request, String targetName) {
+    // ## 轻量快译分支（v0.14.0）
+    //
+    // 走官方「整句锚点」短模板（模型原生保留的 15% 整句样本形态），
+    // 不携带任何 background 块。这是 Hy-MT2 官方 renderer 里
+    // 三种合法输入形态之一，不是自创格式。
+    //
+    // 代价：没有「上一版译文」可对齐，前缀复用退化为纯翻译。
+    // 这正是中间结果能接受的最小区块：能快 2~3 倍，定稿再由
+    // 完整模板补上修订能力。
+    if (request.quickPass) {
+      return 'Translate the following text from ${_sourceName()} '
+          'into $targetName. Note that you should only output the '
+          'translated result without any additional explanation:\n\n'
+          '${request.text.trim()}';
+    }
     final previousSource = request.previousSource.trim();
     final previousTranslation = request.previousTranslation.trim();
 
@@ -746,7 +812,9 @@ class LlamaMTEngine implements MTEngine {
         prompt: buildPrompt(request),
         addSpecial: false,
         sampler: _sampler,
-        maxTokens: _maxTokens,
+        // 中间结果可以按原文长度收紧生成预算（见 [StreamTranslateRequest
+        // .tokenBudget]）；定稿不传，仍用 `_maxTokens`。
+        maxTokens: request.tokenBudget ?? _maxTokens,
       );
 
       // 单次事件间隔兜底：低端机上 prefill 可能要几秒，

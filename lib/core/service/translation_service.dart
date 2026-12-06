@@ -1242,6 +1242,23 @@ class TranslationService extends ChangeNotifier {
   String _queuedText = '';
   bool _queuedIsFinal = false;
 
+  /// 正在跑的那次推理是不是「定稿」请求（v0.14.0）
+  ///
+  /// 用来判断「定稿能不能打断它」：定稿可以抢占中间态，
+  /// 但两个定稿之间必须排队（抢占只会让最后一次跑一半就被丢）。
+  bool _runningIsFinal = false;
+
+  /// 已发出「抢占」请求，等当前推理收尾后立刻开定稿（v0.14.0）
+  ///
+  /// 中间态一次要跑一两秒，而定稿是用户真正想看的那一句。
+  /// 旧实现里定稿只能排在中间态后面，用户就会看到「说完话还要再等一两秒」。
+  ///
+  /// 做法：定稿入队时立刻 `cancel()` 正在跑的那次，让单飞循环马上空出来。
+  /// 但 `session.clear()` 不能和仍在 worker 里跑的旧推理撞车，
+  /// 所以在循环里先 `await mt.cancel()`（它内部会等 `_inflight` 收尾）
+  /// 再发起新请求 —— 见 `_drainTranslationQueue` 里的处理。
+  bool _preemptRequested = false;
+
   /// 待办槽位被写入的时间（ms）；用于统计「排队等了多久才开跑」
   int? _queuedAtMs;
 
@@ -1262,6 +1279,23 @@ class TranslationService extends ChangeNotifier {
     _queuedHasWork = true;
     _queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (isFinal) _queuedIsFinal = true;
+
+    // ## 定稿抢占中间态（v0.14.0）
+    //
+    // 单飞调度的代价是「定稿排在中间态后面」，而中间态本身要跑一两秒，
+    // 于是用户说完一句还要再等一两秒才看到完整译文。
+    //
+    // 定稿才是最终产物，中间态只是过路显示 —— 它完全可以让位。
+    // 这里不去 await cancel（会阻塞调用方、也不该在同步回调里等），
+    // 由 `_drainTranslationQueue` 在真正开跑前 await 一次，
+    // 保证 `session.clear()` 不会和仍在 worker 里的旧推理撞车。
+    if (isFinal && _mtLoopRunning && !_runningIsFinal) {
+      _preemptRequested = true;
+      final mt = _engineManager.currentMT;
+      if (mt is LlamaMTEngine) {
+        unawaited(mt.cancel());
+      }
+    }
     unawaited(_drainTranslationQueue());
   }
 
@@ -1284,12 +1318,52 @@ class TranslationService extends ChangeNotifier {
           );
         }
         if (text.isEmpty) continue;
+
+        // 抢占收尾：等被中断的那次推理真的退出（含 KV 释放）再开新请求。
+        //
+        // 这一步不能省。`LlamaMTEngine.cancel()` 内部的 `await _inflight`
+        // 就是「worker 已经不再持有 session」的信号；不等它，
+        // 新请求的 `session.clear()` 会撞上并发闸门
+        // （`another generate is already in flight`），定稿直接丢失。
+        if (_preemptRequested) {
+          _preemptRequested = false;
+          final mt = _engineManager.currentMT;
+          if (mt is LlamaMTEngine) {
+            try {
+              await mt.cancel();
+            } catch (_) {
+              // 取消失败也要继续：宁可这一次冒并发错误，
+              // 也不要让定稿永远排不上。
+            }
+          }
+        }
+
         _sentenceSource = text;
-        await _translateCurrentSentence(isFinal: isFinal);
+        _runningIsFinal = isFinal;
+        try {
+          await _translateCurrentSentence(isFinal: isFinal);
+        } finally {
+          _runningIsFinal = false;
+        }
       }
     } finally {
       _mtLoopRunning = false;
     }
+  }
+
+  /// 中间态的生成预算（v0.14.0）
+  ///
+  /// 只覆盖「已经说出来的这部分」的译文长度，不再一律给满 `_maxTokens`。
+  ///
+  /// 系数取 2.6 是宽松估计：中日互译约 1.0~1.3 token/字，
+  /// 中→英约 0.6~0.8 token/字，英文单词约 1.3 token/词。
+  /// 再 +24 兜住标点与极短句开销，下限 48 保证「嗯」「好」也够用。
+  ///
+  /// ⚠️ 这里只影响**中间态**。定稿不传预算，仍用引擎配置的 160，
+  /// 因为定稿可能需要补齐整句 + 标点，卡太死会截断。
+  int _quickPassTokenBudget(String text) {
+    final raw = (text.runes.length * 2.6).ceil() + 24;
+    return raw.clamp(48, 160);
   }
 
   /// 翻译「当前句」的最新版本
@@ -1337,12 +1411,28 @@ class TranslationService extends ChangeNotifier {
     // previousSource 单独传：Hy-MT2 的模板有独立的
     // `Previous version of the current source:` 槽位，必须先记下
     // 「本轮识别文本」，下一轮才有真正的上一版原文可用。
+    // ## 双通道（v0.14.0）：中间结果轻量、定稿完整
+    //
+    // 真机读数（debug，JIT）：完整 StreamRevise 首字 7217ms / 总 9031ms，
+    // 待办覆盖 60/65 = 92% —— 说明中间态根本没跑完就被下一次覆盖，
+    // 白白烧掉 CPU，还把 ASR 挤到没时间片。
+    //
+    // 现在按用途分流：
+    // - 中间态：去掉前文上下文块、走短模板、按原文长度收紧 token 预算；
+    // - 定稿：原样走完整 StreamRevise（前文 + 上一版原文 + 上一版译文），
+    //   前缀修订与补全标点的能力全保留。
+    //
+    // 注意 `previousTranslation` 两条路径都带：它是前缀复用的唯一输入，
+    // 不带的话中间态会和定稿「各说各的」，定稿时字幕会整段跳变。
     final request = StreamTranslateRequest(
       text: text,
       previousTranslation: previous,
       previousSource: previousSource,
-      recentSources: List<String>.from(_recentSources),
+      recentSources:
+          isFinal ? List<String>.from(_recentSources) : const <String>[],
       isFinal: isFinal,
+      quickPass: !isFinal,
+      tokenBudget: isFinal ? null : _quickPassTokenBudget(text),
     );
 
     // 本轮结束后，本次文本就是「下一轮的上一版原文」。
@@ -1635,6 +1725,9 @@ class TranslationService extends ChangeNotifier {
     _queuedHasWork = false;
     _queuedText = '';
     _queuedIsFinal = false;
+    // v0.14.0：抢占标志也要清，否则下一轮第一次翻译会白等一次 cancel
+    _preemptRequested = false;
+    _runningIsFinal = false;
 
     // 让仍在跑的那次推理彻底作废。
     // 不能 await：本方法被同步路径（stopService 的 catch 分支）调用。

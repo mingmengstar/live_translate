@@ -254,10 +254,32 @@ public class OverlayService extends Service implements View.OnTouchListener {
             }
         });
         if (overlayMessageChannel != null) {
+            // ==============================================================
+            // P0-B 修复（v0.14.0）：必须回包，否则 overlay 侧永久 await
+            // ==============================================================
+            //
+            // 旧实现是 `WindowSetup.messenger.send(message)`（单参、
+            // fire-and-forget）。而 overlay 侧发命令用的是
+            // `BasicMessageChannel.send()`，它返回一个 Future —— 只有
+            // 原生 handler 调用 `reply.reply(...)` 这个 Future 才会完成。
+            // 单参 send 从不回包，于是 `overlay_screen.dart` 的
+            // `await _sendCommand(...)` 永远挂着，用户看到的就是
+            // 「切位置 / 停止翻译 点了没反应」。
+            //
+            // 改成双参 `send(message, reply)`：把主引擎 Dart 侧
+            // （`FlutterScreenOverlay.overlayListener` 注册的 handler）
+            // 的返回值原样回给 overlay 侧，未来才会真正完成。
+            //
+            // 主 App 已退出 / 还没订阅时，Dart 侧没有 handler，
+            // Flutter 会以 null 回包，同样不会挂住。
             overlayMessageChannel.setMessageHandler((message, reply) -> {
-                if (WindowSetup.messenger != null) {
-                    WindowSetup.messenger.send(message);
+                BasicMessageChannel<Object> main = WindowSetup.messenger;
+                if (main != null) {
+                    main.send(message, reply);
                 } else {
+                    // 主引擎已 detach：明确回一个 null，让 overlay 的
+                    // Future 结束，而不是无声挂起。
+                    Log.w("OverlayService", "overlay->main dropped: WindowSetup.messenger is null");
                     reply.reply(null);
                 }
             });

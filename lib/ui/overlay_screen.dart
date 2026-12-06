@@ -192,12 +192,30 @@ class _OverlayScreenState extends State<OverlayScreen>
   }
 
   /// 给主 App 发命令
+  ///
+  /// ## 为什么必须带超时（v0.14.0）
+  ///
+  /// 修好原生回包（`OverlayService.java` 的 `send(message, reply)`）之后，
+  /// 这个 await 才真正会返回。但「会返回」的前提是主引擎还活着 ——
+  /// 用户划掉 App、系统回收主 isolate、原生 handler 被 detach 时，
+  /// 回包永远不会来。
+  ///
+  /// 没有超时的话，`_cyclePosition` / `_requestStop` 会永久挂在 await 上；
+  /// 之后又点一次按钮，会再挂一个 Future —— 用户感受到的还是「按了没反应」，
+  /// 而且没有任何日志可查。
+  ///
+  /// 1.2s 足够覆盖主侧 `_handleOverlayCommand` 的同步段（真正的重活
+  /// `reposition` / `stopService` 是 `unawaited` 出去的，不在此等待范围内）。
   Future<void> _sendCommand(OverlayCommand command) async {
     try {
       await overlay.FlutterScreenOverlay.shareData(
         buildCommandMessage(command),
-      );
+      ).timeout(const Duration(milliseconds: 1200));
       debugPrint('[Overlay] Sent command: ${command.wire}');
+    } on TimeoutException {
+      // 主 App 没回包：命令其实已经投递出去了（Intent/消息都发出去了），
+      // 只是回执丢了。不要重试 —— 重试会让「切位置」连做两次。
+      debugPrint('[Overlay] Send command timeout (${command.wire})');
     } catch (e) {
       // 主 App 可能已经退出；发不出去不影响本地渲染
       debugPrint('[Overlay] Send command failed (${command.wire}): $e');
