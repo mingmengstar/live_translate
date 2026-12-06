@@ -119,6 +119,30 @@ class _OverlayScreenState extends State<OverlayScreen>
 
   /// 防抖定时器（虽然主引擎已做 100ms 节流，这里再加一层保险）
   Timer? _debounceTimer;
+
+  // ---- v0.13.1：歌词式外观 + 弹性窗口 ----
+  //
+  // 用户原话：「你这个框能不能给它消掉？就类似音乐软件上的歌词，
+  // 点它那个字才显示一个透明的框，可以移动、可以设置，而不是常显这个框；
+  // 而且这个框的大小是固定的吧？我要求是弹性的。」
+  //
+  // - [_chromeVisible]：背景板 + 控制栏是否出现。默认 false = 纯文字（歌词态）。
+  //   点一下出现，5 秒无操作自动收回。
+  // - [_desiredWindowHeightDp]：按文字精确算窗口该多高，再 `resizeOverlay` 下发。
+  // - 拖动由原生 `enableDrag` 提供（见 overlay_controller 的 showOverlay）。
+  bool _chromeVisible = false;
+  Timer? _chromeTimer;
+
+  /// 上一次已下发的窗口高度（dp）；null = 还没下发过
+  double? _appliedWindowHeightDp;
+
+  /// 下发节流。字幕 50ms 就来一次，不能每次都改窗口。
+  DateTime _lastResizeAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
+  /// 上限留足两段 × 两行 × 字号 24 的极端情况。
+  static const double _minWindowHeightDp = 12.0;
+  static const double _maxWindowHeightDp = 400.0;
   String _pendingSource = '';
   String _pendingTranslated = '';
   bool _pendingFinal = false;
@@ -128,6 +152,9 @@ class _OverlayScreenState extends State<OverlayScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initializeOverlay();
+    // 首帧后收敛一次：创建窗口时给的是「兜底高度」，歌词态实际矮很多。
+    // 不收敛的话会留一条摸得到、看不见的死区（还会挡住别人 App 的触摸）。
+    _scheduleResize();
   }
 
   @override
@@ -135,6 +162,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     WidgetsBinding.instance.removeObserver(this);
     _dataSubscription?.cancel();
     _debounceTimer?.cancel();
+    _chromeTimer?.cancel();
     super.dispose();
   }
 
@@ -213,6 +241,8 @@ class _OverlayScreenState extends State<OverlayScreen>
     if (next == _settings) return;
     debugPrint('[Overlay] Settings applied: $next');
     setState(() => _settings = next);
+    // 字号变了 ⇒ 行高变了 ⇒ 窗口高度必须跟着变（用户要的「弹性」）
+    _scheduleResize();
   }
 
   void _applyState(Map<Object?, Object?> data) {
@@ -235,6 +265,8 @@ class _OverlayScreenState extends State<OverlayScreen>
         _translatedText = _pendingTranslated;
         _isFinal = _pendingFinal;
       });
+      // 文字变长/变短 ⇒ 折行数变 ⇒ 重新算窗口高度
+      _scheduleResize();
     });
   }
 
@@ -246,6 +278,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     final next = larger ? _settings.withLargerFont : _settings.withSmallerFont;
     if (next == _settings) return;
     setState(() => _settings = next);
+    _scheduleResize();
     await _sendCommand(
       larger ? OverlayCommand.fontIncrease : OverlayCommand.fontDecrease,
     );
@@ -255,6 +288,7 @@ class _OverlayScreenState extends State<OverlayScreen>
   Future<void> _cycleOpacity() async {
     final next = _settings.withNextOpacity;
     setState(() => _settings = next);
+    _scheduleResize();
     await _sendCommand(OverlayCommand.cycleOpacity);
   }
 
@@ -266,6 +300,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     final next = _settings.withNextBackground;
     if (next == _settings) return;
     setState(() => _settings = next);
+    _scheduleResize();
     await _sendCommand(OverlayCommand.cycleBackground);
   }
 
@@ -278,7 +313,191 @@ class _OverlayScreenState extends State<OverlayScreen>
         ? SubtitleOrder.targetFirst
         : SubtitleOrder.sourceFirst;
     setState(() => _settings = _settings.copyWith(order: next));
+    _scheduleResize();
     await _sendCommand(OverlayCommand.toggleOrder);
+  }
+
+  // ================= v0.13.1：歌词式交互 =================
+
+  /// 呼出控制栏，并在 5 秒无操作后自动收回
+  ///
+  /// 必须自动收回：字幕条是长期挂在别人 App 上面的，用户切去视频 App 后
+  /// 不会再点它，常亮控制栏就是永久遮挡 —— 正是用户抱怨的「常显这个框」。
+  void _showChrome() {
+    _chromeTimer?.cancel();
+    if (!_chromeVisible) {
+      setState(() => _chromeVisible = true);
+      _scheduleResize();
+    }
+    _chromeTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      _hideChrome();
+    });
+  }
+
+  void _hideChrome() {
+    _chromeTimer?.cancel();
+    if (!_chromeVisible) return;
+    setState(() => _chromeVisible = false);
+    _scheduleResize();
+  }
+
+  void _toggleChrome() {
+    if (_chromeVisible) {
+      _hideChrome();
+    } else {
+      _showChrome();
+    }
+  }
+
+  void _scheduleResize() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _applyResize());
+  }
+
+  /// 算「这条字幕需要多高」，然后让原生把窗口收成同样高
+  ///
+  /// ## 为什么用 TextPainter 算，而不是量 RenderBox
+  ///
+  /// 窗口高度是**我们自己设的**。在窗口里量子树，量到的上限就是当前窗口高度：
+  /// 窗口变小后内容被裁，量出来也跟着变小 → 永远长不回去（自锁）。
+  /// TextPainter 只依赖「宽度 + 字号 + 行距」，与窗口高度无关，
+  /// 所以既能变矮也能变高，两个方向都收敛。
+  ///
+  /// ## 为什么不会抖
+  ///
+  /// 1. 宽度恒定（沿用创建时的窗口宽度，不跟着内容改），折行结果稳定；
+  /// 2. 变化 < 3dp 直接丢弃，浮点误差不会反复触发；
+  /// 3. 200ms 节流，字幕高频推送时最多 5 次/秒改窗口。
+  Future<void> _applyResize() async {
+    if (!mounted) return;
+    final mq = MediaQuery.maybeOf(context);
+    if (mq == null) return;
+
+    final widthDp = mq.size.width;
+    if (widthDp <= 0) return;
+
+    final desired = _desiredWindowHeightDp(widthDp, mq.textScaler);
+    final applied = _appliedWindowHeightDp;
+    if (applied != null && (desired - applied).abs() < 3.0) return;
+
+    final now = DateTime.now();
+    if (now.difference(_lastResizeAt) < const Duration(milliseconds: 200)) {
+      return;
+    }
+    _lastResizeAt = now;
+    _appliedWindowHeightDp = desired;
+
+    try {
+      // 单位：原生 `resizeOverlay` 内部只有一层 `dpToPx()`，
+      // 所以这里必须传**逻辑 dp**（MediaQuery / TextPainter 给的都是 dp）。
+      // 千万别再乘 devicePixelRatio，否则会大 4 倍。
+      await overlay.FlutterScreenOverlay.resizeOverlay(
+        widthDp.round(),
+        desired.round(),
+        true,
+      );
+      debugPrint('[Overlay] resize -> ${widthDp.round()}x${desired.round()}dp');
+    } catch (e) {
+      // 窗口正好被回收时会抛。必须把已下发值清掉，否则下次相同高度会被
+      // 「变化 < 3dp 就跳过」直接挡掉，窗口永远停在旧尺寸上。
+      _appliedWindowHeightDp = null;
+      debugPrint('[Overlay] resizeOverlay failed (will retry): $e');
+    }
+  }
+
+  /// 按文字精确算窗口高度（dp）
+  ///
+  /// 这里的每个常量都必须与 `build()` / `_buildControlBar()` / `_buildTextRow()`
+  /// 里的实际值**逐一对齐**，否则会差出半行来：
+  /// 内边距 14/6/10（设置态）或 14/4/6（歌词态）、控制栏 34、
+  /// 图标 13 + 间距 7、两行之间 6。
+  double _desiredWindowHeightDp(double widthDp, TextScaler scaler) {
+    const padH = 14.0;
+    const iconW = 13.0;
+    const iconGap = 7.0;
+    const rowGap = 6.0;
+    const chromeH = 34.0;
+
+    final padTop = _chromeVisible ? 6.0 : 4.0;
+    final padBottom = _chromeVisible ? 10.0 : 6.0;
+    final textWidth = widthDp - padH * 2 - iconW - iconGap;
+
+    double content;
+
+    if (_sourceText.isEmpty && _translatedText.isEmpty) {
+      // 空状态：一行主信息（字号下限 15）+ 4 + 一行副信息（11）
+      final mainFont = _settings.fontSize < 15 ? 15.0 : _settings.fontSize;
+      content = _measure(
+            _serviceRunning ? '等待语音输入…' : '翻译服务未运行',
+            TextStyle(fontSize: mainFont, height: 1.3, fontWeight: FontWeight.w600),
+            widthDp - padH * 2 - 22 - 8,
+            1,
+            scaler,
+          ) +
+          4.0 +
+          _measure(
+            _serviceRunning ? '字幕条已就绪 · 播放任何声音就会出现在这里' : '到主界面点开始即可出字幕',
+            const TextStyle(fontSize: 11, height: 1.4),
+            widthDp - padH * 2,
+            1,
+            scaler,
+          );
+    } else {
+      final source = _sourceText.isEmpty
+          ? 0.0
+          : _measure(
+              _sourceText,
+              TextStyle(
+                fontSize: _settings.fontSize,
+                height: 1.35,
+                fontWeight: FontWeight.w400,
+              ),
+              textWidth,
+              2,
+              scaler,
+            );
+      final target = _translatedText.isEmpty
+          ? 0.0
+          : _measure(
+              _translatedText,
+              TextStyle(
+                fontSize: _settings.fontSize,
+                height: 1.35,
+                fontWeight: FontWeight.w600,
+              ),
+              textWidth,
+              2,
+              scaler,
+            );
+      content = source + target;
+      if (source > 0 && target > 0) content += rowGap;
+    }
+
+    // +2dp 余量：TextPainter 度量与实际 Text 渲染在字体 fallback 时
+    // 可能差不到 1dp，但半像素就够把最后一行切成 ellipsis 的半行。
+    final total =
+        padTop + (_chromeVisible ? chromeH : 0.0) + content + padBottom + 2.0;
+    return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
+  }
+
+  /// 单段文字在设定宽度/行数下需要的高度
+  double _measure(
+    String text,
+    TextStyle style,
+    double maxWidth,
+    int maxLines,
+    TextScaler scaler,
+  ) {
+    if (text.isEmpty || maxWidth <= 0) return 0;
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: maxLines,
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+    )..layout(maxWidth: maxWidth);
+    final h = tp.height;
+    tp.dispose();
+    return h;
   }
 
   /// 切位置
@@ -321,44 +540,67 @@ class _OverlayScreenState extends State<OverlayScreen>
     // 边框用完全不透明的前景色（而不是半透明白）：即使背景调到 0.25，
     // 一圈清晰的描边也能让用户确认「窗口确实在屏幕上」——
     // 这正是本次要解决的「起来了但看不见」。
-    final bgColor = bg.background.withValues(alpha: _settings.opacity);
+    // ## v0.13.1：歌词态 / 设置态
+    //
+    // 歌词态（默认）：无背景板、无边框、无控制栏、无阴影，只有文字本身。
+    // 设置态（点一下）：半透明背景 + 描边 + 控制栏，5 秒无操作自动退回。
+    //
+    // 这样看视频时得到的是「像歌词一样贴在画面上的字」，
+    // 而不是一块长期遮挡的矩形（用户原话：「这个框能不能给它消掉」）。
+    final bgColor = _chromeVisible
+        ? bg.background.withValues(alpha: _settings.opacity)
+        : Colors.transparent;
     final fg = bg.foreground;
 
     return Material(
       color: Colors.transparent,
-      child: Container(
-        decoration: BoxDecoration(
-          // 实心背景：第一判据。哪怕是纯黑内容上，配了边框也看得见。
-          color: bgColor,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: fg.withValues(alpha: 0.55),
-            width: 1.5,
+      child: GestureDetector(
+        // opaque：背景全透明时，普通命中测试会漏掉文字之间的空白，
+        // 用户就「点不出」控制栏了。这一下点击是歌词态唯一入口。
+        behavior: HitTestBehavior.opaque,
+        onTap: _toggleChrome,
+        child: Container(
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(14),
+            // 框只属于设置态。歌词态连 1.5px 描边都不画 ——
+            // 在深色视频画面上，一条描边依然肉眼可见，就不叫「消掉」了。
+            border: _chromeVisible
+                ? Border.all(color: fg.withValues(alpha: 0.55), width: 1.5)
+                : null,
+            boxShadow: _chromeVisible
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ]
+                : const [],
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.35),
-              blurRadius: 12,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildControlBar(fg),
-              // Expanded：窗口高度固定，内容区吃掉剩余空间；
-              // 文字过长时由 Text 的 maxLines + ellipsis 裁剪，
-              // 绝不能让 Column 溢出（溢出会在悬浮窗上画出黄黑条纹）。
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
-                  child: _buildContent(fg),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_chromeVisible) _buildControlBar(fg),
+                // 保留 Flexible(loose)（原约束 42）：窗口比内容矮时，
+                // 由 Text 的 maxLines + ellipsis 裁掉，绝不画出黄黑条纹。
+                // 不用 Expanded：它会强制占满剩余高度，让垂直居中失真。
+                Flexible(
+                  fit: FlexFit.loose,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      _chromeVisible ? 6 : 4,
+                      14,
+                      _chromeVisible ? 10 : 6,
+                    ),
+                    child: _buildContent(fg),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -711,6 +953,17 @@ class _OverlayScreenState extends State<OverlayScreen>
               fontSize: _settings.fontSize,
               height: 1.35,
               fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
+              // v0.13.1：歌词态没有背景板，白字直接压在视频画面上。
+              // 没有阴影时，白字落到浅色场景（雪、白墙、亮窗外）会彻底消失，
+              // 用户又会判成「悬浮窗没了」。有背景板时阴影藏在板子后面，
+              // 看不出来，所以无条件开着。
+              shadows: const [
+                Shadow(
+                  color: Color(0xE6000000),
+                  blurRadius: 6,
+                  offset: Offset(0, 1),
+                ),
+              ],
             ),
             maxLines: maxLines,
             overflow: TextOverflow.ellipsis,

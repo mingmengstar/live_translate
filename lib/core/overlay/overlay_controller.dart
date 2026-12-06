@@ -478,9 +478,20 @@ const double kOverlayHeightDp = 180.0;
 /// 窗口是 clickable flag，压住状态栏的直接后果是「从状态栏下拉通知」
 /// 的手势被它吃掉。用户原话：「放到上面和那个状态栏重叠的，他根本就移不开」。
 ///
-/// 26dp 是常见状态栏高度（含刘海机 24~28dp）的保守值：
-/// 少让一点仍会压住，多让一点只是往下挪几像素，无副作用。
-const double kOverlayTopAvoidDp = 26.0;
+/// ## v0.13.1：26 → 40（真机实测修正，不要再凭经验估）
+///
+/// 旧值是按「常见状态栏 24~28dp」估的 26dp，真机上仍然压住状态栏。
+/// 用**只读**命令读出来的这台机器实际值：
+///
+/// ```text
+/// dumpsys window windows → StatusBar ... insetsSize=Insets{left=0, top=160, ...}
+/// wm size     → 1440x3136
+/// wm density  → 640          (densityDpi/160 = 4.0)
+/// ```
+///
+/// 160px ÷ 4.0 = **40dp**，比估值大了 14dp —— 这就是「还是和状态栏冲突」
+/// 的全部原因。40 是本机实测值；偏大只是往下挪一点，无副作用，宁可偏大。
+const double kOverlayTopAvoidDp = 40.0;
 
 /// 按字号计算字幕条高度（dp）
 ///
@@ -939,7 +950,12 @@ class OverlayController {
         visibility: overlay.NotificationVisibility.visibilitySecret,
         overlayTitle: '实时翻译正在运行',
         overlayContent: '字幕显示中，点字幕条上的按钮可调节',
-        enableDrag: false,
+        // v0.13.1：用户明确要求「可以移动」。
+        // 原生 `OverlayService.onTouch` 在 `WindowSetup.enableDrag == false`
+        // 时第一行就 return，所以不开这个开关拖动根本不生效。
+        // 开了不会吃掉点击：ACTION_DOWN 恒 return false（不拦截），
+        // 只有位移平方 > 25 才进入拖动分支。
+        enableDrag: true,
         wakeScreen: false,
       );
 
@@ -980,7 +996,7 @@ class OverlayController {
             visibility: overlay.NotificationVisibility.visibilitySecret,
             overlayTitle: '实时翻译正在运行',
             overlayContent: '字幕显示中，点字幕条上的按钮可调节',
-            enableDrag: false,
+            enableDrag: true,
             wakeScreen: false,
           );
           mounted = await _waitUntilActive();
