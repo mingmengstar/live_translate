@@ -630,6 +630,10 @@ class TranslationService extends ChangeNotifier {
     //
     // 必须在选引擎**之前**：`switchASREngine` 要拿 `_asrLanguage` 当参数，
     // 晚一步就会出现「界面显示 en→zh，实际引擎按 en→ja 跑」的错位。
+    //
+    // `prepare()` 先解析快照目录，否则 [AppSettingsStore.load] 里的
+    // JSON 快照分支会静默跳过，配置重新变成「杀了后台就回默认」。
+    await AppSettingsStore.instance.prepare();
     await AppSettingsStore.instance.load();
     _asrLanguage = AppSettingsStore.instance.asrLanguage;
     _mtSourceLang = AppSettingsStore.instance.mtSourceLang;
@@ -865,6 +869,14 @@ class TranslationService extends ChangeNotifier {
             ? curDst.copyWith(showSource: true, showTarget: true)
             : curDst.copyWith(showTarget: !curDst.showTarget);
         await _updateOverlaySettings(nextDst);
+
+      case OverlayCommand.toggleRowIcons:
+        // 行首图标显隐：overlay 已先本地生效，这里持久化 + 广播权威值。
+        // 与文字显隐无关，所以没有「至少留一行」那种互斥保护。
+        final curIcon = OverlaySettingsStore.instance.current;
+        await _updateOverlaySettings(
+          curIcon.copyWith(showRowIcons: !curIcon.showRowIcons),
+        );
 
       case OverlayCommand.hideOverlay:
         // 用户主动收起：只关窗口，服务继续跑

@@ -49,3 +49,9 @@ app.*.map.json
 
 # Gradle cache
 android/.gradle/
+
+# Release 签名材料（绝不入库）
+android/key.properties
+android/app/release-key.jks
+android/app/*.jks
+android/app/*.keystore

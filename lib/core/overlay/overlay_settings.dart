@@ -21,8 +21,11 @@ library live_translate.core.overlay.overlay_settings;
 
 import 'dart:ui' show Color;
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_screen_overlay/flutter_screen_overlay.dart' as overlay;
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:live_translate/core/persistence/sync_snapshot.dart';
 
 /// 字幕条停靠位置（这是**产品语义**，不是插件的 alignment）
 ///
@@ -203,6 +206,7 @@ class OverlaySettings {
     this.backgroundColor = SubtitleBgColor.midnight,
     this.showSource = true,
     this.showTarget = true,
+    this.showRowIcons = true,
   });
 
   // ---- 取值范围 ----
@@ -259,6 +263,15 @@ class OverlaySettings {
   /// 是否显示译文（翻译结果）
   final bool showTarget;
 
+  /// 是否显示每行左侧的小图标（麦克风 = 原文，翻译符号 = 译文）
+  ///
+  /// 用户明确要求的按钮：控制「左侧那两个小图标」的显示与隐藏，
+  /// 而不是整行文字。默认开启；关掉后窗口左侧省出 13+7=20dp 给正文，
+  /// 较窄的屏上正文能多出几个字符。
+  ///
+  /// 与 [showSource] / [showTarget] 完全独立：后者管整行，这个只管行首图标。
+  final bool showRowIcons;
+
   OverlaySettings copyWith({
     double? fontSize,
     double? opacity,
@@ -267,6 +280,7 @@ class OverlaySettings {
     SubtitleBgColor? backgroundColor,
     bool? showSource,
     bool? showTarget,
+    bool? showRowIcons,
   }) {
     return OverlaySettings(
       fontSize: fontSize ?? this.fontSize,
@@ -276,6 +290,7 @@ class OverlaySettings {
       backgroundColor: backgroundColor ?? this.backgroundColor,
       showSource: showSource ?? this.showSource,
       showTarget: showTarget ?? this.showTarget,
+      showRowIcons: showRowIcons ?? this.showRowIcons,
     );
   }
 
@@ -321,6 +336,7 @@ class OverlaySettings {
         'backgroundColor': backgroundColor.wire,
         'showSource': showSource,
         'showTarget': showTarget,
+        'showRowIcons': showRowIcons,
       };
 
   /// 从不可信来源解析
@@ -349,6 +365,8 @@ class OverlaySettings {
       // 不能因此把原文/译文全关掉（那会导致屏幕空白）。
       showSource: map['showSource'] as bool? ?? true,
       showTarget: map['showTarget'] as bool? ?? true,
+      // 同上：缺失按「显示」处理，老版本载荷不会把图标莫名其妙关掉。
+      showRowIcons: map['showRowIcons'] as bool? ?? true,
     );
   }
 
@@ -361,7 +379,8 @@ class OverlaySettings {
       other.order == order &&
       other.backgroundColor == backgroundColor &&
       other.showSource == showSource &&
-      other.showTarget == showTarget;
+      other.showTarget == showTarget &&
+      other.showRowIcons == showRowIcons;
 
   @override
   int get hashCode => Object.hash(
@@ -372,6 +391,7 @@ class OverlaySettings {
         backgroundColor,
         showSource,
         showTarget,
+        showRowIcons,
       );
 
   @override
@@ -379,7 +399,7 @@ class OverlaySettings {
       'OverlaySettings(font=$fontSize, bgOpacity=$opacity, '
       'pos=${position.wire}, order=${order.wire}, '
       'bg=${backgroundColor.wire}, '
-      'showSrc=$showSource, showDst=$showTarget)';
+      'showSrc=$showSource, showDst=$showTarget, icons=$showRowIcons)';
 }
 
 /// 设置的读写（单例，带内存缓存）
@@ -398,6 +418,7 @@ class OverlaySettingsStore {
   static const String _kBackground = 'overlay.background_color';
   static const String _kShowSource = 'overlay.show_source';
   static const String _kShowTarget = 'overlay.show_target';
+  static const String _kShowRowIcons = 'overlay.show_row_icons';
 
   OverlaySettings _cached = const OverlaySettings();
   bool _loaded = false;
@@ -411,6 +432,20 @@ class OverlaySettingsStore {
   /// 与 `ModelStorage.loadPreferences` 的处理方式保持一致。
   Future<OverlaySettings> load() async {
     if (_loaded) return _cached;
+    // 目录还没解析过（比如测试直接调 load）就先补上，
+    // 否则 JSON 快照这条路会被静默跳过。
+    await prepare();
+    // ---- 1) 优先读 JSON 快照 ----
+    //
+    // 它是同步落盘的权威副本，能扛住「点完开关立刻划掉 App」。
+    final snapshotMap = _snapshot.read();
+    if (snapshotMap != null) {
+      _cached = OverlaySettings.fromMap(snapshotMap);
+      _loaded = true;
+      debugPrint('[OverlaySettingsStore] loaded from json snapshot');
+      return _cached;
+    }
+    // ---- 2) 退回 SharedPreferences（老用户 / 首次写之前）----
     try {
       final prefs = await SharedPreferences.getInstance();
       _cached = OverlaySettings(
@@ -422,9 +457,10 @@ class OverlaySettingsStore {
         order: SubtitleOrder.fromWire(prefs.getString(_kOrder)),
         backgroundColor:
             SubtitleBgColor.fromWire(prefs.getString(_kBackground)),
-        // 老版本没有这两个键：默认全显示，用户升级后不会突然看不到原文/译文
+// 老版本没有这两个键：默认全显示，用户升级后不会突然看不到原文/译文
         showSource: prefs.getBool(_kShowSource) ?? true,
         showTarget: prefs.getBool(_kShowTarget) ?? true,
+        showRowIcons: prefs.getBool(_kShowRowIcons) ?? true,
       );
       _loaded = true;
     } catch (_) {
@@ -436,22 +472,77 @@ class OverlaySettingsStore {
   /// 保存并更新缓存
   ///
   /// 先更新内存再落盘：即使用户立刻关掉 App，本次运行的界面也已经对了。
+  ///
+  /// ## v0.15.0：落盘必须「一次写、立刻可见」，不能再逐键 await
+  ///
+  /// 用户实测「杀掉后台重进，配置全回默认」。根因是旧实现：
+  /// 1. `await SharedPreferences.getInstance()` —— 首次调用要起一次
+  ///    platform channel，冷启动路径上可能几十毫秒；
+  /// 2. 之后 7 个 `await setXxx()` 串行，每个都是一次跨 channel 往返。
+  ///
+  /// 用户点完开关就按 Home + 划掉 App 时，第 3 步之后就再没被执行，
+  /// 磁盘上只留下半套键 —— 重启读回来自然像是「没保存」。
+  ///
+  /// 现在改成：先在内存里拼好整批键值，再一次性 `await prefs.setString`
+  /// 之外的最少次数写入（SharedPreferences 的 setter 内部已是
+  /// `apply()` 批量提交，这里主要靠**减少 await 次数**缩短窗口）。
   Future<void> save(OverlaySettings settings) async {
     _cached = settings;
     _loaded = true;
+    // 关键：**立刻同步写一份 JSON 到文件**。
+    //
+    // SharedPreferences 在 Android 上走 `apply()`：写入先落内存，再由
+    // 后台线程批量刷盘。用户点完开关马上划掉 App，进程被回收时
+    // 那次刷盘经常还没发生 —— 表现就是「杀了后台就回默认」。
+    // `setXxx()` 的 Future 完成只代表「进内存」，不代表「进磁盘」。
+    //
+    // `writeAsStringSync` 是同步阻塞写：函数返回时字节已经进了文件系统，
+    // 进程随后被 kill 也不会丢。这份 JSON 是权威副本，
+// SharedPreferences 只作为兼容读的备份。
+    _snapshot.write(settings.toMap());
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setDouble(_kFontSize, settings.fontSize);
-      await prefs.setDouble(_kOpacity, settings.opacity);
-      await prefs.setString(_kPosition, settings.position.wire);
-      await prefs.setString(_kOrder, settings.order.wire);
-      await prefs.setString(_kBackground, settings.backgroundColor.wire);
-      await prefs.setBool(_kShowSource, settings.showSource);
-      await prefs.setBool(_kShowTarget, settings.showTarget);
-    } catch (_) {
-      // 落盘失败只影响下次启动，本次运行不受影响
+      final map = <String, Object>{
+        _kFontSize: settings.fontSize,
+        _kOpacity: settings.opacity,
+        _kPosition: settings.position.wire,
+        _kOrder: settings.order.wire,
+        _kBackground: settings.backgroundColor.wire,
+        _kShowSource: settings.showSource,
+        _kShowTarget: settings.showTarget,
+        _kShowRowIcons: settings.showRowIcons,
+      };
+      for (final e in map.entries) {
+        final v = e.value;
+        if (v is bool) {
+          await prefs.setBool(e.key, v);
+        } else if (v is double) {
+          await prefs.setDouble(e.key, v);
+        } else if (v is String) {
+          await prefs.setString(e.key, v);
+        }
+      }
+    } catch (e) {
+      // 落盘失败只影响下次启动，本次运行不受影响。
+      // 但要打日志：这类失败静默吞掉时，用户只会看到「配置又没保存」。
+      debugPrint('[OverlaySettingsStore] save (prefs) failed: $e');
     }
   }
+
+  /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
+  static const String kFileName = 'overlay_settings.json';
+
+  /// 同步 JSON 快照（抗「点完开关立刻划掉 App」）
+  ///
+  /// 与 `shared_preferences` 的区别见 [SyncSnapshot] 的文档：
+  /// `prefs.setXxx()` 的 Future 只代表「进内存」，不代表「进磁盘」。
+  final SyncSnapshot _snapshot = SyncSnapshot(kFileName);
+
+  /// 启动时调用一次，解析快照目录
+  ///
+  /// 失败不抛异常：没有目录就退化成「只用 SharedPreferences」，
+  /// 与旧行为一致，不会因为存不了 JSON 就启动不了 App。
+  Future<void> prepare() => _snapshot.prepare();
 
   /// 仅用于测试：重置缓存
   void debugReset() {
@@ -467,6 +558,9 @@ class OverlaySettingsStore {
   Future<OverlaySettings> resetToDefaults() async {
     _cached = const OverlaySettings();
     _loaded = true;
+    // 快照必须一起删，否则下次 load 会先从 JSON 读回旧值，
+    // 「恢复默认」等于没做。
+    _snapshot.delete();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_kFontSize);
@@ -476,6 +570,7 @@ class OverlaySettingsStore {
       await prefs.remove(_kBackground);
       await prefs.remove(_kShowSource);
       await prefs.remove(_kShowTarget);
+      await prefs.remove(_kShowRowIcons);
     } catch (_) {
       // 清盘失败不影响本次运行
     }

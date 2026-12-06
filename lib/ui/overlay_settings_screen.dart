@@ -155,11 +155,30 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
     final source = line('Hello, this is a preview.', s.fontSize * 0.85, fg.withValues(alpha: 0.72));
     final target = line('你好，这是预览效果。', s.fontSize, fg);
     // 预览必须跟着显隐走：开关拨了但预览不变，用户无从判断改的是哪一行。
+    // v0.15.0：行首图标同样要跟 `showRowIcons` 走，否则拨了开关
+    // 预览里图标还在，用户会以为开关没生效（真机上改的是悬浮窗）。
+    Widget withIcon(IconData icon, Widget text) {
+      if (!s.showRowIcons) return text;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Icon(icon, size: 13, color: fg.withValues(alpha: 0.7)),
+          ),
+          const SizedBox(width: 7),
+          Expanded(child: text),
+        ],
+      );
+    }
+
+    final sourceRow = withIcon(Icons.mic_rounded, source);
+    final targetRow = withIcon(Icons.translate_rounded, target);
     final parts = [
-      if (s.order == SubtitleOrder.sourceFirst && s.showSource) source,
-      if (s.order == SubtitleOrder.sourceFirst && s.showTarget) target,
-      if (s.order == SubtitleOrder.targetFirst && s.showTarget) target,
-      if (s.order == SubtitleOrder.targetFirst && s.showSource) source,
+      if (s.order == SubtitleOrder.sourceFirst && s.showSource) sourceRow,
+      if (s.order == SubtitleOrder.sourceFirst && s.showTarget) targetRow,
+      if (s.order == SubtitleOrder.targetFirst && s.showTarget) targetRow,
+      if (s.order == SubtitleOrder.targetFirst && s.showSource) sourceRow,
     ];
 
     return Container(
@@ -280,19 +299,25 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
       ),
       child: Row(
         children: [
+          // 用 store 当前值算，而不是 build() 捕获的 s：连点「大一点」
+          // 时闭包里的 s 是点击前的旧值，会把前一次的增长覆盖掉。
           _button(
             icon: Icons.text_decrease_rounded,
             label: '小一点',
-            onTap: s.canDecreaseFont
-                ? () => service.updateOverlaySettings(s.withSmallerFont)
+            onTap: OverlaySettingsStore.instance.current.canDecreaseFont
+                ? () => service.updateOverlaySettings(
+                      OverlaySettingsStore.instance.current.withSmallerFont,
+                    )
                 : null,
           ),
           const SizedBox(width: 8),
           _button(
             icon: Icons.text_increase_rounded,
             label: '大一点',
-            onTap: s.canIncreaseFont
-                ? () => service.updateOverlaySettings(s.withLargerFont)
+            onTap: OverlaySettingsStore.instance.current.canIncreaseFont
+                ? () => service.updateOverlaySettings(
+                      OverlaySettingsStore.instance.current.withLargerFont,
+                    )
                 : null,
           ),
         ],
@@ -319,7 +344,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             _segment(
               label: '${(level * 100).round()}%',
               selected: (s.opacity - level).abs() < 0.05,
-              onTap: () => service.updateOverlaySettings(s.copyWith(opacity: level)),
+              onTap: () => service.updateOverlaySettings(
+                OverlaySettingsStore.instance.current.copyWith(opacity: level),
+              ),
             ),
         ],
       ),
@@ -344,8 +371,10 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               label: preset.label,
               selected: s.backgroundColor == preset,
               swatch: preset.background,
-              onTap: () =>
-                  service.updateOverlaySettings(s.copyWith(backgroundColor: preset)),
+              onTap: () => service.updateOverlaySettings(
+                    OverlaySettingsStore.instance.current
+                        .copyWith(backgroundColor: preset),
+                  ),
             ),
         ],
       ),
@@ -387,11 +416,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               ),
               Switch(
                 value: s.showSource,
-                onChanged: (v) => _setVisibility(
-                  service,
-                  s,
-                  source: v,
-                ),
+                onChanged: (v) => _setVisibility(service, source: v),
               ),
             ],
           ),
@@ -408,11 +433,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               ),
               Switch(
                 value: s.showTarget,
-                onChanged: (v) => _setVisibility(
-                  service,
-                  s,
-                  target: v,
-                ),
+                onChanged: (v) => _setVisibility(service, target: v),
               ),
             ],
           ),
@@ -424,19 +445,66 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 style: TextStyle(color: Colors.orangeAccent, fontSize: 11),
               ),
             ),
+          const SizedBox(height: 10),
+          const Divider(color: Colors.white10, height: 1),
+          const SizedBox(height: 10),
+          // ---- 行首图标（用户点名要的开关）----
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '行首图标',
+                      style: TextStyle(
+                        color: Colors.white.withValues(
+                            alpha: s.showRowIcons ? 0.9 : 0.45),
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '每行左侧的 🎤 / 文A 小图标；关掉后正文可用宽度多 20dp',
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.4),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: s.showRowIcons,
+                onChanged: (v) => service.updateOverlaySettings(
+                  OverlaySettingsStore.instance.current
+                      .copyWith(showRowIcons: v),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 
   /// 设置显隐（带「至少留一行」保护）
+  ///
+  /// ## v0.15.0：必须基于**最新**设置算，不能用 build() 里的旧快照
+  ///
+  /// 旧实现把 `build()` 捕获的 `s` 传进来。用户连点两个开关时，第二次
+  /// 点击回调里闭包持有的还是**第一次点击之前**的 `s`，于是
+  /// `s.copyWith(...)` 会把第一项刚改的值又写回旧值 —— 表现是
+  /// 「改一个生效，改第二个把第一个弹回去」，用户会说「配置存不住」。
+  ///
+  /// 权威值永远从 `OverlaySettingsStore.instance.current` 读。
   Future<void> _setVisibility(
-    TranslationService service,
-    OverlaySettings s, {
+    TranslationService service, {
     bool? source,
     bool? target,
   }) async {
-    var next = s.copyWith(showSource: source, showTarget: target);
+    var next = OverlaySettingsStore.instance.current
+        .copyWith(showSource: source, showTarget: target);
     if (!next.showSource && !next.showTarget) {
       // 两个都关 → 以「这次想关的那个」为代价，把另一个打开
       next = source == false
@@ -473,7 +541,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               selected: s.order == order,
               onTap: s.order == order
                   ? null
-                  : () => service.updateOverlaySettings(s.copyWith(order: order)),
+                  : () => service.updateOverlaySettings(
+                        OverlaySettingsStore.instance.current.copyWith(order: order),
+                      ),
             ),
         ],
       ),

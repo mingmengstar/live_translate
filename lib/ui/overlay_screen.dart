@@ -154,16 +154,20 @@ class _OverlayScreenState extends State<OverlayScreen>
   Timer? _stopProbeTimer;
 
   /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
-  /// 上限留足两段 × 两行 × 字号 24 的极端情况。
+  /// 上限留足两段 × 六行 × 字号 24 的极端情况。
+  ///
+  /// v0.15.0：400 → 620。原来 400 在「两段各 5 行 + 控制栏」时会把
+  /// 最后一行顶出窗口，表现就是用户截图里那种「译文底部被切掉半行」。
+  /// 620 = 控制栏 40 + 2 × 6 行 × 24 × 1.35 + 内边距，覆盖到字号上限。
   static const double _minWindowHeightDp = 12.0;
-  static const double _maxWindowHeightDp = 400.0;
+  static const double _maxWindowHeightDp = 620.0;
 
-  /// 单段文字最多显示几行（v0.14.1：2 → 4）
+  /// 单段文字最多显示几行（v0.14.1：2 → 4；v0.15.0：4 → 6）
   ///
   /// 原来是硬编码 2，长句被截成两行加省略号，用户看不到后半句译文。
-  /// 现在放宽到 4 行，窗口高度仍由 TextPainter 按实际行数算，
+  /// 现在放宽到 6 行，窗口高度仍由 TextPainter 按实际行数算，
   /// 并受 [_maxWindowHeightDp] 兜底，不会顶出黄黑条纹。
-  static const int _kMaxTextLines = 4;
+  static const int _kMaxTextLines = 6;
   String _pendingSource = '';
   String _pendingTranslated = '';
   bool _pendingFinal = false;
@@ -330,21 +334,17 @@ class _OverlayScreenState extends State<OverlayScreen>
     );
   }
 
-  /// 切换「原文显示 / 隐藏」
+  /// 切换「行首图标显示 / 隐藏」
   ///
-  /// 用户要求：悬浮窗左侧那个符号按钮要能切换原文与译文的显示。
-  /// 先本地生效（立刻看到），再回主 App 持久化。
-  Future<void> _toggleSourceVisible() async {
-    setState(() => _settings = _settings.copyWith(showSource: !_settings.showSource));
+  /// 用户明确要求的按钮：控制每行左侧那两个小图标（麦克风 / 翻译符号）
+  /// 是否显示。**不是**整行文字的显隐 —— 那一组开关在设置页里。
+  ///
+  /// 与字号同一套路：先本地生效（立刻看到反馈），再回主 App 持久化。
+  Future<void> _toggleRowIcons() async {
+    setState(() =>
+        _settings = _settings.copyWith(showRowIcons: !_settings.showRowIcons));
     _scheduleResize();
-    await _sendCommand(OverlayCommand.toggleSourceVisible);
-  }
-
-  /// 切换「译文显示 / 隐藏」
-  Future<void> _toggleTargetVisible() async {
-    setState(() => _settings = _settings.copyWith(showTarget: !_settings.showTarget));
-    _scheduleResize();
-    await _sendCommand(OverlayCommand.toggleTargetVisible);
+    await _sendCommand(OverlayCommand.toggleRowIcons);
   }
 
   /// 循环透明度
@@ -504,7 +504,7 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 这里的每个常量都必须与 `build()` / `_buildControlBar()` / `_buildTextRow()`
   /// 里的实际值**逐一对齐**，否则会差出半行来：
   /// 内边距 14/6/10（设置态）或 14/4/6（歌词态）、控制栏 34、
-  /// 图标 13 + 间距 7、两行之间 6。
+  /// 图标 13 + 间距 7（仅在 [OverlaySettings.showRowIcons] 开启时占宽）、两行之间 6。
   double _desiredWindowHeightDp(double widthDp, TextScaler scaler) {
     const padH = 14.0;
     const iconW = 13.0;
@@ -514,7 +514,10 @@ class _OverlayScreenState extends State<OverlayScreen>
 
     final padTop = _chromeVisible ? 6.0 : 4.0;
     final padBottom = _chromeVisible ? 10.0 : 6.0;
-    final textWidth = widthDp - padH * 2 - iconW - iconGap;
+    // 行首图标关掉后，正文可以左移并多吃 20dp 宽度 —— 必须与
+    // `_buildTextRow()` 里真实的 SizedBox 宽度逐字对齐，否则会多留空白。
+    final iconSpace = _settings.showRowIcons ? iconW + iconGap : 0.0;
+    final textWidth = widthDp - padH * 2 - iconSpace;
 
     double content;
 
@@ -569,10 +572,12 @@ class _OverlayScreenState extends State<OverlayScreen>
       if (source > 0 && target > 0) content += rowGap;
     }
 
-    // +2dp 余量：TextPainter 度量与实际 Text 渲染在字体 fallback 时
+    // +3dp 余量：TextPainter 度量与实际 Text 渲染在字体 fallback 时
     // 可能差不到 1dp，但半像素就够把最后一行切成 ellipsis 的半行。
+    // v0.15.0：2 → 3。中文「」，日文「ー」等全角标点的 ascent/descent
+    // 往往比西文高，2dp 在真机上不够，用户截图里那半行就是这么来的。
     final total =
-        padTop + (_chromeVisible ? chromeH : 0.0) + content + padBottom + 2.0;
+        padTop + (_chromeVisible ? chromeH : 0.0) + content + padBottom + 3.0;
     return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
   }
 
@@ -960,25 +965,16 @@ class _OverlayScreenState extends State<OverlayScreen>
                 tooltip: '切换上下顺序（当前：${_settings.order.label}）',
                 color: fg,
               ),
-              // 原文显隐（用户点名要的「左边那个符号按钮」）
+              // 行首图标显隐（用户点名要的「左边那两个小图标」开关）
+              // 注意：只管图标，不动文字。整行文字的显隐在设置页里。
               _buildIconButton(
-                icon: _settings.showSource
-                    ? Icons.visibility_rounded
-                    : Icons.visibility_off_rounded,
-                onTap: _toggleSourceVisible,
-                tooltip: _settings.showSource ? '隐藏原文' : '显示原文',
+                icon: _settings.showRowIcons
+                    ? Icons.label_outline_rounded
+                    : Icons.label_off_outlined,
+                onTap: _toggleRowIcons,
+                tooltip: _settings.showRowIcons ? '隐藏行首图标' : '显示行首图标',
                 color: fg,
-                dim: !_settings.showSource,
-              ),
-              // 译文显隐
-              _buildIconButton(
-                icon: _settings.showTarget
-                    ? Icons.subtitles_rounded
-                    : Icons.subtitles_off_rounded,
-                onTap: _toggleTargetVisible,
-                tooltip: _settings.showTarget ? '隐藏译文' : '显示译文',
-                color: fg,
-                dim: !_settings.showTarget,
+                dim: !_settings.showRowIcons,
               ),
               _buildIconButton(
                 icon: Icons.stop_circle_outlined,
@@ -1081,15 +1077,20 @@ class _OverlayScreenState extends State<OverlayScreen>
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: Icon(
-            icon,
-            size: 13,
-            color: accentColor.withValues(alpha: 0.7),
+        // 行首图标可整体关掉（用户要的「左边那两个小图标」开关）。
+        // 关掉时必须**完全不占宽度**：不画 Icon，也不留 SizedBox，
+        // 否则正文右侧会白白少 20dp，看起来像被裁短了。
+        if (_settings.showRowIcons) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Icon(
+              icon,
+              size: 13,
+              color: accentColor.withValues(alpha: 0.7),
+            ),
           ),
-        ),
-        const SizedBox(width: 7),
+          const SizedBox(width: 7),
+        ],
         Expanded(
           child: Text(
             text,

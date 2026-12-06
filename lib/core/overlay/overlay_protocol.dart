@@ -87,6 +87,11 @@ enum OverlayCommand {
   /// 切换「译文显示 / 隐藏」
   toggleTargetVisible,
 
+  /// 切换「行首小图标显示 / 隐藏」
+  ///
+  /// 只管每行左侧的麦克风 / 翻译符号，不影响文字本身。
+  toggleRowIcons,
+
   /// overlay 刚起来，请求主 App 把当前设置和状态推过来
   ///
   /// 这条不发，overlay 引擎被系统回收后再重建时，界面会停在默认值
@@ -120,6 +125,8 @@ extension OverlayCommandWire on OverlayCommand {
         return 'toggleSourceVisible';
       case OverlayCommand.toggleTargetVisible:
         return 'toggleTargetVisible';
+      case OverlayCommand.toggleRowIcons:
+        return 'toggleRowIcons';
       case OverlayCommand.requestSync:
         return 'requestSync';
     }

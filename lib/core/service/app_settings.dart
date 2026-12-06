@@ -22,11 +22,13 @@
 /// 默认成日语会让新用户第一次打开就看到「模型缺失」。
 library live_translate.core.service.app_settings;
 
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
+import 'package:live_translate/core/persistence/sync_snapshot.dart';
 
 /// 语言与引擎选择的持久化（单例，带内存缓存）
 class AppSettingsStore {
@@ -44,6 +46,15 @@ class AppSettingsStore {
   static const String _kMtVariant = 'app.mt_variant';
   static const String _kWithVad = 'app.with_vad';
   static const String _kVadBackend = 'app.vad_backend';
+
+  /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
+  static const String kFileName = 'app_settings.json';
+
+  /// 同步 JSON 快照（抗「点完开关立刻划掉 App」）
+  ///
+  /// 与 `shared_preferences` 的区别见 [SyncSnapshot] 的文档：
+  /// `prefs.setXxx()` 的 Future 只代表「进内存」，不代表「进磁盘」。
+  final SyncSnapshot _snapshot = SyncSnapshot(kFileName);
 
   // ---- 默认值 ----
   static const String defaultAsrLanguage = 'en';
@@ -89,6 +100,20 @@ class AppSettingsStore {
   /// 与 `OverlaySettingsStore.load` 保持一致。
   Future<void> load() async {
     if (_loaded) return;
+    // 目录还没解析过（比如测试直接调 load / 冷启动首读）就先补上，
+    // 否则 JSON 快照这条路会被静默跳过，等于白改。
+    await prepare();
+    // ---- 1) 优先读 JSON 快照 ----
+    //
+    // 它是同步落盘的权威副本，能扛住「点完下拉框立刻划掉 App」。
+    final snapshotMap = _snapshot.read();
+    if (snapshotMap != null) {
+      restoreFromSnapshot(snapshotMap);
+      _loaded = true;
+      debugPrint('[AppSettingsStore] loaded from json snapshot');
+      return;
+    }
+    // ---- 2) 退回 SharedPreferences（老用户 / 首次写之前）----
     try {
       final prefs = await SharedPreferences.getInstance();
       // 语言代码必须过一遍 [LanguageRegistry]：
@@ -151,6 +176,12 @@ class AppSettingsStore {
       _mtTargetLang = _knownOrDefault(mtTargetLang, _mtTargetLang);
     }
     _loaded = true;
+    // 关键：**立刻同步写一份 JSON 到文件**。
+    //
+    // `prefs.setString()` 的 Future 完成只代表「进内存」，不代表「进磁盘」。
+    // 用户点完下拉框马上划掉 App，那次异步刷盘经常还没发生 ——
+    // 表现就是「杀了后台就回默认」。`writeAsStringSync` 返回即落盘。
+    _snapshot.write(toMap());
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kAsrLanguage, _asrLanguage);
@@ -176,6 +207,8 @@ class AppSettingsStore {
       _vadBackend = vadBackend;
     }
     _loaded = true;
+    // 同上：先同步落盘，再走 prefs 兼容写。
+    _snapshot.write(toMap());
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kAsrVariant, _asrVariant.name);
@@ -187,6 +220,70 @@ class AppSettingsStore {
     }
   }
 
+  /// 序列化为 JSON 快照
+  ///
+  /// 字段名沿用 prefs 的短名（不带 `app.` 前缀）：快照文件自己就属于这个 Store，
+  /// 加前缀只是噪音。枚举一律写 `name`，与 prefs 里的 wire 值完全一致。
+  Map<String, Object?> toMap() => {
+        'asrLanguage': _asrLanguage,
+        'mtSourceLang': _mtSourceLang,
+        'mtTargetLang': _mtTargetLang,
+        'asrVariant': _asrVariant.name,
+        'mtVariant': _mtVariant.name,
+        'withVad': _withVad,
+        'vadBackend': _vadBackend.name,
+      };
+
+  /// 从快照恢复
+  ///
+  /// 校验规则必须和 prefs 分支**逐条一致**：快照是同步落盘的权威副本，
+  /// 但同样可能残留旧版本写下的语种 / 枚举名，读坏了不能让下拉框崩。
+  ///
+  /// 公开是为了让测试能直接验证容错分支（不依赖真实文件系统）。
+  void restoreFromSnapshot(Map<Object?, Object?> map) {
+    Object? raw(String key) => map[key];
+
+    String? asString(Object? v) => v is String ? v : null;
+
+    _asrLanguage = _knownOrDefault(
+      asString(raw('asrLanguage')),
+      defaultAsrLanguage,
+    );
+    _mtSourceLang = _knownOrDefault(
+      asString(raw('mtSourceLang')),
+      defaultMtSourceLang,
+    );
+    _mtTargetLang = _knownOrDefault(
+      asString(raw('mtTargetLang')),
+      defaultMtTargetLang,
+    );
+    // 与 prefs 分支同样的自愈：源==目标会让两个下拉框同时抛断言。
+    if (_mtSourceLang == _mtTargetLang) {
+      _mtTargetLang = _mtSourceLang == defaultMtTargetLang
+          ? defaultMtSourceLang
+          : defaultMtTargetLang;
+    }
+    _asrVariant = _asrVariantFromWire(asString(raw('asrVariant')));
+    _mtVariant = _mtVariantFromWire(asString(raw('mtVariant')));
+    final rawVad = raw('withVad');
+    _withVad = rawVad is bool ? rawVad : defaultWithVad;
+    _vadBackend = _vadBackendFromWire(asString(raw('vadBackend')));
+  }
+
+  /// 启动时调用一次，解析快照目录
+  ///
+  /// 失败不抛异常：没有目录就退化成「只用 SharedPreferences」，
+  /// 与旧行为一致，不会因为存不了 JSON 就启动不了 App。
+  Future<void> prepare() => _snapshot.prepare();
+
+  /// 直接拿快照对象（测试用）
+  ///
+  /// 只为了让测试能 `debugReset()` 那份目录缓存：widget 测试里
+  /// `getApplicationSupportDirectory()` 不可用，快照会一直处于未就绪状态，
+  /// 沿用上一个测试的路径会让断言飘。生产代码不应调用。
+  @visibleForTesting
+  SyncSnapshot get snapshotForTesting => _snapshot;
+
   /// 仅用于测试：重置缓存
   void debugReset() {
     _asrLanguage = defaultAsrLanguage;
@@ -197,6 +294,9 @@ class AppSettingsStore {
     _withVad = defaultWithVad;
     _vadBackend = defaultVadBackend;
     _loaded = false;
+    // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
+    // 「重置」等于没做（测试之间互相污染更难查）。
+    _snapshot.delete();
   }
 
   // ---- 解析辅助 ----

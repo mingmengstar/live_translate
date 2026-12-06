@@ -157,6 +157,51 @@ jobs:
             fi
           done
       
+      # 12.5 准备 Release 签名材料（4 个 Secrets；缺任何一个就跳过，回落 debug 签名）
+      #
+      # 为什么要校验 4 项都非空：
+      # 只配了一半时若生成半套 key.properties，Gradle 会注册 release 配置但
+      # 字段为 null，构建期才炸 —— 报错点在 Gradle 深处，很难看出是缺 Secret。
+      # 这里提前分流，日志里明确写「用 debug 签名」，不会静默产出装不上的包。
+      - name: Prepare release signing
+        # Secrets 走 env 而不是直接插进脚本：密码里一旦含 `"` `$` `!`
+        # 就会被 shell 二次解析，写出来的 key.properties 是坏的，
+        # 而失败点在 Gradle 签名阶段，极难定位。
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          # 用 if 而不是 `[ -z ] && ...`：Actions 默认 `bash -e`，
+          # 裸 `&&` 列表在最后一项失败时语义容易踩坑，这里显式写。
+          if [ -z "$KEYSTORE_BASE64" ]; then MISSING="$MISSING KEYSTORE_BASE64"; fi
+          if [ -z "$KEY_ALIAS" ]; then MISSING="$MISSING KEY_ALIAS"; fi
+          if [ -z "$STORE_PASSWORD" ]; then MISSING="$MISSING STORE_PASSWORD"; fi
+          if [ -z "$KEY_PASSWORD" ]; then MISSING="$MISSING KEY_PASSWORD"; fi
+          if [ -n "$MISSING" ]; then
+            echo "::notice::Release signing skipped, missing secrets:$MISSING — falling back to debug signature."
+            exit 0
+          fi
+          # keystore 用 base64 传输，避免二进制进 Secrets 被截断
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/app/release-key.jks
+          # storeFile 相对 android/ 解析（build.gradle.kts 用的是 rootProject.file）
+          {
+            echo "storeFile=app/release-key.jks"
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "keyPassword=$KEY_PASSWORD"
+          } > android/key.properties
+          # 自检：解不开的 keystore 会让 build 到签名阶段才失败
+          if ! keytool -list -keystore android/app/release-key.jks \
+              -storepass "$STORE_PASSWORD" >/dev/null 2>&1; then
+            echo "::error::Decoded keystore is invalid (or STORE_PASSWORD wrong)."
+            exit 1
+          fi
+          echo "Release keystore ready: $(wc -c < android/app/release-key.jks) bytes"
+        shell: bash
+
       # 13. 构建 Release APK
       - name: Build APK
         run: |
