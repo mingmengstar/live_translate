@@ -9,8 +9,8 @@ import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/overlay/overlay_controller.dart';
-import 'package:live_translate/core/overlay/overlay_settings.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/ui/overlay_settings_screen.dart';
 
 /// 检测是否在测试环境中
 bool _isTestEnvironment() {
@@ -591,157 +591,78 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// 悬浮窗显示设置（字号 / 透明度 / 位置）
+  /// 悬浮窗设置入口（v0.15.0 起改为跳转独立页）
   ///
-  /// 为什么主界面也要有一份：悬浮窗上的按钮只在窗口可见时够得着。
-  /// 用户收起窗口、或窗口因权限没弹出来时，仍需能预先调好这些值。
-  /// 而且这里的改动会立刻同步到已显示的窗口上（走 shareData）。
+  /// ## 为什么不再把 6 个 chip 直接铺在主界面上
+  ///
+  /// 这 6 个控件（字号 / 透明度 / 背景色 / 位置 / 顺序 / 授权）挤在
+  /// 「服务状态」卡片底部，会把主界面拉长成一屏半的设置面板，
+  /// 而真正需要一眼看到的「开始 / 停止」反而被顶到上面。
+  /// 用户明确提出要独立入口，所以这里只留一行摘要 + 跳转。
+  ///
+  /// ## 为什么仍要显示摘要
+  ///
+  /// 窗口没弹出来时，用户至少能在这儿确认「当前是纯白 25% 顶部译文在上」，
+  /// 不必进页面才发现设置没生效。
   Widget _buildOverlaySettingsRow(
     BuildContext context,
     TranslationService service,
   ) {
     final s = service.overlaySettings;
-    // 用 `Wrap` 而不是 `Row`：这一行已经有 5 个控件，最窄的机型
-    // （320dp 宽 + 系统字号放大）会直接 RenderFlex overflow。
-    // Wrap 让它在放不下时自动折行，不必为每种屏宽调间距。
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
+    final summary =
+        '${s.fontSize.toStringAsFixed(0)}dp · '
+        '${(s.opacity * 100).round()}% · '
+        '${s.backgroundColor.label} · '
+        '${s.position.label} · '
+        '${s.order.label}';
+
+    return InkWell(
+      onTap: () => _openOverlaySettings(context),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
           children: [
             Icon(Icons.tune_rounded, size: 15, color: Colors.grey[500]),
             const SizedBox(width: 8),
-            Text(
-              '悬浮窗设置',
-              style: TextStyle(color: Colors.grey[400], fontSize: 12),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            // 字号 - / 值 / 字号 +
-            _buildSettingChip(
-              icon: Icons.text_decrease_rounded,
-              tooltip: '减小悬浮窗字号',
-              onTap: s.canDecreaseFont
-                  ? () => service.updateOverlaySettings(s.withSmallerFont)
-                  : null,
-            ),
-            Text(
-              s.fontSize.toStringAsFixed(0),
-              style: const TextStyle(color: Colors.white, fontSize: 12),
-            ),
-            _buildSettingChip(
-              icon: Icons.text_increase_rounded,
-              tooltip: '增大悬浮窗字号',
-              onTap: s.canIncreaseFont
-                  ? () => service.updateOverlaySettings(s.withLargerFont)
-                  : null,
-            ),
-            // 背景不透明度
-            _buildSettingChip(
-              icon: Icons.opacity_rounded,
-              tooltip: '悬浮窗背景不透明度（当前 ${(s.opacity * 100).round()}%，'
-                  '只影响背景，文字始终清晰）',
-              onTap: () => service.updateOverlaySettings(s.withNextOpacity),
-              label: '${(s.opacity * 100).round()}%',
-            ),
-            // 背景色预设
-            //
-            // 为什么值得给一个专门的 chip 而不是塞进「透明度」：
-            // 用户要解决的第一个问题是「它到底有没有出来」。
-            // 深色底 + 深色内容 = 看不见，而换到「纯白」就能立刻确认。
-            // 这是排查顺序里最靠前的一步，必须一键可达。
-            _buildSettingChip(
-              icon: Icons.palette_rounded,
-              tooltip: '悬浮窗背景色（当前：${s.backgroundColor.label}）',
-              onTap: () => service.updateOverlaySettings(s.withNextBackground),
-              label: s.backgroundColor.label,
-              swatch: s.backgroundColor.background,
-            ),
-            // 位置
-            _buildSettingChip(
-              icon: Icons.vertical_align_top_rounded,
-              tooltip: '切换悬浮窗位置（当前：${s.position.label}）',
-              onTap: () => service.cycleOverlayPosition(),
-              label: s.position.label,
-            ),
-            // 双语字幕上下顺序
-            //
-            // 这里用 chip 循环切换而不是下拉框，原因有两个：
-            // 1. 它只有两个状态，下拉框属于过度设计，还得多点一次；
-            // 2. 已有测试断言「语言下拉框恰好 3 个」，
-            //    再塞一个 DropdownButton 会让那条守护悄悄失效。
-            _buildSettingChip(
-              icon: Icons.swap_vert_rounded,
-              tooltip: '切换双语字幕上下顺序（当前：${s.order.label}）',
-              onTap: () => service.updateOverlaySettings(
-                s.copyWith(
-                  order: s.order == SubtitleOrder.sourceFirst
-                      ? SubtitleOrder.targetFirst
-                      : SubtitleOrder.sourceFirst,
-                ),
-              ),
-              label: s.order.label,
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-
-  /// 设置区的小按钮（可带文字标签 / 色块）
-  Widget _buildSettingChip({
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback? onTap,
-    String? label,
-    /// 色块：用于「背景色」chip 直接展示当前颜色
-    Color? swatch,
-  }) {
-    final enabled = onTap != null;
-    final color = enabled ? Colors.grey[300]! : Colors.grey[700]!;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: Container(
-          height: 28,
-          padding: EdgeInsets.symmetric(horizontal: label == null ? 6 : 8),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.06),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (swatch != null)
-                Container(
-                  width: 12,
-                  height: 12,
-                  margin: const EdgeInsets.only(right: 6),
-                  decoration: BoxDecoration(
-                    color: swatch,
-                    borderRadius: BorderRadius.circular(3),
-                    border: Border.all(color: Colors.white24),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '悬浮窗设置',
+                    style: TextStyle(color: Colors.grey[400], fontSize: 12),
                   ),
-                )
-              else
-                Icon(icon, size: 14, color: color),
-              if (label != null) ...[
-                if (swatch == null) const SizedBox(width: 4),
-                Text(label, style: TextStyle(color: color, fontSize: 11)),
-              ],
-            ],
-          ),
+                  const SizedBox(height: 2),
+                  Text(
+                    summary,
+                    style: TextStyle(color: Colors.grey[600], fontSize: 11),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              '调整',
+              style: TextStyle(color: Colors.blue[300], fontSize: 12),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 18, color: Colors.blue[300]),
+          ],
         ),
       ),
     );
+  }
+
+  /// 打开悬浮窗独立设置页
+  Future<void> _openOverlaySettings(BuildContext context) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const OverlaySettingsScreen()),
+    );
+    // 设置页里可以「去授权」并补挂窗口，回来必须刷新权限显示，
+    // 否则主界面还停在「未授权」而窗口其实已经在屏幕上。
+    if (mounted) await _refreshOverlayPermission();
   }
 
   /// 悬浮窗权限行（状态 + 一键授权）

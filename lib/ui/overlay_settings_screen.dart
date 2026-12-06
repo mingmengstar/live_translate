@@ -1,0 +1,549 @@
+/// 悬浮窗独立设置页
+///
+/// ## 为什么要从主界面抽出来
+///
+/// 浮动字幕的调节项已经有 6 个（字号 / 透明度 / 背景色 / 位置 / 顺序 / 权限），
+/// 全塞在「服务状态」卡片底部之后，主界面变成一屏半的设置面板，
+/// 而真正的操作按钮（开始/停止）被挤到上面看不见的地方。
+/// 用户明确要求「悬浮窗相关的设置单独一个入口」。
+///
+/// ## 本文件的边界
+///
+/// **只改设置，不碰窗口生命周期。** 这里不自己创建或销毁窗口：窗口的创建与销毁由 `OverlayController` 独占管理，
+/// 页面里只通过 `TranslationService` 下设置。切位置是唯一的例外，
+/// 因为它必须关窗重开（gravity 不能原地改），也走 service 的专用方法。
+///
+/// 也**不用下拉框**：主界面已有测试断言「语言下拉框恰好 3 个」，
+/// 这里再加一个下拉框会让那条守护悄悄失效。选项数量都很少，用等宽分段按钮更直观。
+library live_translate.ui.overlay_settings_screen;
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import 'package:live_translate/core/overlay/overlay_controller.dart';
+import 'package:live_translate/core/overlay/overlay_settings.dart';
+import 'package:live_translate/core/service/translation_service.dart';
+
+class OverlaySettingsScreen extends StatefulWidget {
+  const OverlaySettingsScreen({super.key});
+
+  @override
+  State<OverlaySettingsScreen> createState() => _OverlaySettingsScreenState();
+}
+
+class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
+  /// 悬浮窗权限（null = 还没查出来）
+  ///
+  /// 与主界面同一套三态语义：查不到就是「检测中」，绝不折叠成「已授权」。
+  bool? _permissionGranted;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshPermission();
+  }
+
+  Future<void> _refreshPermission() async {
+    final granted = await OverlayController.instance.hasPermission();
+    if (!mounted) return;
+    setState(() => _permissionGranted = granted);
+  }
+
+  Future<void> _requestPermission(TranslationService service) async {
+    final granted = await OverlayController.instance.requestPermission();
+    if (!mounted) return;
+    setState(() => _permissionGranted = granted);
+
+    if (!granted) {
+      _toast('仍未获得「显示在其他应用上层」权限');
+      return;
+    }
+    // 授权成功且服务在跑 → 直接补挂窗口，不让用户再点一次
+    if (service.isServiceRunning) {
+      final r = await service.retryOverlay();
+      if (!mounted) return;
+      _toast(r.ok ? '悬浮窗已显示' : '仍无法显示：${r.reason}');
+    } else {
+      _toast('权限已授予，回到主界面点开始即可显示');
+    }
+  }
+
+  void _toast(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text), duration: const Duration(seconds: 4)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<TranslationService>(
+      builder: (context, service, child) {
+        final s = service.overlaySettings;
+        return Scaffold(
+          backgroundColor: const Color(0xFF121212),
+          appBar: AppBar(
+            backgroundColor: const Color(0xFF121212),
+            elevation: 0,
+            title: const Text('悬浮窗设置', style: TextStyle(fontSize: 16)),
+            foregroundColor: Colors.white,
+          ),
+          body: SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              children: [
+                _buildPreview(s),
+                const SizedBox(height: 16),
+                _buildPermissionCard(service),
+                const SizedBox(height: 12),
+                _buildFontCard(service, s),
+                const SizedBox(height: 12),
+                _buildOpacityCard(service, s),
+                const SizedBox(height: 12),
+                _buildBackgroundCard(service, s),
+                const SizedBox(height: 12),
+                _buildPositionCard(service, s),
+                const SizedBox(height: 12),
+                _buildOrderCard(service, s),
+                const SizedBox(height: 12),
+                _buildDiagnosticsCard(service),
+                const SizedBox(height: 16),
+                Text(
+                  '以上改动会立刻同步到已显示的悬浮窗；'
+                  '窗口没显示时也会保存，下次显示直接生效。',
+                  style: TextStyle(color: Colors.grey[600], fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 预览
+  // ---------------------------------------------------------------------------
+
+  /// 用当前设置渲染一条假字幕
+  ///
+  /// 为什么必须有：调字号 / 透明度 / 背景色时，窗口可能因为权限或服务未运行
+  /// 根本没显示。没有预览，用户就是在「盲调」，改完不知道效果对不对。
+  Widget _buildPreview(OverlaySettings s) {
+    final bg = s.backgroundColor.background.withValues(alpha: s.opacity);
+    final fg = s.backgroundColor.foreground;
+
+    Widget line(String text, double size, Color color) => Text(
+      text,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(color: color, fontSize: size, height: 1.35),
+    );
+
+    final source = line('Hello, this is a preview.', s.fontSize * 0.85, fg.withValues(alpha: 0.72));
+    final target = line('你好，这是预览效果。', s.fontSize, fg);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: fg.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.visibility_rounded, size: 13, color: fg.withValues(alpha: 0.5)),
+              const SizedBox(width: 6),
+              Text(
+                '预览',
+                style: TextStyle(color: fg.withValues(alpha: 0.5), fontSize: 11),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (s.order == SubtitleOrder.sourceFirst) ...[source, const SizedBox(height: 4), target] //
+          else ...[target, const SizedBox(height: 4), source],
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 权限
+  // ---------------------------------------------------------------------------
+
+  Widget _buildPermissionCard(TranslationService service) {
+    final granted = _permissionGranted;
+    final Color color;
+    final String text;
+    if (granted == null) {
+      color = Colors.grey;
+      text = '检测中…';
+    } else if (granted) {
+      color = Colors.greenAccent;
+      text = '已授权';
+    } else {
+      color = Colors.redAccent;
+      text = '未授权（悬浮窗不能显示）';
+    }
+
+    return _card(
+      title: '悬浮窗权限',
+      icon: Icons.layers_rounded,
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w500),
+            ),
+          ),
+          if (granted == false)
+            TextButton(
+              onPressed: () => _requestPermission(service),
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.orangeAccent,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('去授权', style: TextStyle(fontSize: 12)),
+            )
+          else if (granted == true && service.isServiceRunning && !service.isOverlayVisible)
+            TextButton(
+              onPressed: () async {
+                final r = await service.retryOverlay();
+                if (!mounted) return;
+                _toast(r.ok ? '悬浮窗已显示' : '仍无法显示：${r.reason}');
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.blue[300],
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('重新显示', style: TextStyle(fontSize: 12)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 字号
+  // ---------------------------------------------------------------------------
+
+  Widget _buildFontCard(TranslationService service, OverlaySettings s) {
+    return _card(
+      title: '字幕字号',
+      icon: Icons.format_size_rounded,
+      trailing: Text(
+        '${s.fontSize.toStringAsFixed(0)} dp',
+        style: const TextStyle(color: Colors.white, fontSize: 13),
+      ),
+      child: Row(
+        children: [
+          _button(
+            icon: Icons.text_decrease_rounded,
+            label: '小一点',
+            onTap: s.canDecreaseFont
+                ? () => service.updateOverlaySettings(s.withSmallerFont)
+                : null,
+          ),
+          const SizedBox(width: 8),
+          _button(
+            icon: Icons.text_increase_rounded,
+            label: '大一点',
+            onTap: s.canIncreaseFont
+                ? () => service.updateOverlaySettings(s.withLargerFont)
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 背景不透明度
+  // ---------------------------------------------------------------------------
+
+  Widget _buildOpacityCard(TranslationService service, OverlaySettings s) {
+    return _card(
+      title: '背景不透明度',
+      icon: Icons.opacity_rounded,
+      // 只影响背景板，文字始终不透明 —— 这一点必须在界面上说清，
+      // 否则用户会以为「调低透明度 = 字也变淡」。
+      subtitle: '只影响背景板，文字始终清晰',
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final level in OverlaySettings.opacityLevels)
+            _segment(
+              label: '${(level * 100).round()}%',
+              selected: (s.opacity - level).abs() < 0.05,
+              onTap: () => service.updateOverlaySettings(s.copyWith(opacity: level)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 背景色
+  // ---------------------------------------------------------------------------
+
+  Widget _buildBackgroundCard(TranslationService service, OverlaySettings s) {
+    return _card(
+      title: '背景色',
+      icon: Icons.palette_rounded,
+      subtitle: '每个预设都自带配套文字颜色，不会出现看不清的组合',
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final preset in SubtitleBgColor.values)
+            _segment(
+              label: preset.label,
+              selected: s.backgroundColor == preset,
+              swatch: preset.background,
+              onTap: () =>
+                  service.updateOverlaySettings(s.copyWith(backgroundColor: preset)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 位置
+  // ---------------------------------------------------------------------------
+
+  Widget _buildPositionCard(TranslationService service, OverlaySettings s) {
+    return _card(
+      title: '显示位置',
+      icon: Icons.vertical_align_top_rounded,
+      // 必须说清代价，否则用户点一下发现悬浮窗闪一下会以为出 bug 了。
+      subtitle: '换位置需要重建窗口，屏幕上的字幕条会短暂消失后重新出现',
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final position in SubtitlePosition.values)
+            _segment(
+              label: position.label,
+              selected: s.position == position,
+              // 位置不能直接 copyWith：gravity 只在创建窗口时生效，
+              // 必须走 service 的「关窗 → 改值 → 重开」专用路径。
+              onTap: s.position == position
+                  ? null
+                  : () => service.cycleOverlayPosition(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 双语顺序
+  // ---------------------------------------------------------------------------
+
+  Widget _buildOrderCard(TranslationService service, OverlaySettings s) {
+    return _card(
+      title: '双语顺序',
+      icon: Icons.swap_vert_rounded,
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final order in SubtitleOrder.values)
+            _segment(
+              label: order.label,
+              selected: s.order == order,
+              onTap: s.order == order
+                  ? null
+                  : () => service.updateOverlaySettings(s.copyWith(order: order)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 原生诊断摘要
+  // ---------------------------------------------------------------------------
+
+  Widget _buildDiagnosticsCard(TranslationService service) {
+    final diag = service.overlayDiagnostics;
+
+    // 三态：null 永远是「未知」，不折算成 true。这条判据被真机反复教育过。
+    String tri(bool? v) => v == null ? '未知' : (v ? '是' : '否');
+
+    return _card(
+      title: '窗口诊断',
+      icon: Icons.bug_report_rounded,
+      trailing: TextButton.icon(
+        onPressed: () => service.refreshOverlayDiagnostics(),
+        icon: const Icon(Icons.refresh_rounded, size: 15),
+        label: const Text('刷新', style: TextStyle(fontSize: 12)),
+        style: TextButton.styleFrom(
+          foregroundColor: Colors.blue[300],
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(0, 28),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '挂载：${tri(diag?.viewAttached)}　'
+            '几何可见：${tri(diag?.geometryLooksVisible)}　'
+            '已绘制：${tri(diag?.contentActuallyPainted)}',
+            style: TextStyle(color: Colors.grey[400], fontSize: 12, height: 1.5),
+          ),
+          // 原始摘要（原生侧读到的五项）。出问题时用户可以直接复制这一段。
+          const SizedBox(height: 6),
+          Text(
+            diag == null ? '尚未读取到原生状态' : diag.toString(),
+            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 基础组件
+  // ---------------------------------------------------------------------------
+
+  Widget _card({
+    required String title,
+    required IconData icon,
+    required Widget child,
+    String? subtitle,
+    Widget? trailing,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: Colors.grey[500]),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(color: Colors.grey[300], fontSize: 13),
+                ),
+              ),
+              if (trailing != null) trailing,
+            ],
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 6),
+            Text(
+              subtitle,
+              style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.4),
+            ),
+          ],
+          const SizedBox(height: 10),
+          child,
+        ],
+      ),
+    );
+  }
+
+  Widget _button({
+    required IconData icon,
+    required String label,
+    required VoidCallback? onTap,
+  }) {
+    final enabled = onTap != null;
+    final color = enabled ? Colors.grey[200]! : Colors.grey[700]!;
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          height: 38,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: enabled ? 0.06 : 0.02),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 16, color: color),
+              const SizedBox(width: 6),
+              Text(label, style: TextStyle(color: color, fontSize: 12)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _segment({
+    required String label,
+    required bool selected,
+    required VoidCallback? onTap,
+    Color? swatch,
+  }) {
+    // 选中态用边框 + 提亮，不靠颜色区分 —— 深色底上单靠色差在户外几乎看不出。
+    final active = selected;
+    final fg = active ? Colors.white : Colors.grey[400]!;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: active ? 0.12 : 0.04),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active
+                ? Colors.blueAccent.withValues(alpha: 0.7)
+                : Colors.white.withValues(alpha: 0.06),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (swatch != null) ...[
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: swatch,
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(color: Colors.white24),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                color: fg,
+                fontSize: 12,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

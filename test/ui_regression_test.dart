@@ -8,6 +8,8 @@
 /// `itemHeight`，或把错误码又只存成一句中文，测试立刻红。
 library live_translate.test.ui_regression_test;
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
@@ -15,6 +17,7 @@ import 'package:provider/provider.dart';
 import 'package:live_translate/core/service/translation_service.dart';
 import 'package:live_translate/ui/home_screen.dart';
 import 'package:live_translate/ui/main_screen.dart';
+import 'package:live_translate/ui/overlay_settings_screen.dart';
 
 void main() {
   group('BUG-1 语言下拉框必须可滚动', () {
@@ -142,6 +145,76 @@ void main() {
       await tester.pump();
 
       expect(find.text('悬浮字幕未显示'), findsNothing);
+
+      service.dispose();
+    });
+  });
+
+  // v0.15.0: 悬浮窗设置从主界面抽成独立页。
+  // 这一组守的是「不要又搬回去」：主界面一旦重新长出 chip 阵列，
+  // 用户抱怨过的「设置把开始按钮顶下去」就会复发。
+  group('悬浮窗设置必须独立成页', () {
+    test('主界面只留入口，不再内联设置控件', () {
+      final main = File('lib/ui/main_screen.dart').readAsStringSync();
+      expect(
+        main.contains('OverlaySettingsScreen()'),
+        true,
+        reason: '主界面无法进入悬浮窗设置页',
+      );
+      expect(main.contains('_openOverlaySettings'), true);
+      // 旧的 6 个内联 chip 必须彻底消失（连同 helper）
+      expect(
+        main.contains('_buildSettingChip('),
+        false,
+        reason: '内联设置 chip 已迁到独立页',
+      );
+      // 设置页里也不允许出现窗口生命周期调用（单一所有权）
+      final page =
+          File('lib/ui/overlay_settings_screen.dart').readAsStringSync();
+      expect(
+        page.contains('showOverlay('),
+        false,
+        reason: '设置页不得自己开窗',
+      );
+      expect(page.contains('closeOverlay('), false);
+    });
+
+    test('设置页不得新增 DropdownButton（会打乱 3 个的守护）', () {
+      final page =
+          File('lib/ui/overlay_settings_screen.dart').readAsStringSync();
+      expect(page.contains('DropdownButton'), false);
+      // 六项设置都必须可达，否则页面等于残缺
+      for (final key in [
+        'withSmallerFont',
+        'withLargerFont',
+        'opacityLevels',
+        'SubtitleBgColor.values',
+        'SubtitlePosition.values',
+        'SubtitleOrder.values',
+      ]) {
+        expect(
+          page.contains(key),
+          true,
+          reason: '设置页缺少 $key 对应的控件',
+        );
+      }
+    });
+
+    testWidgets('设置页能在无服务状态下渲染',
+        (WidgetTester tester) async {
+      final service = TranslationService();
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: service,
+          child: const MaterialApp(home: OverlaySettingsScreen()),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('悬浮窗设置'), findsOneWidget);
+      expect(find.text('字幕字号'), findsOneWidget);
+      expect(find.text('背景色'), findsOneWidget);
+      expect(tester.takeException(), isNull);
 
       service.dispose();
     });
