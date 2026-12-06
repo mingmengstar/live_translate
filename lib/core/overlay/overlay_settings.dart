@@ -201,6 +201,8 @@ class OverlaySettings {
     this.position = SubtitlePosition.bottom,
     this.order = SubtitleOrder.targetFirst,
     this.backgroundColor = SubtitleBgColor.midnight,
+    this.showSource = true,
+    this.showTarget = true,
   });
 
   // ---- 取值范围 ----
@@ -248,12 +250,23 @@ class OverlaySettings {
   /// 背景色预设（自带配套前景色，保证对比度）
   final SubtitleBgColor backgroundColor;
 
+  /// 是否显示原文（识别结果）
+  ///
+  /// 用户要求「能用左边那个符号按钮控制原文/译文的显示与隐藏」。
+  /// 关掉后悬浮窗窗口高度会跟着收缩，不留空白。
+  final bool showSource;
+
+  /// 是否显示译文（翻译结果）
+  final bool showTarget;
+
   OverlaySettings copyWith({
     double? fontSize,
     double? opacity,
     SubtitlePosition? position,
     SubtitleOrder? order,
     SubtitleBgColor? backgroundColor,
+    bool? showSource,
+    bool? showTarget,
   }) {
     return OverlaySettings(
       fontSize: fontSize ?? this.fontSize,
@@ -261,6 +274,8 @@ class OverlaySettings {
       position: position ?? this.position,
       order: order ?? this.order,
       backgroundColor: backgroundColor ?? this.backgroundColor,
+      showSource: showSource ?? this.showSource,
+      showTarget: showTarget ?? this.showTarget,
     );
   }
 
@@ -304,6 +319,8 @@ class OverlaySettings {
         'position': position.wire,
         'order': order.wire,
         'backgroundColor': backgroundColor.wire,
+        'showSource': showSource,
+        'showTarget': showTarget,
       };
 
   /// 从不可信来源解析
@@ -328,6 +345,10 @@ class OverlaySettings {
       position: SubtitlePosition.fromWire(map['position'] as String?),
       order: SubtitleOrder.fromWire(map['order'] as String?),
       backgroundColor: SubtitleBgColor.fromWire(map['backgroundColor'] as String?),
+      // 字段缺失时按 true 处理：老版本主 App 推过来的载荷没有这两个键，
+      // 不能因此把原文/译文全关掉（那会导致屏幕空白）。
+      showSource: map['showSource'] as bool? ?? true,
+      showTarget: map['showTarget'] as bool? ?? true,
     );
   }
 
@@ -338,7 +359,9 @@ class OverlaySettings {
       (other.opacity - opacity).abs() < 0.001 &&
       other.position == position &&
       other.order == order &&
-      other.backgroundColor == backgroundColor;
+      other.backgroundColor == backgroundColor &&
+      other.showSource == showSource &&
+      other.showTarget == showTarget;
 
   @override
   int get hashCode => Object.hash(
@@ -347,13 +370,16 @@ class OverlaySettings {
         position,
         order,
         backgroundColor,
+        showSource,
+        showTarget,
       );
 
   @override
   String toString() =>
       'OverlaySettings(font=$fontSize, bgOpacity=$opacity, '
       'pos=${position.wire}, order=${order.wire}, '
-      'bg=${backgroundColor.wire})';
+      'bg=${backgroundColor.wire}, '
+      'showSrc=$showSource, showDst=$showTarget)';
 }
 
 /// 设置的读写（单例，带内存缓存）
@@ -370,6 +396,8 @@ class OverlaySettingsStore {
   static const String _kPosition = 'overlay.position';
   static const String _kOrder = 'overlay.order';
   static const String _kBackground = 'overlay.background_color';
+  static const String _kShowSource = 'overlay.show_source';
+  static const String _kShowTarget = 'overlay.show_target';
 
   OverlaySettings _cached = const OverlaySettings();
   bool _loaded = false;
@@ -394,6 +422,9 @@ class OverlaySettingsStore {
         order: SubtitleOrder.fromWire(prefs.getString(_kOrder)),
         backgroundColor:
             SubtitleBgColor.fromWire(prefs.getString(_kBackground)),
+        // 老版本没有这两个键：默认全显示，用户升级后不会突然看不到原文/译文
+        showSource: prefs.getBool(_kShowSource) ?? true,
+        showTarget: prefs.getBool(_kShowTarget) ?? true,
       );
       _loaded = true;
     } catch (_) {
@@ -415,6 +446,8 @@ class OverlaySettingsStore {
       await prefs.setString(_kPosition, settings.position.wire);
       await prefs.setString(_kOrder, settings.order.wire);
       await prefs.setString(_kBackground, settings.backgroundColor.wire);
+      await prefs.setBool(_kShowSource, settings.showSource);
+      await prefs.setBool(_kShowTarget, settings.showTarget);
     } catch (_) {
       // 落盘失败只影响下次启动，本次运行不受影响
     }
@@ -424,5 +457,28 @@ class OverlaySettingsStore {
   void debugReset() {
     _cached = const OverlaySettings();
     _loaded = false;
+  }
+
+  /// 恢复默认值（用户点「恢复默认」时调用）
+  ///
+  /// 只删 `overlay.*` 这组键，不动 `app.*`（语言 / 模型选择）。
+  /// 用户抱怨「杀进程再进就恢复默认」，说明这里一旦读到旧值就必须能
+  /// 主动清干净，否则用户永远无法从错误的持久化状态里自愈。
+  Future<OverlaySettings> resetToDefaults() async {
+    _cached = const OverlaySettings();
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_kFontSize);
+      await prefs.remove(_kOpacity);
+      await prefs.remove(_kPosition);
+      await prefs.remove(_kOrder);
+      await prefs.remove(_kBackground);
+      await prefs.remove(_kShowSource);
+      await prefs.remove(_kShowTarget);
+    } catch (_) {
+      // 清盘失败不影响本次运行
+    }
+    return _cached;
   }
 }

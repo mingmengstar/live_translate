@@ -445,6 +445,9 @@ public class OverlayService extends Service implements View.OnTouchListener {
             // Fixed: was (height != 1999 || height != -1) which is always true.
             params.height = (height == -1999 || height == -1) ? -1 : dpToPx(height);
             WindowSetup.enableDrag = enableDrag;
+            // v0.14.0：窗口变高/变矮后位置可能越界（CENTER gravity 尤其明显：
+            // 高度变了但 y 偏移是按旧高度拖出来的），这里顺手收一次。
+            clampToScreen(params);
             try {
                 windowManager.updateViewLayout(flutterView, params);
                 result.success(true);
@@ -454,6 +457,81 @@ public class OverlayService extends Service implements View.OnTouchListener {
             }
         } else {
             result.success(false);
+        }
+    }
+
+    private static int clampInt(int value, int lo, int hi) {
+        if (hi < lo) return lo;
+        return value < lo ? lo : (value > hi ? hi : value);
+    }
+
+    /**
+     * 把窗口偏移收进屏幕可见范围（v0.14.0，修「拖到屏外文字和按钮被裁」）。
+     *
+     * ## 为什么必须做
+     *
+     * 窗口带 `FLAG_LAYOUT_NO_LIMITS`，系统**不会**替我们拦越界偏移。
+     * 旧实现 ACTION_MOVE 里直接 `params.x += dx`，用户拖两下就能把字幕条
+     * 推出屏幕边缘，之后既看不到译文也点不到控制栏 —— 用户只能杀进程。
+     *
+     * ## 偏移量的方向语义（容易写错，记在这里）
+     *
+     * `params.x/y` 是**相对 gravity 的偏移**，不是绝对坐标：
+     * - LEFT / TOP：正方向才进屏幕 ⇒ 有效区间 `[0, span]`
+     * - RIGHT / BOTTOM：正方向同样是「往里」⇒ 也是 `[0, span]`
+     * - CENTER_HORIZONTAL / CENTER_VERTICAL：0 就在正中间 ⇒ `[-span/2, span/2]`
+     *
+     * `span = 屏幕边长 - 窗口边长`。窗口比屏幕还大时 span ≤ 0，固定回 0。
+     */
+    private void clampToScreen(WindowManager.LayoutParams params) {
+        if (params == null || windowManager == null) return;
+
+        int sw, sh;
+        try {
+            // 用 realMetrics：窗口带 FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS，
+            // 坐标系是含状态栏/导航栏的整块物理屏。
+            DisplayMetrics dm = new DisplayMetrics();
+            windowManager.getDefaultDisplay().getRealMetrics(dm);
+            sw = dm.widthPixels;
+            sh = dm.heightPixels;
+            szWindow.set(sw, sh);
+        } catch (Exception e) {
+            sw = szWindow.x;
+            sh = szWindow.y;
+        }
+        if (sw <= 0 || sh <= 0) return;
+
+        // 优先用 LayoutParams 里的尺寸：resize 时 view 还没重新布局，
+        // flutterView.getWidth() 拿到的仍是旧尺寸，用它算 span 会算错。
+        int vw = params.width > 0 ? params.width : (flutterView != null ? flutterView.getWidth() : 0);
+        int vh = params.height > 0 ? params.height : (flutterView != null ? flutterView.getHeight() : 0);
+        if (vw <= 0) vw = sw;
+        if (vh <= 0) vh = sh;
+
+        final int spanX = Math.max(0, sw - vw);
+        final int spanY = Math.max(0, sh - vh);
+
+        final int oldX = params.x;
+        final int oldY = params.y;
+
+        if ((params.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.CENTER_HORIZONTAL) {
+            final int half = spanX / 2;
+            params.x = clampInt(params.x, -half, half);
+        } else {
+            params.x = clampInt(params.x, 0, spanX);
+        }
+
+        if ((params.gravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.CENTER_VERTICAL) {
+            final int half = spanY / 2;
+            params.y = clampInt(params.y, -half, half);
+        } else {
+            params.y = clampInt(params.y, 0, spanY);
+        }
+
+        if (oldX != params.x || oldY != params.y) {
+            Log.d("OverlayService", "[OverlayDrag] clamped (" + oldX + "," + oldY
+                    + ") -> (" + params.x + "," + params.y + ")"
+                    + " screen=" + sw + "x" + sh + " view=" + vw + "x" + vh);
         }
     }
 
@@ -689,6 +767,9 @@ public class OverlayService extends Service implements View.OnTouchListener {
                 int yy = params.y + ((int) dy * (invertY ? -1 : 1));
                 params.x = xx;
                 params.y = yy;
+                // v0.14.0：必须 clamp。窗口带 FLAG_LAYOUT_NO_LIMITS，系统不拦越界，
+                // 旧实现拖两下就能把字幕条推出屏幕，之后文字和按钮全被裁掉。
+                clampToScreen(params);
                 try {
                     windowManager.updateViewLayout(flutterView, params);
                 } catch (Exception e) {

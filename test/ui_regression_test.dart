@@ -183,14 +183,21 @@ void main() {
       final page =
           File('lib/ui/overlay_settings_screen.dart').readAsStringSync();
       expect(page.contains('DropdownButton'), false);
-      // 六项设置都必须可达，否则页面等于残缺
+      // v0.16.0：设置项从「六项」变为「字号/透明度/背景色/原文显隐/
+      // 译文显隐/双语顺序 + 恢复默认」。
+      //
+      // `SubtitlePosition.values` 不再是设置项：位置改由原生拖动控制
+      // （`OverlayService.clampToScreen` 负责边界），删掉了「切换位置」
+      // 按钮和卡片 —— 换位置要关窗重开，必然丢一次字幕。
       for (final key in [
         'withSmallerFont',
         'withLargerFont',
         'opacityLevels',
         'SubtitleBgColor.values',
-        'SubtitlePosition.values',
+        'showSource',
+        'showTarget',
         'SubtitleOrder.values',
+        'resetToDefaults',
       ]) {
         expect(
           page.contains(key),

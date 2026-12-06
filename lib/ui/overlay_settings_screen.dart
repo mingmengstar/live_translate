@@ -102,12 +102,24 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 const SizedBox(height: 12),
                 _buildBackgroundCard(service, s),
                 const SizedBox(height: 12),
-                _buildPositionCard(service, s),
+                _buildVisibilityCard(service, s),
                 const SizedBox(height: 12),
                 _buildOrderCard(service, s),
                 const SizedBox(height: 12),
                 _buildDiagnosticsCard(service),
                 const SizedBox(height: 16),
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () => _resetToDefaults(service),
+                    icon: const Icon(Icons.restore_rounded, size: 16),
+                    label: const Text('恢复默认值', style: TextStyle(fontSize: 12)),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.orangeAccent,
+                      minimumSize: const Size(0, 34),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
                 Text(
                   '以上改动会立刻同步到已显示的悬浮窗；'
                   '窗口没显示时也会保存，下次显示直接生效。',
@@ -142,6 +154,13 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
 
     final source = line('Hello, this is a preview.', s.fontSize * 0.85, fg.withValues(alpha: 0.72));
     final target = line('你好，这是预览效果。', s.fontSize, fg);
+    // 预览必须跟着显隐走：开关拨了但预览不变，用户无从判断改的是哪一行。
+    final parts = [
+      if (s.order == SubtitleOrder.sourceFirst && s.showSource) source,
+      if (s.order == SubtitleOrder.sourceFirst && s.showTarget) target,
+      if (s.order == SubtitleOrder.targetFirst && s.showTarget) target,
+      if (s.order == SubtitleOrder.targetFirst && s.showSource) source,
+    ];
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -164,8 +183,13 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          if (s.order == SubtitleOrder.sourceFirst) ...[source, const SizedBox(height: 4), target] //
-          else ...[target, const SizedBox(height: 4), source],
+          if (parts.isEmpty)
+            Text(
+              '两行都已隐藏',
+              style: TextStyle(color: fg.withValues(alpha: 0.6), fontSize: 12),
+            )
+          else
+            ..._joinPreviewParts(parts),
         ],
       ),
     );
@@ -174,6 +198,16 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
   // ---------------------------------------------------------------------------
   // 权限
   // ---------------------------------------------------------------------------
+
+  /// 把预览行用 4dp 间距拼接（只在两行都有时才需要间距）
+  List<Widget> _joinPreviewParts(List<Widget> parts) {
+    final out = <Widget>[];
+    for (final p in parts) {
+      if (out.isNotEmpty) out.add(const SizedBox(height: 4));
+      out.add(p);
+    }
+    return out;
+  }
 
   Widget _buildPermissionCard(TranslationService service) {
     final granted = _permissionGranted;
@@ -319,32 +353,106 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
   }
 
   // ---------------------------------------------------------------------------
-  // 位置
+  // 原文 / 译文显隐
   // ---------------------------------------------------------------------------
 
-  Widget _buildPositionCard(TranslationService service, OverlaySettings s) {
+  /// 两行字幕各自能否显示。
+  ///
+  /// ## 为什么这里不能用 `copyWith(showSource: false)` 直接关掉两行
+  ///
+  /// 两行都关掉 = 窗口里什么都没有，用户会立刻判成「悬浮窗又不见了」——
+  /// 这是本项目历史上最贵的一类误判。所以这里做**互斥保护**：
+  /// 关一行可以，关到第二行时改为打开另一行（等价于「至少留一行」）。
+  /// 与 `translation_service` 的 `_handleOverlayCommand` 保持同一语义，
+  /// 否则主侧会把值改回来，界面表现为「点了没反应」。
+  Widget _buildVisibilityCard(TranslationService service, OverlaySettings s) {
+    final bothOff = !s.showSource && !s.showTarget;
     return _card(
-      title: '显示位置',
-      icon: Icons.vertical_align_top_rounded,
-      // 必须说清代价，否则用户点一下发现悬浮窗闪一下会以为出 bug 了。
-      subtitle: '换位置需要重建窗口，屏幕上的字幕条会短暂消失后重新出现',
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
+      title: '字幕内容',
+      icon: Icons.visibility_rounded,
+      subtitle: '至少保留一行；关掉的这一行不再占用窗口高度',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (final position in SubtitlePosition.values)
-            _segment(
-              label: position.label,
-              selected: s.position == position,
-              // 位置不能直接 copyWith：gravity 只在创建窗口时生效，
-              // 必须走 service 的「关窗 → 改值 → 重开」专用路径。
-              onTap: s.position == position
-                  ? null
-                  : () => service.cycleOverlayPosition(),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '原文（识别结果）',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: s.showSource ? 0.9 : 0.45),
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              Switch(
+                value: s.showSource,
+                onChanged: (v) => _setVisibility(
+                  service,
+                  s,
+                  source: v,
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '译文（翻译结果）',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: s.showTarget ? 0.9 : 0.45),
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              Switch(
+                value: s.showTarget,
+                onChanged: (v) => _setVisibility(
+                  service,
+                  s,
+                  target: v,
+                ),
+              ),
+            ],
+          ),
+          if (bothOff)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                '两行都关掉会导致窗口空白，已自动保留原文。',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 11),
+              ),
             ),
         ],
       ),
     );
+  }
+
+  /// 设置显隐（带「至少留一行」保护）
+  Future<void> _setVisibility(
+    TranslationService service,
+    OverlaySettings s, {
+    bool? source,
+    bool? target,
+  }) async {
+    var next = s.copyWith(showSource: source, showTarget: target);
+    if (!next.showSource && !next.showTarget) {
+      // 两个都关 → 以「这次想关的那个」为代价，把另一个打开
+      next = source == false
+          ? next.copyWith(showTarget: true)
+          : next.copyWith(showSource: true);
+      _toast('至少保留一行字幕');
+    }
+    await service.updateOverlaySettings(next);
+  }
+
+  /// 恢复默认值（只清 overlay.*，不动语言/模型选择）
+  Future<void> _resetToDefaults(TranslationService service) async {
+    final next = await OverlaySettingsStore.instance.resetToDefaults();
+    await service.updateOverlaySettings(next);
+    if (!mounted) return;
+    _toast('已恢复默认设置');
   }
 
   // ---------------------------------------------------------------------------

@@ -1678,7 +1678,55 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   const Divider(color: Colors.white10, height: 1),
               itemBuilder: (context, index) {
                 final entry = service.subtitleBuffer[index];
-                return _buildSubtitleTile(entry);
+                // v0.14.0：会话分隔。历史上「停止→开始」会清空整个缓冲区，
+                // 用户抱怨历史丢了；现在保留历史，用一条分隔线标出「新会话」，
+                // 否则两轮的字幕会被当成同一段连续对话来读。
+                // 缓冲区是倒序（index 0 最新），所以「上一条」是 index+1。
+                final prev = index + 1 < service.subtitleBuffer.length
+                    ? service.subtitleBuffer[index + 1]
+                    : null;
+                final newSession =
+                    prev != null && prev.sessionSeq != entry.sessionSeq;
+                final tile = _buildSubtitleTile(entry);
+                // 缓冲区倒序渲染（index 0 最新、在最上面），所以分隔线要画在
+                // 「新会话第一条」的**上方**，否则线会落到旧会话那一段里去。
+                if (!newSession) return tile;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Divider(
+                              color: Colors.orangeAccent.withValues(alpha: 0.35),
+                              height: 1,
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Text(
+                              '新会话',
+                              style: TextStyle(
+                                color: Colors.orangeAccent.withValues(alpha: 0.8),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: Divider(
+                              color: Colors.orangeAccent.withValues(alpha: 0.35),
+                              height: 1,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    tile,
+                  ],
+                );
               },
             ),
     );

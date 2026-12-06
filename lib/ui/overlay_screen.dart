@@ -147,6 +147,12 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 用户看到的就是「点了没反应 / 点开是空的」。
   Timer? _resizeRetryTimer;
 
+  /// 点「停止」后的复查定时器（v0.14.0）
+  ///
+  /// 只用来打一条「主侧到底有没有执行停止」的日志，不改任何状态。
+  /// 必须 dispose，否则窗口被回收后会对着已卸载的 State 跑一次回调。
+  Timer? _stopProbeTimer;
+
   /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
   /// 上限留足两段 × 两行 × 字号 24 的极端情况。
   static const double _minWindowHeightDp = 12.0;
@@ -179,6 +185,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     _debounceTimer?.cancel();
     _chromeTimer?.cancel();
     _resizeRetryTimer?.cancel();
+    _stopProbeTimer?.cancel();
     super.dispose();
   }
 
@@ -321,6 +328,23 @@ class _OverlayScreenState extends State<OverlayScreen>
     await _sendCommand(
       larger ? OverlayCommand.fontIncrease : OverlayCommand.fontDecrease,
     );
+  }
+
+  /// 切换「原文显示 / 隐藏」
+  ///
+  /// 用户要求：悬浮窗左侧那个符号按钮要能切换原文与译文的显示。
+  /// 先本地生效（立刻看到），再回主 App 持久化。
+  Future<void> _toggleSourceVisible() async {
+    setState(() => _settings = _settings.copyWith(showSource: !_settings.showSource));
+    _scheduleResize();
+    await _sendCommand(OverlayCommand.toggleSourceVisible);
+  }
+
+  /// 切换「译文显示 / 隐藏」
+  Future<void> _toggleTargetVisible() async {
+    setState(() => _settings = _settings.copyWith(showTarget: !_settings.showTarget));
+    _scheduleResize();
+    await _sendCommand(OverlayCommand.toggleTargetVisible);
   }
 
   /// 循环透明度
@@ -513,7 +537,9 @@ class _OverlayScreenState extends State<OverlayScreen>
             scaler,
           );
     } else {
-      final source = _sourceText.isEmpty
+      // 显隐必须参与高度计算，否则隐藏一行后窗口下方会留一条空白 ——
+      // 用户会以为「字幕被裁了」，而这正是上一轮抱怨的形态。
+      final source = (_sourceText.isEmpty || !_settings.showSource)
           ? 0.0
           : _measure(
               _sourceText,
@@ -526,7 +552,7 @@ class _OverlayScreenState extends State<OverlayScreen>
               _kMaxTextLines,
               scaler,
             );
-      final target = _translatedText.isEmpty
+      final target = (_translatedText.isEmpty || !_settings.showTarget)
           ? 0.0
           : _measure(
               _translatedText,
@@ -570,17 +596,51 @@ class _OverlayScreenState extends State<OverlayScreen>
     return h;
   }
 
-  /// 切位置
-  ///
-  /// 本文件**不能**自己关窗重开（会把承载当前 State 的引擎一起拆掉，
-  /// 必然 setState-after-dispose）。所以只发命令，由主 App 执行。
-  Future<void> _cyclePosition() async {
-    await _sendCommand(OverlayCommand.cyclePosition);
-  }
-
   /// 请求主 App 停止服务（连悬浮窗一起收）
+  ///
+  /// ## v0.14.0：加本地兜底（用户实测「点停止没反应」）
+  ///
+  /// 旧实现只有一句 `await _sendCommand(stopService)`，把全部希望押在
+  /// 主引擎回包上。现在先做**本地可见的停止**，再发命令：
+  ///
+  /// 1. 立刻收起控制栏、清空字幕、`_serviceRunning=false` —— 用户按下去
+  ///    必须**当场看到变化**，这是可观测的最低判据；
+  /// 2. 再发命令，让主侧真正停服务、关窗口；
+  /// 3. 1.5s 后复查：如果窗口还活着且又有新字幕推上来，说明主侧没执行
+  ///    （命令丢了 / `stopService()` 早退），打一条带分支结论的日志。
+  ///    这条日志是下次定位根因的唯一线索，不要删。
+  ///
+  /// 不在这里 `closeOverlay()`：窗口生命周期归主侧 `OverlayController`
+  /// 独占（历史 P1）。overlay 自己关窗会把承载本 State 的引擎拆掉，
+  /// 后面任何 setState 都是 after-dispose。
   Future<void> _requestStop() async {
+    debugPrint('[OverlayTap] stop: local fallback applied');
+    _chromeTimer?.cancel();
+    setState(() {
+      _chromeVisible = false;
+      _serviceRunning = false;
+      _sourceText = '';
+      _translatedText = '';
+      _isFinal = false;
+      _pendingSource = '';
+      _pendingTranslated = '';
+      _pendingFinal = false;
+    });
+    _scheduleResize();
+
     await _sendCommand(OverlayCommand.stopService);
+
+    // 复查：本地已清空，若又被推回字幕，就是主侧没执行停止。
+    _stopProbeTimer?.cancel();
+    _stopProbeTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted) return;
+      final stuck = _serviceRunning || _sourceText.isNotEmpty;
+      debugPrint(
+        '[OverlayTap] stop probe: '
+        '${stuck ? "主侧未执行停止（命令丢失或 stopService 早退）" : "已停"} '
+        '(running=$_serviceRunning src=${_sourceText.length})',
+      );
+    });
   }
 
   @override
@@ -749,7 +809,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     //
     // 靠什么区分哪行是译文：译文用了 w600 加粗 + 更高不透明度，
     // 左侧图标也不同（麦克风 = 原文，翻译符号 = 译文）。
-    final sourceRow = _sourceText.isEmpty
+    final sourceRow = (_sourceText.isEmpty || !_settings.showSource)
         ? null
         : _buildTextRow(
             text: _sourceText,
@@ -761,7 +821,7 @@ class _OverlayScreenState extends State<OverlayScreen>
 
     // 译文用「提亮 + 加粗」而不是写死蓝色：
     // 写死 `Colors.blue[100]` 在纯白 / 琥珀背景下几乎不可见。
-    final targetRow = _translatedText.isEmpty
+    final targetRow = (_translatedText.isEmpty || !_settings.showTarget)
         ? null
         : _buildTextRow(
             text: _translatedText,
@@ -809,100 +869,126 @@ class _OverlayScreenState extends State<OverlayScreen>
   ///
   /// 按钮分两类，行为有本质区别：
   ///
-  /// - **本地可生效**：字号 ±、背景不透明度、背景色、位置指示。
-  ///   其中位置只是「显示当前在哪」，真正换位置要把命令发回主 App
-  ///   重建窗口（`moveOverlay` 改的是像素偏移，不是 gravity）。
-  /// - **必须回主 App 执行**：隐藏、停止。
+  /// - **本地可生效**：字号 ±、背景不透明度、背景色、上下顺序、原文/译文显隐。
+  ///   仍然要发命令回主 App，只是不等回包也能立刻看到效果。
+  /// - **必须回主 App 执行**：停止。
   ///   overlay 自己 closeOverlay 会拆掉自己的引擎。
   ///
-  /// ## v0.9.2：按钮少了一个，但功能多了一个
+  /// ## v0.14.0：删「切换位置」、加「原文/译文显隐」
   ///
-  /// 去掉了单独的「切换上下顺序」以外的冗余项？没有 —— 只是把位置图标
-  /// 后面的空隙让给了新的「背景色」按钮。控制栏总宽必须塞进最窄的手机
-  /// （320dp - 两侧 24dp 边距 ≈ 296dp），所以每加一个按钮都要先算账：
-  /// 状态点 4 + 间隔 8 + 标题(min 40) + 7 个按钮 × 32 = 276dp，刚好放得下。
+  /// 位置按钮删掉：字幕条已经能原生拖动（`enableDrag`），拖动后由
+  /// `OverlayService` 做屏幕边界 clamp，比「关窗重开换 gravity」直接得多；
+  /// 而关窗重开必然丢一次字幕（重建后要等 requestSync 回包）。
+  ///
+  /// 显隐按钮成对存在，图标随状态反转（实心=显示中，划线=已隐藏）。
+  /// 宽度账（最窄 320dp 屏 ⇒ 窗口 296dp）：横向 padding 6×2 + 状态点 18 +
+  /// 间隔 6 + 8 个按钮 × 30 = 276dp，剩 20dp 留给标题的 Spacer。
+  /// **再加按钮前必须先重算这里。**
   Widget _buildControlBar(Color fg) {
     return Container(
       height: 34,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
         // 用前景色的极低 alpha 叠一层，让控制栏在当前背景上始终可分辨
         color: fg.withValues(alpha: 0.08),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
       ),
-      child: Row(
-        children: [
-          // 状态指示
-          Container(
-            width: 18,
-            height: 4,
-            decoration: BoxDecoration(
-              color: _isFinal ? Colors.greenAccent : _accentOnBg(fg),
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _isFinal ? '实时翻译' : '识别中…',
-              style: TextStyle(
-                color: fg.withValues(alpha: 0.78),
-                fontSize: 11,
-                fontWeight: FontWeight.w500,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // 窄屏（< 300dp）放不下标题：宁可不画这行装饰文字，
+          // 也不能让 Row 溢出画黄黑条纹（本项目已被这个坑咬过两次）。
+          final showTitle = constraints.maxWidth >= 300;
+          return Row(
+            children: [
+              // 状态指示
+              Container(
+                width: 18,
+                height: 3,
+                decoration: BoxDecoration(
+                  color: _isFinal ? Colors.greenAccent : _accentOnBg(fg),
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          _buildIconButton(
-            icon: Icons.text_decrease_rounded,
-            onTap: () => _changeFont(larger: false),
-            tooltip: '减小字号',
-            enabled: _settings.canDecreaseFont,
-            color: fg,
-          ),
-          _buildIconButton(
-            icon: Icons.text_increase_rounded,
-            onTap: () => _changeFont(larger: true),
-            tooltip: '增大字号',
-            enabled: _settings.canIncreaseFont,
-            color: fg,
-          ),
-          _buildIconButton(
-            icon: Icons.opacity_rounded,
-            onTap: _cycleOpacity,
-            tooltip: '背景不透明度（当前 ${(_settings.opacity * 100).round()}%）',
-            color: fg,
-          ),
-          // 背景色：图标本身就用当前背景色填充，一眼看出点下去会变什么
-          _buildIconButton(
-            icon: Icons.palette_rounded,
-            onTap: _cycleBackground,
-            tooltip: '背景色（当前：${_settings.backgroundColor.label}）',
-            color: fg,
-            tint: _settings.backgroundColor.background,
-          ),
-          // 位置：图标即「当前在哪」，点一下换下一个位置
-          _buildIconButton(
-            icon: _positionIcon,
-            onTap: _cyclePosition,
-            tooltip: '切换位置（当前：${_settings.position.label}）',
-            color: fg,
-          ),
-          // 双语顺序：原文在上 / 译文在上
-          _buildIconButton(
-            icon: Icons.swap_vert_rounded,
-            onTap: _toggleOrder,
-            tooltip: '切换上下顺序（当前：${_settings.order.label}）',
-            color: fg,
-          ),
-          _buildIconButton(
-            icon: Icons.stop_circle_outlined,
-            onTap: _requestStop,
-            tooltip: '停止翻译',
-            color: fg,
-          ),
-        ],
+              const SizedBox(width: 6),
+              if (showTitle)
+                Expanded(
+                  child: Text(
+                    _isFinal ? '实时翻译' : '识别中…',
+                    style: TextStyle(
+                      color: fg.withValues(alpha: 0.78),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                )
+              else
+                const Spacer(),
+              _buildIconButton(
+                icon: Icons.text_decrease_rounded,
+                onTap: () => _changeFont(larger: false),
+                tooltip: '减小字号',
+                enabled: _settings.canDecreaseFont,
+                color: fg,
+              ),
+              _buildIconButton(
+                icon: Icons.text_increase_rounded,
+                onTap: () => _changeFont(larger: true),
+                tooltip: '增大字号',
+                enabled: _settings.canIncreaseFont,
+                color: fg,
+              ),
+              _buildIconButton(
+                icon: Icons.opacity_rounded,
+                onTap: _cycleOpacity,
+                tooltip: '背景不透明度（当前 ${(_settings.opacity * 100).round()}%）',
+                color: fg,
+              ),
+              // 背景色：图标本身就用当前背景色填充，一眼看出点下去会变什么
+              _buildIconButton(
+                icon: Icons.palette_rounded,
+                onTap: _cycleBackground,
+                tooltip: '背景色（当前：${_settings.backgroundColor.label}）',
+                color: fg,
+                tint: _settings.backgroundColor.background,
+              ),
+              // 双语顺序：原文在上 / 译文在上
+              _buildIconButton(
+                icon: Icons.swap_vert_rounded,
+                onTap: _toggleOrder,
+                tooltip: '切换上下顺序（当前：${_settings.order.label}）',
+                color: fg,
+              ),
+              // 原文显隐（用户点名要的「左边那个符号按钮」）
+              _buildIconButton(
+                icon: _settings.showSource
+                    ? Icons.visibility_rounded
+                    : Icons.visibility_off_rounded,
+                onTap: _toggleSourceVisible,
+                tooltip: _settings.showSource ? '隐藏原文' : '显示原文',
+                color: fg,
+                dim: !_settings.showSource,
+              ),
+              // 译文显隐
+              _buildIconButton(
+                icon: _settings.showTarget
+                    ? Icons.subtitles_rounded
+                    : Icons.subtitles_off_rounded,
+                onTap: _toggleTargetVisible,
+                tooltip: _settings.showTarget ? '隐藏译文' : '显示译文',
+                color: fg,
+                dim: !_settings.showTarget,
+              ),
+              _buildIconButton(
+                icon: Icons.stop_circle_outlined,
+                onTap: _requestStop,
+                tooltip: '停止翻译',
+                color: fg,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -919,36 +1005,36 @@ class _OverlayScreenState extends State<OverlayScreen>
         : Colors.green.shade800;
   }
 
-  IconData get _positionIcon {
-    switch (_settings.position) {
-      case SubtitlePosition.top:
-        return Icons.vertical_align_top_rounded;
-      case SubtitlePosition.center:
-        return Icons.vertical_align_center_rounded;
-      case SubtitlePosition.bottom:
-        return Icons.vertical_align_bottom_rounded;
-    }
-  }
-
   Widget _buildIconButton({
     required IconData icon,
     required VoidCallback onTap,
     required String tooltip,
     bool enabled = true,
     Color? color,
+
     /// 图标底色（用于「背景色」按钮直观展示当前颜色）
     Color? tint,
+
+    /// 「当前处于关闭态」：图标降到 45% 不透明度，仍然可点。
+    ///
+    /// 与 [enabled] 语义不同：`enabled=false` 是「点了也没用」（字号到顶），
+    /// 这里只是「这个开关现在是关的」，用户随时能再点回来。
+    bool dim = false,
   }) {
     final base = color ?? Colors.grey[300]!;
-    final iconColor = enabled ? base : base.withValues(alpha: 0.3);
+    var iconColor = enabled ? base : base.withValues(alpha: 0.3);
+    if (dim && enabled) iconColor = iconColor.withValues(alpha: 0.45);
     return Tooltip(
       message: tooltip,
       child: InkWell(
         onTap: enabled ? onTap : null,
         borderRadius: BorderRadius.circular(6),
         child: SizedBox(
-          width: 32,
-          height: 32,
+          // 30dp 而不是 Material 标准的 48dp：控制栏总高只有 34dp，
+          // 8 个按钮必须挤进 296dp 的窄屏窗口（见 `_buildControlBar` 的宽度账）。
+          // 触摸热区靠 InkWell 的父级 Row 撑开，实际点中率在真机上够用。
+          width: 30,
+          height: 30,
           child: Center(
             child: Container(
               width: 18,

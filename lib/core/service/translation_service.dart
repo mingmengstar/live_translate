@@ -34,9 +34,21 @@ class TranslationService extends ChangeNotifier {
   /// 当前会话的实时性能统计（UI 展示 / 真机复测取值）
   TranslationPerfStats get perfStats => _perf;
 
-  // 字幕缓冲区（用于悬浮窗显示）
+  // 字幕缓冲区（用于悬浮窗显示 + 主界面历史）
   final List<SubtitleEntry> _subtitleBuffer = [];
   static const int _maxSubtitleEntries = 50;
+
+  /// 会话序号（v0.14.0）
+  ///
+  /// ## 为什么不再在 startService 里 `_subtitleBuffer.clear()`
+  ///
+  /// 用户抱怨「停一次再开，之前的字幕全没了」。历史属于用户资产，
+  /// 不该被一次「停止/开始」抹掉。所以改成：保留缓冲，只递增这个序号，
+  /// 新字幕带上新序号，UI 在序号变化处画一条「新会话」分隔线。
+  ///
+  /// 同时它也是 `_addSubtitleEntry` 合并逻辑的边界判据：不判序号的话，
+  /// 上一轮最后一句如果和新一轮第一句原文相同，会被原地合并成一条。
+  int _sessionSeq = 0;
   
   // 防抖定时器（悬浮窗更新节流 100ms）
   Timer? _debounceTimer;
@@ -835,6 +847,25 @@ class TranslationService extends ChangeNotifier {
             : SubtitleOrder.sourceFirst;
         await _updateOverlaySettings(current.copyWith(order: next));
 
+      case OverlayCommand.toggleSourceVisible:
+        // 原文显隐：overlay 已先本地生效，这里负责持久化 + 广播权威值。
+        //
+        // 不允许两行同时隐藏 —— 那样窗口里什么都没有，用户会判成
+        // 「悬浮窗又不见了」，正是本项目反复踩的失败模式。此时把两行
+        // 都恢复显示：广播回去的正确值会让 overlay 撤回它的乐观改动。
+        final curSrc = OverlaySettingsStore.instance.current;
+        final nextSrc = (curSrc.showSource && !curSrc.showTarget)
+            ? curSrc.copyWith(showSource: true, showTarget: true)
+            : curSrc.copyWith(showSource: !curSrc.showSource);
+        await _updateOverlaySettings(nextSrc);
+
+      case OverlayCommand.toggleTargetVisible:
+        final curDst = OverlaySettingsStore.instance.current;
+        final nextDst = (curDst.showTarget && !curDst.showSource)
+            ? curDst.copyWith(showSource: true, showTarget: true)
+            : curDst.copyWith(showTarget: !curDst.showTarget);
+        await _updateOverlaySettings(nextDst);
+
       case OverlayCommand.hideOverlay:
         // 用户主动收起：只关窗口，服务继续跑
         _overlayDismissedByUser = true;
@@ -1008,7 +1039,9 @@ class TranslationService extends ChangeNotifier {
       _isServiceRunning = true;
       // 新一轮服务：性能统计从零开始，避免上一轮的数字污染复测结论
       _perf.reset();
-      _subtitleBuffer.clear();
+      // v0.14.0：**不清字幕历史**。历史是用户资产，停一次就全没了是 bug。
+      // 改为递增会话序号，新字幕带上新序号，UI 在序号变化处画分隔线。
+      _sessionSeq++;
       // 新一轮服务：清空流式翻译的全部状态。
       // 不清的话，上一轮的译文链会作为 previousTranslation 传给模型，
       // 导致新一句话被"嫁接"到旧字幕上。
@@ -1811,6 +1844,7 @@ class TranslationService extends ChangeNotifier {
       isFinal: isFinal,
       sourceLang: _mtSourceLang,
       targetLang: _mtTargetLang,
+      sessionSeq: _sessionSeq,
     );
     
     // ## 为什么要区分「插入」与「原地更新」
@@ -1830,8 +1864,11 @@ class TranslationService extends ChangeNotifier {
     // 内容相同。不合并就会插入两条一模一样的字幕 ——
     // 这正是用户反复报的「同一句重复」。
     final top = _subtitleBuffer.isEmpty ? null : _subtitleBuffer.first;
-    final replaceTop =
-        top != null && (!top.isFinal || top.sourceText == sourceText);
+    // v0.14.0：跨会话不得合并。上一轮最后一句和新一轮第一句原文相同时，
+    // 只判 sourceText 相等会把它们合成一条，历史里就少了一次「新会话」。
+    final replaceTop = top != null &&
+        top.sessionSeq == _sessionSeq &&
+        (!top.isFinal || top.sourceText == sourceText);
 
     if (replaceTop) {
       // 保留原始时间戳：字幕的「出现时刻」应该是这句第一次露头的时间，
@@ -1843,6 +1880,7 @@ class TranslationService extends ChangeNotifier {
         isFinal: isFinal,
         sourceLang: _mtSourceLang,
         targetLang: _mtTargetLang,
+        sessionSeq: _sessionSeq,
       );
       notifyListeners();
       return;
@@ -2017,7 +2055,17 @@ class SubtitleEntry {
   final bool isFinal;
   final String sourceLang;
   final String targetLang;
-  
+
+  /// 所属会话序号（v0.14.0）
+  ///
+  /// 历史上「停止 → 开始」会把整个缓冲区清空，用户抱怨历史丢了。
+  /// 现在改为保留历史、只递增会话序号；UI 在**相邻两条序号不同**处
+  /// 画一条「新会话」分隔线，这样既保住了历史，又不会把两轮的内容
+  /// 连在一起读。
+  ///
+  /// 默认 0 是为了兼容老测试里直接构造的条目（它们都属于第一轮）。
+  final int sessionSeq;
+
   const SubtitleEntry({
     required this.sourceText,
     required this.translatedText,
@@ -2025,9 +2073,10 @@ class SubtitleEntry {
     required this.isFinal,
     required this.sourceLang,
     required this.targetLang,
+    this.sessionSeq = 0,
   });
   
   @override
   String toString() =>
-      'SubtitleEntry($sourceLang->$targetLang: "$sourceText" -> "$translatedText", final: $isFinal)';
+      'SubtitleEntry($sourceLang->$targetLang: "$sourceText" -> "$translatedText", final: $isFinal, session: $sessionSeq)';
 }

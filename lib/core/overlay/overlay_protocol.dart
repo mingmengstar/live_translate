@@ -78,6 +78,15 @@ enum OverlayCommand {
   /// 不回报的话窗口重建后会跳回默认顺序。
   toggleOrder,
 
+  /// 切换「原文显示 / 隐藏」
+  ///
+  /// 用户明确要求：悬浮窗左侧那个符号按钮要能控制原文与译文的显隐。
+  /// 与字号一样，overlay 先本地生效，再回主 App 持久化。
+  toggleSourceVisible,
+
+  /// 切换「译文显示 / 隐藏」
+  toggleTargetVisible,
+
   /// overlay 刚起来，请求主 App 把当前设置和状态推过来
   ///
   /// 这条不发，overlay 引擎被系统回收后再重建时，界面会停在默认值
@@ -107,6 +116,10 @@ extension OverlayCommandWire on OverlayCommand {
         return 'cyclePosition';
       case OverlayCommand.toggleOrder:
         return 'toggleOrder';
+      case OverlayCommand.toggleSourceVisible:
+        return 'toggleSourceVisible';
+      case OverlayCommand.toggleTargetVisible:
+        return 'toggleTargetVisible';
       case OverlayCommand.requestSync:
         return 'requestSync';
     }
