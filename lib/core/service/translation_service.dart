@@ -1151,7 +1151,19 @@ class TranslationService extends ChangeNotifier {
   
   /// 停止翻译服务
   Future<void> stopService() async {
-    if (!_isServiceRunning) return;
+    if (!_isServiceRunning) {
+      // v0.16.3 临时诊断：真机「点停止没反应」的定性日志。
+      // 只有主侧收到的 stopService 调用在「本来就没运行」时才会走到这里。
+      // 三种可能：①命令根本没到主侧（通道断）；②命令到了但服务已被别处停掉；
+      // ③UI 按钮调的是另一条路径。先只记录，不改行为。
+      log(
+        '[StopProbe] stopService early-return: _isServiceRunning=false '
+        'status=$_statusMessage overlayShowing=${_overlay.isShowing} '
+        'dismissed=$_overlayDismissedByUser',
+        name: 'TranslationService',
+      );
+      return;
+    }
     
     _updateStatus('正在停止服务...');
     

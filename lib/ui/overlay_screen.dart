@@ -517,7 +517,12 @@ class _OverlayScreenState extends State<OverlayScreen>
   }
 
   void _scheduleResize({bool force = false}) {
+    // v0.16.3：`addPostFrameCallback` 只是把回调塞进队列，**不会主动调度新帧**。
+    // 轮询兜底（_startResizePoll）与「设置值相同」分支都不会 setState，
+    // 界面静止时根本没有下一帧 → 回调永远不执行 → 轮询等于摆设。
+    // 必须显式 ensureVisualUpdate()，保证下一帧一定到来。
     WidgetsBinding.instance.addPostFrameCallback((_) => _applyResize(force: force));
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   /// 算「这条字幕需要多高」，然后让原生把窗口收成同样高

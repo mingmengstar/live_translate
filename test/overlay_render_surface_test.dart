@@ -282,5 +282,21 @@ void main() {
             '窗口会永久停在错误高度上。',
       );
     });
+
+    test('_scheduleResize 必须主动调度帧（否则轮询兜底永远不执行）', () {
+      final start = overlaySrc.indexOf('void _scheduleResize(');
+      expect(start, greaterThan(-1), reason: '找不到 _scheduleResize');
+      final body = overlaySrc.substring(start, start + 600);
+
+      // addPostFrameCallback 只是把回调塞进队列，不会主动调度新帧。
+      // 轮询分支与「设置值相同」分支都不会 setState，界面静止时没有下一帧，
+      // 回调永远不执行 —— 400ms 轮询兜底就完全等于摆设。
+      expect(
+        body.contains('ensureVisualUpdate()'),
+        true,
+        reason: '_scheduleResize 必须调用 ensureVisualUpdate()：'
+            'addPostFrameCallback 不会主动调度帧，界面静止时回调不会执行。',
+      );
+    });
   });
 }
