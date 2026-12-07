@@ -42,24 +42,32 @@ class SyncSnapshot {
 
   File? _file;
 
-  /// 已解析过目录（失败也算解析过，避免每次重试打一堆日志）
+  /// 是否已**成功**解析过目录
+  ///
+  /// v0.16.0 修正：旧实现一进 [prepare] 就把 `_prepared = true` 置上，
+  /// 于是 `getApplicationSupportDirectory()` 只要在冷启动早期失败一次
+  /// （path_provider 尚未就绪），`_file` 就永远是 null：
+  /// [read] 恒返回 null、[write] 直接 return —— 快照机制整条失效，
+  /// 而且因为 `_prepared` 已置位，**永远不会再重试**。
+  /// 表现正是用户反复反馈的「改完设置、重启就回默认」。
+  /// 现在只有真正拿到目录才置位，失败留给下一次调用再试。
   bool _prepared = false;
 
-  Directory? _dir;
-
   /// 解析目录。启动时调一次即可；[read] / [write] 内部也会兜底调用。
+  /// 失败**不**算解析过，下次还会重试。
   Future<void> prepare() async {
     if (_prepared) return;
-    _prepared = true;
     try {
-      _dir = await getApplicationSupportDirectory();
-      if (!_dir!.existsSync()) {
-        _dir!.createSync(recursive: true);
+      final dir = await getApplicationSupportDirectory();
+      if (!dir.existsSync()) {
+        dir.createSync(recursive: true);
       }
-      _file = File('${_dir!.path}/$fileName');
+      _file = File('${dir.path}/$fileName');
+      _prepared = true;
     } catch (e) {
-      // 没有目录就退化成「只用 SharedPreferences」，不能让 App 起不来
-      debugPrint('[SyncSnapshot:$fileName] prepare failed: $e');
+      // 没有目录就退化成「只用 SharedPreferences」，不能让 App 起不来；
+      // 但保留 _prepared=false，下一次 load/save 还能再试。
+      debugPrint('[SyncSnapshot:$fileName] prepare failed (will retry): $e');
     }
   }
 
@@ -82,13 +90,19 @@ class SyncSnapshot {
   }
 
   /// 同步写（**这是整个机制的核心，不要改成 async**）
-  void write(Map<String, Object?> data) {
+  ///
+  /// 返回值表示「这次是否真的落到了文件」。返回 false 的两种可能：
+  /// 目录还没解析成功、写盘抛异常 —— 两种情况调用方都应补写一次，
+  /// 否则这次修改就只剩 SharedPreferences 兜着（而它扛不住立即划掉 App）。
+  bool write(Map<String, Object?> data) {
     final file = _file;
-    if (file == null) return;
+    if (file == null) return false;
     try {
       file.writeAsStringSync(jsonEncode(data), flush: true);
+      return true;
     } catch (e) {
       debugPrint('[SyncSnapshot:$fileName] write failed: $e');
+      return false;
     }
   }
 
@@ -104,7 +118,6 @@ class SyncSnapshot {
   /// 仅用于测试：清掉缓存，让下次 prepare 重新解析目录
   void debugReset() {
     _file = null;
-    _dir = null;
     _prepared = false;
   }
 }

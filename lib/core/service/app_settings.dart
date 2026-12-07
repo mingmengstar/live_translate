@@ -208,7 +208,11 @@ class AppSettingsStore {
     }
     _loaded = true;
     // 同上：先同步落盘，再走 prefs 兼容写。
-    _snapshot.write(toMap());
+    if (!_snapshot.write(toMap())) {
+      // 同上：模型/后端选择同样不能被「目录晚到」吃掉。
+      await prepare();
+      _snapshot.write(toMap());
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kAsrVariant, _asrVariant.name);

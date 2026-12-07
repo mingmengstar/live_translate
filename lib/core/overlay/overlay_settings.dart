@@ -499,7 +499,13 @@ class OverlaySettingsStore {
     // `writeAsStringSync` 是同步阻塞写：函数返回时字节已经进了文件系统，
     // 进程随后被 kill 也不会丢。这份 JSON 是权威副本，
 // SharedPreferences 只作为兼容读的备份。
-    _snapshot.write(settings.toMap());
+    final snapshot = settings.toMap();
+    if (!_snapshot.write(snapshot)) {
+      // 冷启动第一笔设置常常发生在 path_provider 就绪之前，目录晚到
+      // 会让同步写失败。补一次 prepare 再写，而不是把这次修改交给
+      // 扛不住「立刻划掉」的 SharedPreferences。
+      await _writeSnapshotWithPrepare(snapshot);
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final map = <String, Object>{
@@ -526,6 +532,16 @@ class OverlaySettingsStore {
       // 落盘失败只影响下次启动，本次运行不受影响。
       // 但要打日志：这类失败静默吞掉时，用户只会看到「配置又没保存」。
       debugPrint('[OverlaySettingsStore] save (prefs) failed: $e');
+    }
+  }
+
+  /// 快照目录可能只是「晚到」：补一次 prepare 再同步写一遍
+  Future<void> _writeSnapshotWithPrepare(Map<String, Object?> map) async {
+    await prepare();
+    if (_snapshot.write(map)) {
+      debugPrint('[OverlaySettingsStore] snapshot written after prepare retry');
+    } else {
+      debugPrint('[OverlaySettingsStore] snapshot unavailable, prefs only');
     }
   }
 

@@ -153,6 +153,16 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 必须 dispose，否则窗口被回收后会对着已卸载的 State 跑一次回调。
   Timer? _stopProbeTimer;
 
+  /// 遮挡轮询定时器（v0.16.0，用户点名要的「轮询检测有没有被遮挡」）
+  ///
+  /// 之前只有「文字到达」这一个入口会重算高度，于是：
+  /// - 首字还没来 → 窗口偏矮，谁也不知道该长高；
+  /// - 中途某次 resize 被节流吃掉 / resizeOverlay 抛了 → 之后再没有
+  ///   任何事件把它补回来，窗口就永久停在偏矮的尺寸上（表现即「被裁」）。
+  /// 这里每 400ms 主动比对一次「需要的高度 vs 已下发的高度」，差值
+  /// 超过阈值就补发。400ms 远离红线要求的 100ms 节流窗口，不会打架。
+  Timer? _resizePollTimer;
+
   /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
   /// 上限留足两段 × 六行 × 字号 24 的极端情况。
   ///
@@ -180,6 +190,31 @@ class _OverlayScreenState extends State<OverlayScreen>
     // 首帧后收敛一次：创建窗口时给的是「兜底高度」，歌词态实际矮很多。
     // 不收敛的话会留一条摸得到、看不见的死区（还会挡住别人 App 的触摸）。
     _scheduleResize();
+    _startResizePoll();
+  }
+
+  /// 每 400ms 轮询一次：内容实际需要的高度 vs 已下发的高度
+  ///
+  /// 这是「不等文字出现也照样检测」的那条兜底路径。命中差值就强制重算，
+  /// 于是节流吞掉的一次、resizeOverlay 抛异常掉的一次，都会在下一拍补回来。
+  void _startResizePoll() {
+    _resizePollTimer?.cancel();
+    _resizePollTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
+      if (!mounted) return;
+      final mq = MediaQuery.maybeOf(context);
+      if (mq == null) return;
+      final widthDp = mq.size.width;
+      if (widthDp <= 0) return;
+      final desired = _desiredWindowHeightDp(widthDp, mq.textScaler);
+      final applied = _appliedWindowHeightDp;
+      if (applied == null || (desired - applied).abs() >= 3.0) {
+        debugPrint(
+          '[OverlayResize] poll detected mismatch '
+          'applied=${applied?.round()} want=${desired.round()}dp',
+        );
+        _scheduleResize(force: true);
+      }
+    });
   }
 
   @override
@@ -190,6 +225,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     _chromeTimer?.cancel();
     _resizeRetryTimer?.cancel();
     _stopProbeTimer?.cancel();
+    _resizePollTimer?.cancel();
     super.dispose();
   }
 
@@ -307,17 +343,28 @@ class _OverlayScreenState extends State<OverlayScreen>
     _pendingFinal = data['isFinal'] as bool? ?? false;
 
     // 防抖处理（双重保险，主引擎已有 100ms 节流）
+    // 首字落地这条路径要「立刻」看见窗口变大，不能再等 50ms 防抖。
+    // 判据：本次之前该行是空的、本次有字 —— 只在这一刻放行一次。
+    final sourceJustAppeared =
+        _sourceText.isEmpty && _pendingSource.isNotEmpty;
+    final targetJustAppeared =
+        _translatedText.isEmpty && _pendingTranslated.isNotEmpty;
+
     _debounceTimer?.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 50), () {
-      if (!mounted) return;
-      setState(() {
-        _sourceText = _pendingSource;
-        _translatedText = _pendingTranslated;
-        _isFinal = _pendingFinal;
-      });
-      // 文字变长/变短 ⇒ 折行数变 ⇒ 重新算窗口高度
-      _scheduleResize();
-    });
+    _debounceTimer = Timer(
+      Duration(milliseconds: (sourceJustAppeared || targetJustAppeared) ? 0 : 50),
+      () {
+        if (!mounted) return;
+        setState(() {
+          _sourceText = _pendingSource;
+          _translatedText = _pendingTranslated;
+          _isFinal = _pendingFinal;
+        });
+        // 文字变长/变短 ⇒ 折行数变 ⇒ 重新算窗口高度。
+        // 首字 / 首个译文到达时强制下发，跳过节流与 3dp 容差。
+        _scheduleResize(force: sourceJustAppeared || targetJustAppeared);
+      },
+    );
   }
 
   /// 改字号
@@ -421,8 +468,8 @@ class _OverlayScreenState extends State<OverlayScreen>
     debugPrint('[OverlayTap] dart onTap done (chromeVisible=$_chromeVisible)');
   }
 
-  void _scheduleResize() {
-    WidgetsBinding.instance.addPostFrameCallback((_) => _applyResize());
+  void _scheduleResize({bool force = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _applyResize(force: force));
   }
 
   /// 算「这条字幕需要多高」，然后让原生把窗口收成同样高
@@ -439,7 +486,10 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 1. 宽度恒定（沿用创建时的窗口宽度，不跟着内容改），折行结果稳定；
   /// 2. 变化 < 3dp 直接丢弃，浮点误差不会反复触发；
   /// 3. 200ms 节流，字幕高频推送时最多 5 次/秒改窗口。
-  Future<void> _applyResize() async {
+  /// [force] 跳过「3dp 容差」与「200ms 节流」，用于首字落地和轮询兜底。
+  /// 100ms 红线管的是**字幕推送**那条高频路径，这两种场景都是低频单次，
+  /// 放行不会让窗口开始抖。
+  Future<void> _applyResize({bool force = false}) async {
     if (!mounted) return;
     final mq = MediaQuery.maybeOf(context);
     if (mq == null) return;
@@ -449,12 +499,12 @@ class _OverlayScreenState extends State<OverlayScreen>
 
     final desired = _desiredWindowHeightDp(widthDp, mq.textScaler);
     final applied = _appliedWindowHeightDp;
-    if (applied != null && (desired - applied).abs() < 3.0) return;
+    if (!force && applied != null && (desired - applied).abs() < 3.0) return;
 
     final now = DateTime.now();
     const minGap = Duration(milliseconds: 200);
     final sinceLast = now.difference(_lastResizeAt);
-    if (sinceLast < minGap) {
+    if (!force && sinceLast < minGap) {
       // 节流窗口内：**不能直接 return**。
       //
       // 字幕高频推送时确实要节流，但「呼出控制栏」「字号变化」这类
@@ -569,15 +619,44 @@ class _OverlayScreenState extends State<OverlayScreen>
               scaler,
             );
       content = source + target;
-      if (source > 0 && target > 0) content += rowGap;
+      if (source > 0 && target > 0) {
+        content += rowGap;
+      } else if (source > 0 &&
+          target <= 0 &&
+          _settings.showTarget &&
+          !_isFinal) {
+        // 预判预留（用户点名要的「出现一个字就先留出一行」）：
+        // 译文还没来，但一定在路上。先按「行距 + 1 行译文」把高度留好，
+        // 于是第一个字落地的瞬间窗口本来就有位置，不必等字长到一半才扩。
+        final oneLine = _measure(
+          '国',
+          TextStyle(
+            fontSize: _settings.fontSize,
+            height: 1.35,
+            fontWeight: FontWeight.w600,
+          ),
+          textWidth,
+          1,
+          scaler,
+        );
+        content += rowGap + oneLine;
+      }
     }
 
     // +3dp 余量：TextPainter 度量与实际 Text 渲染在字体 fallback 时
     // 可能差不到 1dp，但半像素就够把最后一行切成 ellipsis 的半行。
     // v0.15.0：2 → 3。中文「」，日文「ー」等全角标点的 ascent/descent
     // 往往比西文高，2dp 在真机上不够，用户截图里那半行就是这么来的。
-    final total =
-        padTop + (_chromeVisible ? chromeH : 0.0) + content + padBottom + 3.0;
+    // 设置态那圈 1.5dp 描边会被 BoxDecoration 向内吃掉，宽度方向由
+    // Expanded 自适应看不出来，但**高度方向**不扣就会把最后一行挤出去 ——
+    // 原来那 +3.0 的余量正好被描边 1.5×2 吃干净，于是顶部/底部半行被裁。
+    final borderInset = _chromeVisible ? 3.0 : 0.0;
+    final total = padTop +
+        (_chromeVisible ? chromeH : 0.0) +
+        content +
+        padBottom +
+        3.0 +
+        borderInset;
     return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
   }
 
@@ -708,8 +787,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                   ]
                 : const [],
           ),
+          // 歌词态**不能**带圆角裁剪：14dp 圆角会把第一行左上/右上角
+          // 直接切掉，而歌词态顶部只有 4dp 内边距，切中的正是字，
+          // 用户看到的就是「原文最上面被啃掉一块」。只在设置态裁。
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(_chromeVisible ? 14 : 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
