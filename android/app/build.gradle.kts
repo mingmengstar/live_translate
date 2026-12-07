@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -16,9 +19,9 @@ plugins {
 // 注意：这里**不能**在缺材料时抛异常，否则用 Secrets 的仓库一旦轮换密钥
 // 就会让整个 CI 红掉；缺失只影响「能不能装到别人的手机上」，不影响出包。
 val keystorePropsFile = rootProject.file("key.properties")
-val keystoreProps = java.util.Properties().apply {
+val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
-        java.io.FileInputStream(keystorePropsFile).use { load(it) }
+        FileInputStream(keystorePropsFile).use { load(it) }
     }
 }
 
