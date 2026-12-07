@@ -87,7 +87,17 @@ class OverlayApp extends StatelessWidget {
       theme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: Colors.transparent,
-        fontFamily: 'NotoSansSC',
+        // ⚠️ 这里绝对不要再写 `fontFamily: 'NotoSansSC'`（v0.16.2 已删）。
+        //
+        // 项目里**从来没有**打包过这个字体文件：`pubspec.yaml` 的 assets
+        // 只声明了 `assets/models/`，`assets/` 下也没有任何 .ttf/.otf。
+        // 指定一个不存在的 fontFamily 时，Flutter 会退回平台默认字体，
+        // 而 `_measure()` 里的 TextPainter 与最终 `Text` 的字体回退链
+        // 并不保证逐像素一致 —— 尤其中文 + 日文混排时。
+        //
+        // 结果就是「算出来够高、真渲染却差半行」，用户看到的是文字被裁。
+        // 不写 fontFamily = 测量与渲染走同一套系统回退，这是唯一能保证
+        // 两者一致的做法。要换字体必须先 really 打包字体资源。
       ),
       home: const OverlayScreen(),
     );
@@ -178,6 +188,34 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 现在放宽到 6 行，窗口高度仍由 TextPainter 按实际行数算，
   /// 并受 [_maxWindowHeightDp] 兜底，不会顶出黄黑条纹。
   static const int _kMaxTextLines = 6;
+
+  // ---- v0.16.2：测量与渲染的**唯一**常量来源 ----
+  //
+  // 这些值同时被 `_desiredWindowHeightDp()`（算窗口高度）和
+  // `build()` / `_buildControlBar()` / `_buildTextRow()`（真渲染）使用。
+  // 历史上这些数字是两处各写一份字面量，任何一侧微调都会造成
+  // 「算够了却仍裁掉半行」——用户反复反馈的文字显示不全就是这么来的。
+  // **改这里就是改全部，不要再去写裸字面量。**
+  static const double _kPadH = 14.0;
+  static const double _kPadTopChrome = 6.0;
+  static const double _kPadTopPlain = 4.0;
+  static const double _kPadBottomChrome = 10.0;
+  static const double _kPadBottomPlain = 6.0;
+  static const double _kChromeH = 34.0;
+  static const double _kIconW = 13.0;
+  static const double _kIconGap = 7.0;
+  static const double _kRowGap = 6.0;
+
+  /// 渲染侧额外让出的高度余量（dp）
+  ///
+  /// TextPainter 与实际 Text 的双向字体回退不保证逐像素一致，
+  /// 中文/日文全角标点的 ascent/descent 常比西文高。留 4dp 兜住这点误差
+  /// ——半行字大约 8~12dp，4dp 不足以救整行，但足以让「最后一行刚好
+  /// 卡在边界」的情况不再被 ellipsis 切掉。
+  static const double _kHeightSlack = 4.0;
+
+  /// 设置态描边被 BoxDecoration 向内吃掉的高度（1.5 × 2）
+  static const double _kBorderInset = 3.0;
   String _pendingSource = '';
   String _pendingTranslated = '';
   bool _pendingFinal = false;
@@ -324,7 +362,17 @@ class _OverlayScreenState extends State<OverlayScreen>
 
   void _applySettings(Map<Object?, Object?> data) {
     final next = OverlaySettings.fromMap(data);
-    if (next == _settings) return;
+    if (next == _settings) {
+      // v0.16.2：值没变也必须重算一次高度。
+      //
+      // 典型场景：窗口刚创建时用的是 showOverlay 的「初始高度」，
+      // overlay 首帧还来不及量；主 App 这时推来一份「和本地快照相同」
+      // 的设置（requestSync 的常规回复）。旧实现直接 return，
+      // 那次 resize 就永远不发生了 —— 窗口停在初始高度上，
+      // 一旦内容比初始高度高就是永久裁字。
+      _scheduleResize();
+      return;
+    }
     debugPrint('[Overlay] Settings applied: $next');
     setState(() => _settings = next);
     // 字号变了 ⇒ 行高变了 ⇒ 窗口高度必须跟着变（用户要的「弹性」）
@@ -556,17 +604,15 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 内边距 14/6/10（设置态）或 14/4/6（歌词态）、控制栏 34、
   /// 图标 13 + 间距 7（仅在 [OverlaySettings.showRowIcons] 开启时占宽）、两行之间 6。
   double _desiredWindowHeightDp(double widthDp, TextScaler scaler) {
-    const padH = 14.0;
-    const iconW = 13.0;
-    const iconGap = 7.0;
-    const rowGap = 6.0;
-    const chromeH = 34.0;
+    // 全部来自上面那组 `_k*` 常量：与真实渲染共用同一份定义。
+    // 任何一侧想改尺寸，改常量即可，绝不会出现「量一套、画另一套」。
+    const padH = _kPadH;
 
-    final padTop = _chromeVisible ? 6.0 : 4.0;
-    final padBottom = _chromeVisible ? 10.0 : 6.0;
+    final padTop = _chromeVisible ? _kPadTopChrome : _kPadTopPlain;
+    final padBottom = _chromeVisible ? _kPadBottomChrome : _kPadBottomPlain;
     // 行首图标关掉后，正文可以左移并多吃 20dp 宽度 —— 必须与
     // `_buildTextRow()` 里真实的 SizedBox 宽度逐字对齐，否则会多留空白。
-    final iconSpace = _settings.showRowIcons ? iconW + iconGap : 0.0;
+    final iconSpace = _settings.showRowIcons ? _kIconW + _kIconGap : 0.0;
     final textWidth = widthDp - padH * 2 - iconSpace;
 
     double content;
@@ -620,7 +666,7 @@ class _OverlayScreenState extends State<OverlayScreen>
             );
       content = source + target;
       if (source > 0 && target > 0) {
-        content += rowGap;
+        content += _kRowGap;
       } else if (source > 0 &&
           target <= 0 &&
           _settings.showTarget &&
@@ -639,23 +685,25 @@ class _OverlayScreenState extends State<OverlayScreen>
           1,
           scaler,
         );
-        content += rowGap + oneLine;
+        content += _kRowGap + oneLine;
       }
     }
 
-    // +3dp 余量：TextPainter 度量与实际 Text 渲染在字体 fallback 时
-    // 可能差不到 1dp，但半像素就够把最后一行切成 ellipsis 的半行。
-    // v0.15.0：2 → 3。中文「」，日文「ー」等全角标点的 ascent/descent
-    // 往往比西文高，2dp 在真机上不够，用户截图里那半行就是这么来的。
-    // 设置态那圈 1.5dp 描边会被 BoxDecoration 向内吃掉，宽度方向由
-    // Expanded 自适应看不出来，但**高度方向**不扣就会把最后一行挤出去 ——
-    // 原来那 +3.0 的余量正好被描边 1.5×2 吃干净，于是顶部/底部半行被裁。
-    final borderInset = _chromeVisible ? 3.0 : 0.0;
+    // 安全余量 + 描边内缩：
+    //
+    // v0.16.2：余量常量统一到 `_kHeightSlack`（4dp），并在设置态
+    // 额外补回 `_kBorderInset`（1.5dp 描边 × 2，BoxDecoration 向内吃）。
+    // 这两项都是「测量值 < 实际占用」的补偿，必须加，否则最后一行
+    // 会被 ellipsis 切成半行 —— 用户截图里的「文字显示不全」正是这个。
+    //
+    // 注意顺序：先加真实内边距，再加补偿；补偿不能乘进任何 clamp，
+    // 否则字号很大时会被 max 截掉而失效。
+    final borderInset = _chromeVisible ? _kBorderInset : 0.0;
     final total = padTop +
-        (_chromeVisible ? chromeH : 0.0) +
+        (_chromeVisible ? _kChromeH : 0.0) +
         content +
         padBottom +
-        3.0 +
+        _kHeightSlack +
         borderInset;
     return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
   }
@@ -803,10 +851,10 @@ class _OverlayScreenState extends State<OverlayScreen>
                   fit: FlexFit.loose,
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
-                      14,
-                      _chromeVisible ? 6 : 4,
-                      14,
-                      _chromeVisible ? 10 : 6,
+                      _kPadH,
+                      _chromeVisible ? _kPadTopChrome : _kPadTopPlain,
+                      _kPadH,
+                      _chromeVisible ? _kPadBottomChrome : _kPadBottomPlain,
                     ),
                     child: _buildContent(fg),
                   ),
@@ -926,7 +974,7 @@ class _OverlayScreenState extends State<OverlayScreen>
         : [sourceRow, targetRow];
     for (final row in ordered) {
       if (row == null) continue;
-      if (rows.isNotEmpty) rows.add(const SizedBox(height: 6));
+      if (rows.isNotEmpty) rows.add(const SizedBox(height: _kRowGap));
       rows.add(row);
     }
 
@@ -941,10 +989,19 @@ class _OverlayScreenState extends State<OverlayScreen>
     // Text 自己的 maxLines + ellipsis 裁掉。于是无论窗口多矮、字号多大，
     // 最坏情况是「少显示半行」，而不是画出调试条纹。
     //
-    // 底部对齐（end）：字幕是从下往上长出来的，行数变化时视觉重心不跳。
+    // ## v0.16.2：mainAxisAlignment 从 end 改成 start（关键）
+    //
+    // 旧值是 `MainAxisAlignment.end`（底部对齐）。窗口一旦比内容高
+    // （启动首帧、轮询还没补发 resize、或某次 resize 失败），
+    // Column 会把剩余空间全留在**顶部**；而窗口高度是硬的，
+    // 于是被裁掉的就是**最上面那一行**。
+    //
+    // 用户看到的现象正是「原文第一行不见了 / 只看到译文」。
+    // 改成 start 之后，多余空间留在底部，被裁的后果只是「底下多一块
+    // 透明空白」，绝不吞掉已有的字。
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.end,
+      mainAxisAlignment: MainAxisAlignment.start,
       children: [
         for (final row in rows)
           Flexible(fit: FlexFit.loose, child: row),
@@ -973,7 +1030,7 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// **再加按钮前必须先重算这里。**
   Widget _buildControlBar(Color fg) {
     return Container(
-      height: 34,
+      height: _kChromeH,
       padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
         // 用前景色的极低 alpha 叠一层，让控制栏在当前背景上始终可分辨
@@ -1167,11 +1224,11 @@ class _OverlayScreenState extends State<OverlayScreen>
             padding: const EdgeInsets.only(top: 3),
             child: Icon(
               icon,
-              size: 13,
+              size: _kIconW,
               color: accentColor.withValues(alpha: 0.7),
             ),
           ),
-          const SizedBox(width: 7),
+          const SizedBox(width: _kIconGap),
         ],
         Expanded(
           child: Text(

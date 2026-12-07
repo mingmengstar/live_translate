@@ -493,7 +493,7 @@ const double kOverlayHeightDp = 180.0;
 /// 的全部原因。40 是本机实测值；偏大只是往下挪一点，无副作用，宁可偏大。
 const double kOverlayTopAvoidDp = 40.0;
 
-/// 按字号计算字幕条高度（dp）
+/// 按字号计算字幕条的**初始**窗口高度（dp）
 ///
 /// ## 为什么必须随字号变（真机截图里的 bug）
 ///
@@ -502,13 +502,27 @@ const double kOverlayTopAvoidDp = 40.0;
 /// 就已经 180dp 打满 —— 24 号字真机直接画出
 /// 「BOTTOM OVERFLOWED BY 49 PIXELS」的黄黑条纹。
 ///
-/// 现在按 `fontSize * 1.35 * 2 行 * 2 段` 精确算，并给上下限：
-/// - 下限 150dp：字号 12 时也要能放下两行，不至于把正文挤成一条缝；
-/// - 上限 330dp：接近竖屏可视区的 1/3，再高就成了「半个屏幕的黑块」。
+/// ## v0.16.2：从「2 行 × 2 段」改成「与 overlay 上限一致」
+///
+/// 这里算的是**窗口创建时的初始高度**。它必须 >= overlay 侧
+/// `_desiredWindowHeightDp()` 在同样内容下的结果，否则窗口一出生就比
+/// 内容矮，`Column` + `Flexible(loose)` 只能裁 — 用户看到的就是
+/// 「字幕一出就被切掉半行」，而且必须等 400ms 轮询补发 resize 才恢复。
+///
+/// overlay 侧单段上限是 `_kMaxTextLines = 6`、行距 1.35、
+/// 内边距 14/6/10、控制栏 34、描边 3、安全余量 3。这里按同一套常量算，
+/// 只是把「两段各 6 行」作为最坏情形 —— 初始窗口宁可高一点，
+/// 首帧落地后 `overlay` 会立刻用 TextPainter 的真实高度收敛下来。
 double kOverlayHeightDpFor(double fontSize) {
-  // 控制栏 34 + 内容上下内边距 16 + 两段各 2 行正文 + 段间距 6
-  final content = fontSize * 1.35 * 2 * 2 + 6;
-  return (content + 34 + 16).clamp(150.0, 330.0);
+  // 与 overlay 侧 `_desiredWindowHeightDp()` 常量逐一对齐：
+  // 两段各 6 行（_kMaxTextLines）× 行距 1.35 + 段间 6
+  // + 控制栏 34 + 上下内边距 16 + 描边 3 + 安全余量 3
+  final content = fontSize * 1.35 * 6 * 2 + 6;
+  final total = content + 34 + 16 + 3 + 3;
+  // 下限 150dp：字号 12 时的空状态也要放得下；
+  // 上限 620dp：与 overlay 侧 `_maxWindowHeightDp` 完全一致。
+  // 两个值必须同步改，否则「初始窗口」与「收敛目标」会出现死循环拉扯。
+  return total.clamp(150.0, 620.0);
 }
 
 /// 计算 `showOverlay(startPosition:)` 该传什么

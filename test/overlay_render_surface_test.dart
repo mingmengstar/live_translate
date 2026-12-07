@@ -34,6 +34,19 @@ String stripJavaComments(String src) {
       .join('\n');
 }
 
+/// 去掉 Dart 行注释与块注释，只看真正生效的代码。
+/// 注释里允许出现反例说明（例如「不要再写 fontFamily」），断言不能被它误伤。
+String stripDartComments(String src) {
+  final noBlock = src.replaceAll(RegExp(r'/\*[\s\S]*?\*/'), '');
+  return noBlock
+      .split('\n')
+      .map((line) {
+        final idx = line.indexOf('//');
+        return idx == -1 ? line : line.substring(0, idx);
+      })
+      .join('\n');
+}
+
 void main() {
   group('悬浮窗渲染表面必须是 SurfaceView（P0-A 修复的硬约束）', () {
     const servicePath = 'packages/flutter_screen_overlay/android/src/main/java/'
@@ -141,6 +154,132 @@ void main() {
         RegExp(r'if \(n == null\) return null;').hasMatch(body),
         true,
         reason: '读不到像素数时必须返回 null（未知），绝不当成 true',
+      );
+    });
+  });
+
+  // ==========================================================================
+  // v0.16.2：文字显示不全的根因守护
+  // ==========================================================================
+  //
+  // 用户在真机上反复反馈「文字显示不全 / 原文第一行看不见」。静态排查定位到
+  // 三处**必然**导致裁剪的写法，这里用字面量断言把它们钉住，防止回退。
+  group('文字不得被裁剪（v0.16.2 根因守护）', () {
+    late String overlaySrc;
+
+    setUpAll(() {
+      // 先剥离注释：源码注释里刻意保留了反例说明（如「不要再写 fontFamily」），
+      // 不剥离会让字面量断言自相矛盾地误报。
+      overlaySrc = stripDartComments(
+        File('lib/ui/overlay_screen.dart').readAsStringSync(),
+      );
+    });
+
+    test('悬浮窗主题不得指定未打包的 fontFamily', () {
+      // `fontFamily: 'NotoSansSC'` 曾经存在，但 pubspec 只打包了
+      // assets/models/，项目里没有任何 .ttf/.otf。指定不存在的字体时，
+      // TextPainter 与最终 Text 的字体回退链不一致 → 量够了却仍裁半行。
+      final themeStart = overlaySrc.indexOf('class OverlayApp');
+      expect(themeStart, greaterThan(-1), reason: '找不到 OverlayApp');
+      final themeBody = overlaySrc.substring(themeStart, themeStart + 1200);
+
+      expect(
+        RegExp(r"fontFamily:\s*'").hasMatch(themeBody),
+        false,
+        reason: 'OverlayApp 的 ThemeData 不得写 fontFamily：'
+            '项目未打包任何字体资源，写死字体会让测量与渲染的 fallback '
+            '不一致，直接表现为最后一行被切成半行/整行消失。'
+            '要换字体必须先在 pubspec 里真的打包字体。',
+      );
+    });
+
+    test('内容 Column 必须顶部对齐，不能 end（否则裁掉的是第一行）', () {
+      final start = overlaySrc.indexOf('Widget _buildContent(');
+      expect(start, greaterThan(-1), reason: '找不到 _buildContent');
+      final body = overlaySrc.substring(start, start + 4000);
+
+      expect(
+        body.contains('mainAxisAlignment: MainAxisAlignment.start'),
+        true,
+        reason: '窗口一旦比内容高，end 对齐会把余量全留在顶部，'
+            '被裁掉的就是最上面那行原文 —— 用户看到「原文第一行不见了」。'
+            '必须用 start，让裁剪发生在底部空白区。',
+      );
+      expect(
+        body.contains('mainAxisAlignment: MainAxisAlignment.end'),
+        false,
+        reason: '禁止回退到 end 对齐',
+      );
+    });
+
+    test('窗口初始高度必须不小于 overlay 侧内容上限', () {
+      final ctrl = File('lib/core/overlay/overlay_controller.dart')
+          .readAsStringSync();
+
+      // 初始高度上限必须与 overlay 的 _maxWindowHeightDp 同步（620）
+      expect(
+        ctrl.contains('620.0'),
+        true,
+        reason: 'kOverlayHeightDpFor 的上限必须 >= overlay 的 '
+            '_maxWindowHeightDp（620）。旧值 330 会让窗口一出生就比'
+            '「两段各 6 行」的内容矮，首帧必然裁字。',
+      );
+      expect(
+        ctrl.contains('clamp(150.0, 330.0)'),
+        false,
+        reason: '禁止回退到 330 上限：那是「2 行 × 2 段」时代的估值，'
+            '而现在单段最多 6 行。',
+      );
+      // 必须按 6 行算，而不是 2 行
+      expect(
+        RegExp(r'\*\s*6\s*\*\s*2').hasMatch(ctrl),
+        true,
+        reason: 'kOverlayHeightDpFor 必须按「6 行 × 2 段」算内容高度，'
+            '与 overlay 侧 _kMaxTextLines = 6 对齐。',
+      );
+    });
+
+    test('测量与渲染必须共用同一组常量（禁止两处各写裸字面量）', () {
+      // 控制栏高度、横向内边距、图标宽度等必须走 _k* 常量
+      expect(
+        overlaySrc.contains('height: _kChromeH'),
+        true,
+        reason: '控制栏高度必须用 _kChromeH，否则算高与真渲染会错位',
+      );
+      expect(
+        RegExp(r'height:\s*34\s*,').hasMatch(overlaySrc),
+        false,
+        reason: '禁止再写裸字面量 34（控制栏高度）',
+      );
+      expect(
+        overlaySrc.contains('size: _kIconW'),
+        true,
+        reason: '行首图标宽度必须用 _kIconW，否则 textWidth 算错 → 折行数错',
+      );
+      // 测量函数里不能再出现独立的 iconW/iconGap 局部常量
+      expect(
+        RegExp(r'const iconW\s*=').hasMatch(overlaySrc),
+        false,
+        reason: '测量侧不得再自建 iconW 局部常量，必须用 _kIconW',
+      );
+    });
+
+    test('设置没变化时也必须重算高度', () {
+      final start = overlaySrc.indexOf('void _applySettings(');
+      expect(start, greaterThan(-1), reason: '找不到 _applySettings');
+      final body = overlaySrc.substring(start, start + 1400);
+
+      // 早退分支里必须有 _scheduleResize()
+      final eqIdx = body.indexOf('if (next == _settings)');
+      expect(eqIdx, greaterThan(-1), reason: '找不到相等判断');
+      final branch = body.substring(eqIdx, eqIdx + 400);
+      expect(
+        branch.contains('_scheduleResize()'),
+        true,
+        reason: '设置值相同时也必须 _scheduleResize()：'
+            '窗口刚建好时高度是 showOverlay 的初始值，若此时主 App 推来'
+            '一份相同设置就 return，那次 resize 永远不会发生，'
+            '窗口会永久停在错误高度上。',
       );
     });
   });

@@ -17,6 +17,8 @@
 /// 这里再加一个下拉框会让那条守护悄悄失效。选项数量都很少，用等宽分段按钮更直观。
 library live_translate.ui.overlay_settings_screen;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -41,6 +43,30 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
   void initState() {
     super.initState();
     _refreshPermission();
+    // v0.16.2：进页面先确保「权威设置已从磁盘恢复」。
+    //
+    // `TranslationService.initialize()` 里确实 await 过 load()，但那条路径
+    // 一旦在冷启动早期失败（path_provider 未就绪 / prefs 抛异常），
+    // `_loaded` 会保持 false，内存里只剩默认值。此后用户进设置页：
+    // 看到的是默认值（16dp / 25% / 原文在上…），随手点任何一个按钮，
+    // 就会把**默认值**当成新设置写回磁盘 —— 用户原本调好的值被彻底覆盖。
+    // 这就是「明明保存过，重启全没了」的第二个来源。
+    //
+    // load() 内部幂等：已加载立即返回；未加载则重试 prepare() + 读快照。
+    unawaited(_ensureSettingsLoaded());
+  }
+
+  /// 确保设置已从磁盘恢复（幂等；失败只打日志，不阻塞页面）
+  Future<void> _ensureSettingsLoaded() async {
+    try {
+      await OverlaySettingsStore.instance.load();
+    } catch (e) {
+      debugPrint('[OverlaySettingsScreen] ensureLoaded failed: $e');
+    }
+    if (!mounted) return;
+    // store 不是 ChangeNotifier，恢复完成后必须自己触发一次重建，
+    // 否则页面仍停在上面 setState 之前的默认值上。
+    setState(() {});
   }
 
   Future<void> _refreshPermission() async {
