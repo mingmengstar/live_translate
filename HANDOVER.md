@@ -2,39 +2,37 @@
 > 唯一交接文档。定位用 grep_code + read_file_part；禁止整篇读 >80KB 文件。
 
 ## 1. 时间与版本基线
-- 生成时间（系统 date 实测）：2026-12-07 14:41:27 UTC（真实命令输出，非训练数据）。
-- 仓库 github.com/mingmengstar/live_translate；HEAD 0864203（master = origin/master）；默认分支 main，开发线 master。
-- 本轮改动**未提交**：HANDOVER.md、sync_snapshot.dart、overlay_settings.dart、app_settings.dart、overlay_screen.dart。
+- 生成时间（系统 date 实测）：2026-12-07 18:50:36 UTC（真实命令输出，非训练数据）。
+- 仓库 github.com/mingmengstar/live_translate；HEAD 97d6385（master = origin/master）；默认分支 main，开发线 master。
+- 最近提交：97d6385 v0.16.3、0f3e65b v0.16.2、100a050 v0.16.1。
 - 版本：Flutter 3.50.1 / Dart 3.14.0 / Gradle 9.5.0 / AGP 9.3.1 / Kotlin 2.4.20。
-- 上轮基线：analyze 0 error / 16 info；test 266/266；**本轮改动未跑 analyze/test**，接手先跑。
-- CI：run 47834507017（debug，main，ref=master）已触发，结果未确认。
+- 本轮已验证：flutter test 272/272 通过；analyze 0 error / 16 info（全为既有 info）；brace_check 0/0。
+- CI：v0.16.2 debug run 47893668045 success（确认 checkout ref=master）；v0.16.3 debug 已触发。
 
 ## 2. 进度看板
 【已完成】仅中/英/日 3 语种 6 方向；事实源 lib/core/i18n/language_registry.dart。
 【已完成】MT 冻结 Hy-MT2 v4 + Hy-MT3，用户定死不再新增。
 【已完成】真实引擎 SherpaASR + LlamaMT 0.9.0-dev.12 + Silero/Ten VAD，全 Isolate；三卡按需下载。
 【已完成】100ms 节流；FlutterSurfaceView(ctx,true)；歌词态 / 顶部避让 40dp。
-【已完成】悬浮窗设置独立页；6 行、窗口上限 620dp、控制栏 7 按钮、行首图标开关、双快照持久化。
-【已完成】v0.16.0 本轮修复（零真机验证）：
-  · CI 失败根因：android/app/build.gradle.kts 的 java.util/java.io 被 Gradle Kotlin DSL 的 java 扩展遮蔽 → 改顶层 import（已提交 0864203）。
-  · 持久化：SyncSnapshot.prepare 失败不再永久置位；write 返回是否落盘；两处 save 失败补写。
-  · 遮挡：高度计算补描边 1.5×2 inset；歌词态 ClipRRect 圆角改 0。
-  · 首字扩容：首字/首译到达强制 resize（跳过 3dp 容差与 200ms 节流）；译文未到先预留一行；400ms 轮询 desired vs applied 兜底补发。
-【未完成】上述 v0.16.0 全部零真机验证；判据修好 ≠ 功能可用。
+【已完成】悬浮窗设置独立页；6 行、上限 620dp、7 按钮、双快照持久化。
+【已完成】v0.16.2：删 fontFamily、初始高度上限 620、Column 顶部对齐、设置值相同也 resize、常量单源、设置页 initState load。
+【已完成】v0.16.3：_scheduleResize 补 ensureVisualUpdate（修 400ms 轮询兜底不执行）；stopService 早退加 [StopProbe] 日志。
+【已完成】守护测试 11 条（test/overlay_render_surface_test.dart），含本轮新增 6 条。
+【未完成】v0.16.2/v0.16.3 全部**零真机验证**；判据修好 ≠ 功能可用。
 【未完成】仓库未配 4 个 Release Secrets，实际仍走 debug 签名。
-【未完成】停止按钮主侧 stopService 堵点根因未定，禁猜。
+【未完成】停止按钮主侧 stopService 堵点根因未定（已有 [StopProbe] 日志，禁猜）。
 【不可行】Faster-Whisper 流式（sherpa_onnx 2.0.3 无）；FireRedVAD（bindings 零符号）。
 
 ## 3. 目录（核心）
 ```
 lib/main.dart                              # overlayMain 必须在本体
 lib/core/i18n/language_registry.dart
-lib/core/persistence/sync_snapshot.dart    # 同步 JSON 落盘（本轮改动）
+lib/core/persistence/sync_snapshot.dart    # 同步 JSON 落盘
 lib/core/overlay/{overlay_controller,overlay_protocol,overlay_settings}.dart
 lib/core/service/{translation_service,app_settings}.dart  # 前者 >80KB 禁整篇读
 lib/ui/{main_screen,overlay_screen,overlay_settings_screen}.dart
-packages/flutter_screen_overlay/android/.../OverlayService.java   # ~875 行
-android/app/build.gradle.kts               # Release 签名三级回落（本轮修 import）
+packages/flutter_screen_overlay/android/.../OverlayService.java   # ~876 行
+android/app/build.gradle.kts               # Release 签名三级回落
 .github/workflows/{build_debug.yml,build_and_release.yml}
 tools/brace_check.py
 ```
@@ -44,20 +42,20 @@ tools/brace_check.py
 |---|---|
 | Mock | 运行时已移除，仅 test/ 引用；缺模型保持「未加载」不降级 |
 | ASR/MT/VAD | 全部真实引擎，隔离在 Isolate |
-| 悬浮窗通讯 | 主→overlay 正常；overlay→主 已双参回包，本轮新增轮询未真机确认 |
-| 渲染/尺寸 | FlutterSurfaceView(ctx,true)；TextPainter 算高→resizeOverlay；400ms 轮询兜底 |
+| 悬浮窗通讯 | 主→overlay 正常；overlay→主 已双参回包 |
+| 渲染/尺寸 | FlutterSurfaceView(ctx,true)；TextPainter 算高→resizeOverlay；400ms 轮询兜底（v0.16.3 已补帧调度） |
 | 持久化 | 双 JSON 同步快照 + prefs 双写；prepare 失败可重试 |
 
 ## 5. 🚨 遗留报错与待修复项
-- 🔴 真机验证缺口：原文遮挡、首字扩高、重启回默认三项修复全部零真机数据。
-- 🟠 停止早退：lib/core/service/translation_service.dart 的 if (!_isServiceRunning) return;（行号本轮上移，约 1036）根因未定。
-- 🟠 拖动 clamp：OverlayService.java:518-528，CENTER 用 [-span/2, span/2]，边界待真机确认。
-- 🟠 轮询副作用：lib/ui/overlay_screen.dart 新增 400ms Timer.periodic，须确认不与 100ms 节流打架、dispose 已 cancel。
-- 🟢 无已知编译报错：Gradle 脚本已修；Dart 侧本轮未跑 analyze。
+- 🔴 真机验证缺口：v0.16.2 文字裁剪 4 项 + 设置持久化 1 项 + v0.16.3 轮询修复，全部零真机数据。
+- 🟠 停止早退：lib/core/service/translation_service.dart:1153 `if (!_isServiceRunning)`；已加 [StopProbe] 日志，根因待真机。
+- 🟠 拖动 clamp：OverlayService.java:517-529，静态核对语义正确（CENTER 用 ±span/2，span=0 安全），边界待真机。
+- ✅ 轮询副作用：lib/ui/overlay_screen.dart dispose 已 cancel `_resizePollTimer`；v0.16.3 已修 `_scheduleResize` 不调度帧问题。
+- 🟢 无已知编译报错；Dart 侧 analyze 已 0 error。
 
 ## 6. ⚠️ 钢印级开发约束
 ### 6.1 云端构建红线
-必须且只能在 GitHub Actions 构建；严禁本地 flutter build apk/appbundle、gradlew assemble*（debug 同样禁止）。
+必须且只能在 GitHub Actions 构建；**严禁**本地 `flutter build apk/appbundle`、`gradlew assemble*`（debug 同样禁止）。
 本地仅允许：阅读/编辑/dart analyze/flutter test/tools/brace_check.py；不得下载或反编译 APK；真机测试由所有者做。
 ### 6.2 防崩红线
 ASR/MT/VAD 推理必须在 Isolate；悬浮窗必须 100ms 节流（_scheduleDebouncedUpdate 100ms + Overlay 50ms）。
@@ -71,22 +69,25 @@ ASR/MT/VAD 推理必须在 Isolate；悬浮窗必须 100ms 节流（_scheduleDeb
 每完成一个小任务先简短汇报，再继续下一步；禁止长时间连续调工具无进度反馈。
 ### 6.7 硬约束（最易踩）
 1. overlayMain 必须在 lib/main.dart 本体；overlay_screen.dart 禁 showOverlay( / closeOverlay(。
-2. 弹性高度只能 TextPainter；resizeOverlay 传 dp 禁乘 dpr；失败置 _appliedWindowHeightDp=null；节流窗口内必须补发。
-3. 判据 contentActuallyPainted != false；isOverlayVisible 走 confirmedAttached ?? isShowing。
+2. 弹性高度只能 TextPainter；resizeOverlay 传 dp 禁乘 dpr；失败置 `_appliedWindowHeightDp=null`；节流窗口内必须补发。
+3. 判据 `contentActuallyPainted != false`；isOverlayVisible 走 `confirmedAttached ?? isShowing`。
 4. MT 单飞、cancel()≥30s、_onMTChunk 单调保护不得删；StreamRevise 必带 previousTranslation。
 5. 中间结果必须翻译；字幕写入过 _addSubtitleEntry；语言只改 language_registry.dart。
-6. main_screen.dart 的 DropdownButton<String> 锁死 3 个；新页面同样禁加（已有测试守护）。
-7. 歌词态默认 _chromeVisible=false、5s 收回、保留 shadows、HitTestBehavior.opaque。
-8. 性能参数先测后改（debug 数字不可用）；埋点与诊断卡不得删；CI 禁 continue-on-error。
-9. build_debug.yml 只有 workflow_dispatch，push 不触发；手动触发必须 --ref main -f ref=master。
-10. Gradle Kotlin DSL 禁写 java.util.X / java.io.X 全限定名（java 被解析成扩展），必须顶层 import。
-11. 坑：改中文 Dart 用脚本文件（勿用含中文 heredoc）；git 用 GIT_PAGER=cat --no-pager；禁 am start / 截图打断用户前台。
+6. main_screen.dart 的 `DropdownButton<String>` 锁死 3 个；新页面禁加（已有测试守护）。
+7. 歌词态默认 `_chromeVisible=false`、5s 收回、保留 shadows、`HitTestBehavior.opaque`。
+8. 测量与渲染**禁止各写裸字面量**，必须共用 `_k*` 常量（新增测试守护）。
+9. OverlayApp 的 ThemeData **禁止写 fontFamily**：项目未打包字体资源（新增测试守护）。
+10. `_scheduleResize` 必须调 `ensureVisualUpdate()`：addPostFrameCallback 不主动调度帧（新增测试守护）。
+11. 性能参数先测后改（debug 数字不可用）；埋点与诊断卡不得删；CI 禁 continue-on-error。
+12. build_debug.yml 只有 workflow_dispatch，push 不触发；手动触发必须 `--ref main -f ref=master`。
+13. Gradle Kotlin DSL 禁写 `java.util.X` / `java.io.X` 全限定名（java 被解析成扩展），必须顶层 import。
+14. 坑：改中文 Dart 用脚本文件（勿用含中文 heredoc）；git 用 `GIT_PAGER=cat --no-pager`；禁 am start / 截图打断用户前台。
 
 ## 7. 下一步行动计划
-1. 第一步：跑 flutter analyze + flutter test 确认本轮 5 个文件无回归；提交推送后手动触发 build_debug.yml（--ref main -f ref=master），推完立刻汇报不等结果。
-2. 第二步：真机验证三项 —— ①点开控制栏看原文首行是否还被裁；②首个字出现窗口是否立刻变大；③改字号/背景/显隐后划掉 App 重进是否保留，对照日志 [OverlaySettingsStore] loaded from json snapshot 与 snapshot written after prepare retry。
-3. 再后：translation_service.dart 早退处加临时日志定性；OverlayService.java:518 clamp 真机边界核对。
-4. 最后：仓库配 4 个 Release Secrets，跑一次 Release 确认签名生效。
+1. 等 v0.16.3 debug CI 成功后，真机验三项 —— ①原文首行是否还裁；②改字号后窗口是否跟着变高；③改设置后划掉重进是否保留（日志 `[OverlaySettingsStore] loaded from json snapshot` / `snapshot written after prepare retry`）。
+2. 真机点停止无反应时抓 `[StopProbe] stopService early-return` 日志定性（有=主侧收到但状态已 false；无=命令没到主侧）。
+3. OverlayService.java:517 clamp 真机边界核对（居中态拖到四角）。
+4. 最后：配 4 个 Release Secrets，跑一次 Release 确认签名生效。
 
 ## 8. 🔑 密钥（仅字段名，禁输出明文）
 - GITHUB_TOKEN（Actions Release/Artifact，自动注入）。
