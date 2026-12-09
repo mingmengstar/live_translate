@@ -55,13 +55,63 @@ class TranslationService extends ChangeNotifier {
   String _pendingSourceText = '';
   String _pendingTranslatedText = '';
   bool _pendingIsFinal = false;
-
   /// 上一轮**已经真正推出去**的原文（v0.16.6）
   ///
   /// 只用于判「首字」这一刻：`_pendingSourceText` 有字、而这里还是空 ⇒
   /// 说明用户正盯着一个空框等第一个字，这次推送必须走 0ms 快路径。
   /// 不能拿 `_pendingSourceText` 自己跟自己比 —— 判断前它已被赋成新值了。
   String _lastPushedSource = '';
+
+  // ---- v0.17.0：原文 / 译文共用同一份推送基准 ----
+  //
+  // ## 为什么必须有这一组字段（真机截图证据）
+  //
+  // v0.16.6 让原文在 `_onASRResult` 里立即上屏、译文在 `_onMTChunk` 里逐字上屏，
+  // 但两条链**各自**调用 `_scheduleDebouncedUpdate`。而节流窗口是 100ms：
+  // 后到的一方写进 `_pending*` 字段，就会被**先到那一方**的计时器回调一起带走。
+  // 于是两者永久错位 —— 真机上译文已经是完整句「用秘传发酵豆腐油炸的鸡肉…」，
+  // 日文原文却还停在几拍之前的「ほんのりアルコール…」。
+  //
+  // 修法不是「给某条链加延迟」，那样只是换个错位方向。现在改成：
+  // 原文与译文**不再各推各的**，而是都写进同一个「配对正文」再推。
+  // 谁先到谁就带着**对方当时最新的值**一起走，两条链共用一份正文，
+  // 任何时刻屏幕上的原文与译文必然来自同一次采样 —— 结构上不可能再错位。
+  //
+  // ⚠️ 注意 `_pendingSourceText` / `_pendingTranslatedText` 仍保留原岗位：
+  // 它们是「待推送载荷」，被 `_resendLastSubtitle`（悬浮窗重建补发）与
+  // `_sendToOverlay`（打包发给 overlay）直接读写。改它们等于改协议，
+  // 所以新增的是**正文基准**，而不是复用待推送槽位。
+
+  /// 当前句**已确认**的原文（最新一次 ASR 结果）
+  ///
+  /// 与 `_pendingSourceText` 的区别：这里是「这一句现在的原文」这一事实，
+  /// 不是「这一拍要塞给 overlay 的内容」。
+  String _pairSourceText = '';
+
+  /// 当前句**已确认**的译文（最新一次 MT chunk / 定稿结果）
+  ///
+  /// 与 `_displayedTranslation` 同源但含义不同：那个判「前缀回退」，
+  /// 这个只负责配对推送，不参与任何回退判定。
+  String _pairTranslatedText = '';
+
+  /// 配对正文所属会话；`_resetStreamingState` 里递增，防止跨轮串味
+  int _pairSessionSeq = -1;
+
+  /// 把「配对正文基准」绑定到当前会话（v0.17.0）
+  ///
+  /// 只在会话号变了时清空两半 —— 其余情况**保持**，因为它的全部价值就在于
+  /// 「两半一直同时有效」。如果每次调用都清，等于回到两条链各推各的老路。
+  ///
+  /// 用会话号（而不是 `_sessionSeq` 本身）做判据是刻意的：`_sessionSeq` 只在
+  /// `startService` 里递增，而这里要跟随的是「服务生命周期」，由
+  /// `_resetStreamingState` 置 -1 触发重建，两者时机更贴近字幕缓冲。
+  void _pairBindSession() {
+    if (_pairSessionSeq == _sessionSeq) return;
+    _pairSessionSeq = _sessionSeq;
+    _pairSourceText = '';
+    _pairTranslatedText = '';
+  }
+  
   
   // 当前识别的临时文本（用于显示中间结果）
   String _currentPartialText = '';
@@ -1286,7 +1336,6 @@ class TranslationService extends ChangeNotifier {
     // 而单飞策略（见下）注定了 MT 首 token 必然慢一拍：它要先跑完
     // 一次 prefill，手机 4 线程上就是秒级。让原文陪它等，观感必然是
     // 「半天不动，然后突然蹦开」。
-    //
     // 所以这里独立推一次：原文一到就上屏、就撑窗口。
     // 译文位置先留空，[isFinal] 传 false（这句还没定稿）。
     // 随后 MT 的 token 照旧走 `_onMTChunk`，译文逐字补齐，
@@ -1294,11 +1343,17 @@ class TranslationService extends ChangeNotifier {
     // 注意：这里刻意**不**额外 `notifyListeners()` ——
     // `_scheduleDebouncedUpdate` 的计时器回调里已经通知过了，
     // 再加一次只会让主界面白重建一遍。
-    _scheduleDebouncedUpdate(
-      sourceText: text,
-      translatedText: _currentTranslatedPartial,
-      isFinal: false,
-    );
+    //
+    // ## v0.17.0：不再自己带一份「原文 + 旧译文」
+    //
+    // 上面那段注释描述的是 v0.16.6 的做法 —— 它把 `_currentTranslatedPartial`
+    // 当作译文一起传下去，与 `_onMTChunk` 传的那一份互不同步，正是错位根源。
+    // 现在只补写共用基准里的**原文那一半**，译文那一半原样保留
+    // （`_pairTranslatedText` 是「这一句目前最新的译文」），
+    // 然后由两条链**共用**的一次推送把配对正文送上屏。
+    _pairBindSession();
+    _pairSourceText = text;
+    _scheduleDebouncedUpdate(isFinal: false, scope: 'src');
 
     _enqueueTranslation(isFinal: result.isFinal);
   }
@@ -1605,11 +1660,14 @@ class TranslationService extends ChangeNotifier {
       _displayedTranslation = translated;
 
       // 推给悬浮窗与 UI（内部有 100ms 防抖）
-      _scheduleDebouncedUpdate(
-        sourceText: text,
-        translatedText: translated,
-        isFinal: isFinal,
-      );
+      //
+      // v0.17.0：定稿也必须成对下发。原文那一半用本次推理实际吃的 `text`
+      // 覆盖掉基准 —— 它比 `_pairSourceText` 更权威（推理就是拿它跑的），
+      // 定稿这一刻屏幕上的原文与译文因此必然是「同一句」。
+      _pairBindSession();
+      _pairSourceText = text;
+      _pairTranslatedText = translated;
+      _scheduleDebouncedUpdate(isFinal: isFinal, scope: 'mt');
 
       if (isFinal) {
         _commitSentence(text, translated);
@@ -1678,12 +1736,25 @@ class TranslationService extends ChangeNotifier {
   /// 2. **重复内容丢弃**：StreamRevise 会大段沿用上一版译文，相邻 chunk
   ///    常常完全相同。不比对就白刷一遍 UI 与悬浮窗消息。
   /// 3. **空串丢弃**：模型对极短片段会返回空串（模型卡的已知行为）。
+  /// v0.17.0：`sourceText` 已不再参与推送（原文一律从 `_pairSourceText` 取），
+  /// 但**保留参数**是有意的：它是这次推理实际吃进去的原文，定稿前的最后
+  /// 一次核对仍然拿它比对，也能让调用方保持「chunk 一定伴随它的原文」这一
+  /// 契约。旧实现把它原样推给悬浮窗，才是错位的直接来源。
   void _onMTChunk({
     required int runId,
     required MTChunk chunk,
     required String sourceText,
   }) {
     if (runId != _mtRunId) return;
+    // 诊断：chunk 的原文与基准里的原文不一致，说明 ASR 已经往前跑了。
+    // 只打日志不改行为 —— 这条链路正是「原文/译文不同步」的观察窗口。
+    if (sourceText.isNotEmpty && sourceText != _pairSourceText) {
+      log(
+        '[TranslationService] chunk 原文落后基准: chunk="${sourceText.length}" '
+        'chars, pair="${_pairSourceText.length}" chars',
+        name: 'TranslationService',
+      );
+    }
     final partial = chunk.text.trim();
     if (partial.isEmpty) return;
     if (partial == _lastStreamedPartial) return;
@@ -1711,11 +1782,14 @@ class TranslationService extends ChangeNotifier {
     _currentTranslatedPartial = partial;
     // 走同一条节流链路：悬浮窗与主界面拿到的东西必须与最终结果同源，
     // 否则会出现「中间态显示了、定稿时却跳一下」的错位。
-    _scheduleDebouncedUpdate(
-      sourceText: sourceText,
-      translatedText: partial,
-      isFinal: false,
-    );
+    //
+    // v0.17.0：只补写共用基准里的**译文那一半**，原文那一半由
+    // `_onASRResult` 维护 —— 这里**不再**自带 `sourceText`。
+    // 旧实现把 `sourceText` 参数原样传下去，它可能比基准里的原文更旧，
+    // 于是译文往前跑、原文被这一份旧值钉在原地，就是真机截图那个错位。
+    _pairBindSession();
+    _pairTranslatedText = partial;
+    _scheduleDebouncedUpdate(isFinal: false, scope: 'mt');
   }
 
   /// 定稿一句：归入前文上下文 + 清空本句状态
@@ -1752,6 +1826,12 @@ class TranslationService extends ChangeNotifier {
     // 同理清显示基准：新句的第一版译文必须能上屏，不能被上一句的
     // 长文本误判成「回退」而整句吞掉。
     _displayedTranslation = '';
+
+    // v0.17.0：配对正文也要清 —— 新句的原文还没到，此时若把上一句的
+    // 原文留在基准里，下一句第一版译文会顶着上一句的原文上屏（串台）。
+    // 注意这里**不**动 `_sessionSeq` / `_pairSessionSeq`：仍在同一会话。
+    _pairSourceText = '';
+    _pairTranslatedText = '';
   }
 
   /// 前文上下文（供引擎读取，测试也用它做断言）
@@ -1814,6 +1894,11 @@ class TranslationService extends ChangeNotifier {
     _pendingIsFinal = false;
     // 首字判据的基准也清掉，否则重启后第一句拿不到 0ms 快路径
     _lastPushedSource = '';
+    // v0.17.0：配对正文基准同样必须清。不清的话，上一轮的原文会
+    // 跟着新一轮第一句的译文一起下发 —— 那是比「错位」更严重的串台。
+    _pairSourceText = '';
+    _pairTranslatedText = '';
+    _pairSessionSeq = -1;
     _debounceTimer?.cancel();
     _debounceTimer = null;
 
@@ -1868,13 +1953,25 @@ class TranslationService extends ChangeNotifier {
   /// 计时器回调里读的是待推送字段，所以最后一个 chunk 一定会被带上。
   ///
   /// 100ms（≈10 次/秒）仍是防崩红线要求的节流频率，勿调低。
+  ///
+  /// ## v0.17.0：不再接受「原文 / 译文」分开传入
+  ///
+  /// 旧签名是 `{sourceText, translatedText, isFinal}`，两条链各自把自己那一半
+  /// 传进来 —— 这正是「译文已完整、原文还停在上一拍」的结构性根源（详见字段
+  /// [PairSourceText] 上方注释）。现在入参只剩「这次采样属于哪一句（scope）」
+  /// 与「是否定稿」，正文一律从 [_pairSourceText] / [_pairTranslatedText] 取。
+  ///
+  /// 关键点：即使这一拍只有一个新 chunk，也必然同时带上**当时最新的另一半**，
+  /// 因为两半都写在同一组字段里、由同一次读取打包。两条链因此共用一个基准。
+  ///
+  /// - [scope]：`'src'`（原文链）/ `'mt'`（译文链）仅作去重与判定。
   void _scheduleDebouncedUpdate({
-    required String sourceText,
-    required String translatedText,
     required bool isFinal,
+    required String scope,
   }) {
-    _pendingSourceText = sourceText;
-    _pendingTranslatedText = translatedText;
+    // 合成「配对正文」：两半都从共用基准里取，谁也不许自带私货。
+    _pendingSourceText = _pairSourceText;
+    _pendingTranslatedText = _pairTranslatedText;
     _pendingIsFinal = isFinal;
 
     // 已有在跑的节流窗口：只更新待推送值，**不重置**计时器。
@@ -1884,10 +1981,14 @@ class TranslationService extends ChangeNotifier {
     // v0.16.6：首字走快路径，不等节流窗口。
     // 用户原话「出第1个字是不动的，等字符到中间才展开」—— 原文此前
     // 根本不单独上屏，全在陪 MT 的首 token 等。
+    // v0.17.0：判据收紧成「确实有原文」且「上一次推出去时还没有原文」。
+    // 不能只看 `_lastPushedSource.isEmpty`：译文链（scope == 'mt'）可能
+    // 在原文还没到时被触发，那时推一帧空原文是没意义的。
     // ⚠️ 100ms 字面量与两个副作用（_sendToOverlay/notifyListeners）
     // 由 test/streaming_throttle_test.dart 字符级守护，勿删勿内联。
-    final bool sourceFirstChar =
-        _pendingSourceText.isNotEmpty && _lastPushedSource.isEmpty;
+    final bool sourceFirstChar = scope == 'src' &&
+        _pendingSourceText.isNotEmpty &&
+        _lastPushedSource.isEmpty;
 
     if (sourceFirstChar) {
       _pushPendingNow();
