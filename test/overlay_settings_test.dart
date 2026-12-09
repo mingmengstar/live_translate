@@ -16,11 +16,16 @@
 /// 这三类都是纯函数，能测且有价值。所以本文件聚焦它们。
 library live_translate.test.overlay_settings_test;
 
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:live_translate/core/overlay/overlay_protocol.dart';
 import 'package:live_translate/core/overlay/overlay_settings.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('OverlaySettings 字号迁移', () {
     test('默认字号是 16', () {
       expect(const OverlaySettings().fontSize, 16.0);
@@ -140,10 +145,11 @@ void main() {
     test('每个位置都映射到插件支持的对齐方式', () {
       // 只允许 topCenter / center / bottomCenter，
       // 避免有人图方便改成 topLeft 把半个屏幕遮住。
-      expect(
-        SubtitlePosition.values.map((p) => p.alignment.name).toList(),
-        ['topCenter', 'center', 'bottomCenter'],
-      );
+      expect(SubtitlePosition.values.map((p) => p.alignment.name).toList(), [
+        'topCenter',
+        'center',
+        'bottomCenter',
+      ]);
     });
 
     test('未知的 wire 值退回默认（底部）而不是抛异常', () {
@@ -283,6 +289,75 @@ void main() {
         OverlayMessageType.command,
       };
       expect(types.length, 4);
+    });
+  });
+
+  group('OverlaySettingsStore 重启持久化', () {
+    late Directory tmpDir;
+    final store = OverlaySettingsStore.instance;
+
+    setUp(() async {
+      tmpDir = Directory.systemTemp.createTempSync('live_translate_overlay_');
+      store.debugReset();
+      store.snapshotForTesting.debugUseDirectory(tmpDir.path);
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      await store.prepare();
+    });
+
+    tearDown(() {
+      store.debugReset();
+      if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
+    });
+
+    test('保存后模拟重启，快照恢复全部悬浮窗设置', () async {
+      const expected = OverlaySettings(
+        fontSize: 21,
+        opacity: 0.4,
+        position: SubtitlePosition.top,
+        order: SubtitleOrder.sourceFirst,
+        backgroundColor: SubtitleBgColor.snow,
+        showSource: false,
+        showTarget: true,
+        showRowIcons: false,
+      );
+
+      await store.save(expected);
+      await Future<void>.delayed(Duration.zero);
+      expect(store.current, expected);
+
+      // 清掉内存缓存，但保留快照文件，模拟进程重启。
+      store.debugReset();
+      store.snapshotForTesting.debugUseDirectory(tmpDir.path);
+      await store.load();
+
+      expect(store.current, expected);
+    });
+
+    test('旧错误快照不会覆盖 SharedPreferences 中的有效设置', () async {
+      const expected = OverlaySettings(
+        fontSize: 19,
+        opacity: 0.6,
+        position: SubtitlePosition.center,
+      );
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'overlay.font_size': 19.0,
+        'overlay.opacity': 0.6,
+        'overlay.position': 'center',
+        'overlay.saved_at': 200,
+      });
+      await store.save(expected);
+      // 覆盖成历史错误格式，并让它看起来比 prefs 更新，验证不能被采用。
+      final bad = File('${tmpDir.path}/overlay_settings.json');
+      bad.writeAsStringSync(
+        '{"overlay.font_size":16.0,"overlay.opacity":1.0,'
+        '"overlay.position":"bottom","overlay.saved_at":9999999999999}',
+        flush: true,
+      );
+
+      store.debugReset();
+      store.snapshotForTesting.debugUseDirectory(tmpDir.path);
+      await store.load();
+      expect(store.current, expected);
     });
   });
 }

@@ -22,7 +22,7 @@ library live_translate.core.overlay.overlay_settings;
 import 'dart:async' show unawaited;
 import 'dart:ui' show Color;
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:flutter_screen_overlay/flutter_screen_overlay.dart' as overlay;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -296,12 +296,14 @@ class OverlaySettings {
   }
 
   /// 字号 +1（到达上限就不动）
-  OverlaySettings get withLargerFont =>
-      copyWith(fontSize: (fontSize + fontSizeStep).clamp(minFontSize, maxFontSize));
+  OverlaySettings get withLargerFont => copyWith(
+    fontSize: (fontSize + fontSizeStep).clamp(minFontSize, maxFontSize),
+  );
 
   /// 字号 -1（到达下限就不动）
-  OverlaySettings get withSmallerFont =>
-      copyWith(fontSize: (fontSize - fontSizeStep).clamp(minFontSize, maxFontSize));
+  OverlaySettings get withSmallerFont => copyWith(
+    fontSize: (fontSize - fontSizeStep).clamp(minFontSize, maxFontSize),
+  );
 
   /// 透明度切到下一档
   ///
@@ -328,17 +330,21 @@ class OverlaySettings {
   bool get canIncreaseFont => fontSize < maxFontSize - 0.001;
   bool get canDecreaseFont => fontSize > minFontSize + 0.001;
 
-  /// 序列化为消息载荷（同时用于持久化，两者字段一致省一次映射）
+  /// 序列化为消息载荷 / JSON 快照字段。
+  ///
+  /// SharedPreferences 使用的 `overlay.*` 键名与这里的协议字段名不同，
+  /// 不能把 prefs map 直接写进 JSON 快照，否则重启读取时会全部落回默认值。
+
   Map<String, Object?> toMap() => {
-        'fontSize': fontSize,
-        'opacity': opacity,
-        'position': position.wire,
-        'order': order.wire,
-        'backgroundColor': backgroundColor.wire,
-        'showSource': showSource,
-        'showTarget': showTarget,
-        'showRowIcons': showRowIcons,
-      };
+    'fontSize': fontSize,
+    'opacity': opacity,
+    'position': position.wire,
+    'order': order.wire,
+    'backgroundColor': backgroundColor.wire,
+    'showSource': showSource,
+    'showTarget': showTarget,
+    'showRowIcons': showRowIcons,
+  };
 
   /// 从不可信来源解析
   ///
@@ -361,7 +367,9 @@ class OverlaySettings {
       opacity: opa,
       position: SubtitlePosition.fromWire(map['position'] as String?),
       order: SubtitleOrder.fromWire(map['order'] as String?),
-      backgroundColor: SubtitleBgColor.fromWire(map['backgroundColor'] as String?),
+      backgroundColor: SubtitleBgColor.fromWire(
+        map['backgroundColor'] as String?,
+      ),
       // 字段缺失时按 true 处理：老版本主 App 推过来的载荷没有这两个键，
       // 不能因此把原文/译文全关掉（那会导致屏幕空白）。
       showSource: map['showSource'] as bool? ?? true,
@@ -385,15 +393,15 @@ class OverlaySettings {
 
   @override
   int get hashCode => Object.hash(
-        fontSize.toStringAsFixed(2),
-        opacity.toStringAsFixed(2),
-        position,
-        order,
-        backgroundColor,
-        showSource,
-        showTarget,
-        showRowIcons,
-      );
+    fontSize.toStringAsFixed(2),
+    opacity.toStringAsFixed(2),
+    position,
+    order,
+    backgroundColor,
+    showSource,
+    showTarget,
+    showRowIcons,
+  );
 
   @override
   String toString() =>
@@ -464,8 +472,11 @@ class OverlaySettingsStore {
     // v0.16.5：不再「快照优先」。两条通道谁写得更晚谁赢。
     // 旧实现只要快照里有一份默认值，就会永久压住 prefs 里的真实值，
     // 表现为「怎么改都回默认」，而且日志看起来一切正常。
-    final snapshotMap = _snapshot.read();
-    final snapshotAt = _readStamp(snapshotMap);
+    final rawSnapshotMap = _snapshot.read();
+    final snapshotSettings = rawSnapshotMap == null
+        ? null
+        : _fromSnapshot(rawSnapshotMap);
+    final snapshotAt = _readStamp(rawSnapshotMap);
 
     SharedPreferences? prefs;
     OverlaySettings? fromPrefs;
@@ -484,7 +495,7 @@ class OverlaySettingsStore {
       debugPrint('[OverlaySettingsStore] prefs read failed: $e');
     }
 
-    if (snapshotMap == null && fromPrefs == null) {
+    if (snapshotSettings == null && fromPrefs == null) {
       // 两条通道都没有：首次安装 / 两条都坏。留可分辨的原因码。
       debugPrint(
         '[OverlaySettingsStore] snapshot MISSING '
@@ -499,8 +510,8 @@ class OverlaySettingsStore {
     // 只有「另一方严格更新」才覆盖。相等（含两边都是 0 = 老数据）
     // 时偏向快照：它是同步落盘的权威副本。
     final useSnapshot = fromPrefs == null || snapshotAt >= prefsAt;
-    if (useSnapshot && snapshotMap != null) {
-      _cached = OverlaySettings.fromMap(snapshotMap);
+    if (useSnapshot && snapshotSettings != null) {
+      _cached = snapshotSettings;
       debugPrint(
         '[OverlaySettingsStore] loaded from json snapshot '
         '(at=$snapshotAt, prefsAt=$prefsAt): $_cached',
@@ -541,6 +552,25 @@ class OverlaySettingsStore {
     );
   }
 
+  /// 从 JSON 快照读取悬浮窗设置。
+  ///
+  /// 快照使用 [OverlaySettings.toMap] 的协议字段名；旧版本曾误把
+  /// SharedPreferences 的 `overlay.*` 键名写入快照，这里明确拒绝把那种
+  /// 混合格式当成有效设置，交给 prefs 兼容读取，避免默认值覆盖真实设置。
+  static OverlaySettings? _fromSnapshot(Map<Object?, Object?> map) {
+    if (!map.containsKey('fontSize') &&
+        !map.containsKey('opacity') &&
+        !map.containsKey('position') &&
+        !map.containsKey('order') &&
+        !map.containsKey('backgroundColor') &&
+        !map.containsKey('showSource') &&
+        !map.containsKey('showTarget') &&
+        !map.containsKey('showRowIcons')) {
+      return null;
+    }
+    return OverlaySettings.fromMap(map);
+  }
+
   /// 保存并更新缓存
   ///
   /// 先更新内存再落盘：即使用户立刻关掉 App，本次运行的界面也已经对了。
@@ -568,7 +598,10 @@ class OverlaySettingsStore {
     // 时间戳：两条通道各自带一份，load() 时按「谁更新谁赢」裁决。
     // 用毫秒时间戳而不是单调计数，是为了跨进程重启后仍然可比。
     final stamp = DateTime.now().millisecondsSinceEpoch;
-    final map = <String, Object>{
+    // SharedPreferences 与 JSON 快照必须使用两套字段名：
+    // prefs 用 `overlay.*` 键，快照用 [OverlaySettings.toMap] 的协议键。
+    // 两者混用会让重启时 fromMap 找不到字段，所有值静默回默认。
+    final prefsMap = <String, Object>{
       _kFontSize: settings.fontSize,
       _kOpacity: settings.opacity,
       _kPosition: settings.position.wire,
@@ -579,6 +612,10 @@ class OverlaySettingsStore {
       _kShowRowIcons: settings.showRowIcons,
       _kSavedAt: stamp,
     };
+    final snapshotMap = <String, Object?>{
+      ...settings.toMap(),
+      _kSavedAt: stamp,
+    };
 
     // ---- 1) prefs：实例已缓存时这条路是同步的 ----
     //
@@ -587,16 +624,18 @@ class OverlaySettingsStore {
     // `await prepare()` 上挂死了。现在 prefs 排在最前面，且不再等快照。
     final prefs = _prefs ?? await _ensurePrefs();
     if (prefs != null) {
-      await _writePrefs(prefs, map);
+      await _writePrefs(prefs, prefsMap);
     } else {
-      debugPrint('[OverlaySettingsStore] save: prefs unavailable, snapshot only');
+      debugPrint(
+        '[OverlaySettingsStore] save: prefs unavailable, snapshot only',
+      );
     }
 
     // ---- 2) 快照：不 await，纯加分项 ----
     //
     // 它唯一的价值是「扛住点完设置立刻划掉 App」这种 prefs 异步刷盘
     // 来不及的场景。既然它是加分项，就没有任何理由让主流程等它。
-    unawaited(_writeSnapshot(map));
+    unawaited(_writeSnapshot(snapshotMap));
   }
 
   /// 拿一次 prefs 并缓存（失败返回 null，下次还会重试）
@@ -706,11 +745,16 @@ class OverlaySettingsStore {
   }
 
   /// 仅用于测试：重置缓存
+  @visibleForTesting
   void debugReset() {
     _cached = const OverlaySettings();
     _loaded = false;
     _prefs = null;
   }
+
+  /// 直接拿快照对象（测试用）。
+  @visibleForTesting
+  SyncSnapshot get snapshotForTesting => _snapshot;
 
   /// 恢复默认值（用户点「恢复默认」时调用）
   ///
