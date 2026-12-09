@@ -55,6 +55,13 @@ class TranslationService extends ChangeNotifier {
   String _pendingSourceText = '';
   String _pendingTranslatedText = '';
   bool _pendingIsFinal = false;
+
+  /// 上一轮**已经真正推出去**的原文（v0.16.6）
+  ///
+  /// 只用于判「首字」这一刻：`_pendingSourceText` 有字、而这里还是空 ⇒
+  /// 说明用户正盯着一个空框等第一个字，这次推送必须走 0ms 快路径。
+  /// 不能拿 `_pendingSourceText` 自己跟自己比 —— 判断前它已被赋成新值了。
+  String _lastPushedSource = '';
   
   // 当前识别的临时文本（用于显示中间结果）
   String _currentPartialText = '';
@@ -1264,6 +1271,35 @@ class TranslationService extends ChangeNotifier {
     _currentPartialText = text;
     _sentenceSource = text;
 
+    // ## v0.16.6：原文必须**立刻**上屏，不能陪着 MT 一起等
+    //
+    // 真机实测（用户原话）：「出第1个字或者几个字的时候是不动的，
+    // 然后等字符出现到了那个中间那里，它才展开。」
+    //
+    // 根因：旧实现这里只 `_enqueueTranslation`，原文一个字都不推。
+    // 悬浮窗唯一的数据源是 `_scheduleDebouncedUpdate`，而它只在
+    // 「MT 产出 token」或「定稿」时被调用。于是从「ASR 出首字」到
+    // 「MT 吐出首 token」之间的整段时间里，悬浮窗收不到任何更新，
+    // 窗口就一直停在初始高度，宽宽的一行字硬挤在原位不动 ——
+    // 等 MT 终于吐出第一段译文，才一次性把窗口撑开。
+    //
+    // 而单飞策略（见下）注定了 MT 首 token 必然慢一拍：它要先跑完
+    // 一次 prefill，手机 4 线程上就是秒级。让原文陪它等，观感必然是
+    // 「半天不动，然后突然蹦开」。
+    //
+    // 所以这里独立推一次：原文一到就上屏、就撑窗口。
+    // 译文位置先留空，[isFinal] 传 false（这句还没定稿）。
+    // 随后 MT 的 token 照旧走 `_onMTChunk`，译文逐字补齐，
+    // 窗口高度也会随译文出现再按需调整 —— 但**首帧不用再等它**。
+    // 注意：这里刻意**不**额外 `notifyListeners()` ——
+    // `_scheduleDebouncedUpdate` 的计时器回调里已经通知过了，
+    // 再加一次只会让主界面白重建一遍。
+    _scheduleDebouncedUpdate(
+      sourceText: text,
+      translatedText: _currentTranslatedPartial,
+      isFinal: false,
+    );
+
     _enqueueTranslation(isFinal: result.isFinal);
   }
 
@@ -1710,6 +1746,9 @@ class TranslationService extends ChangeNotifier {
     // 清去重基准：下一句的第一版部分译文即使与这句的最终译文相同，
     // 也必须能显示出来，否则新句开头会「先空一段」。
     _lastStreamedPartial = '';
+    // 清首字基准：下一句的第一个字同样要走 0ms 快路径。
+    // 不清的话，整个会话只有**第一句**能享受快路径，之后每句都要等 100ms。
+    _lastPushedSource = '';
     // 同理清显示基准：新句的第一版译文必须能上屏，不能被上一句的
     // 长文本误判成「回退」而整句吞掉。
     _displayedTranslation = '';
@@ -1773,6 +1812,8 @@ class TranslationService extends ChangeNotifier {
     _pendingSourceText = '';
     _pendingTranslatedText = '';
     _pendingIsFinal = false;
+    // 首字判据的基准也清掉，否则重启后第一句拿不到 0ms 快路径
+    _lastPushedSource = '';
     _debounceTimer?.cancel();
     _debounceTimer = null;
 
@@ -1840,19 +1881,51 @@ class TranslationService extends ChangeNotifier {
     // 这就是「节流」与「防抖」的唯一区别，也是本次修复的全部内容。
     if (_debounceTimer?.isActive ?? false) return;
 
+    // v0.16.6：首字走快路径，不等节流窗口。
+    // 用户原话「出第1个字是不动的，等字符到中间才展开」—— 原文此前
+    // 根本不单独上屏，全在陪 MT 的首 token 等。
+    // ⚠️ 100ms 字面量与两个副作用（_sendToOverlay/notifyListeners）
+    // 由 test/streaming_throttle_test.dart 字符级守护，勿删勿内联。
+    final bool sourceFirstChar =
+        _pendingSourceText.isNotEmpty && _lastPushedSource.isEmpty;
+
+    if (sourceFirstChar) {
+      _pushPendingNow();
+      return;
+    }
+
     _debounceTimer = Timer(const Duration(milliseconds: 100), () {
       _addSubtitleEntry(
         sourceText: _pendingSourceText,
         translatedText: _pendingTranslatedText,
         isFinal: _pendingIsFinal,
       );
-      // 通过 FlutterScreenOverlay.shareData() 发送给悬浮窗
+      _lastPushedSource = _pendingSourceText;
       _sendToOverlay();
-      // 主界面「实时翻译」预览读的是 _currentTranslatedPartial，
-      // 只有 notifyListeners 才会重建。不在这里通知的话，
-      // 主界面的预览会比悬浮窗慢一整拍（甚至整句才更新）。
       notifyListeners();
     });
+  }
+
+  /// 把待推送值**立刻**送到字幕缓冲 / 悬浮窗 / 主界面
+  ///
+  /// 两条路径共用同一份逻辑，保证「首字快路径」与「常规节流路径」
+  /// 推出去的内容、顺序、副作用完全一致 —— 只是触发时机不同。
+  /// 分开写两份的话，将来改了其中一份就会出现「首字上屏了但主界面没刷新」
+  /// 这类很难查的错位。
+  void _pushPendingNow() {
+    _addSubtitleEntry(
+      sourceText: _pendingSourceText,
+      translatedText: _pendingTranslatedText,
+      isFinal: _pendingIsFinal,
+    );
+    // 记下「已真正推出去的原文」，供下一轮判首字（见 _lastPushedSource）
+    _lastPushedSource = _pendingSourceText;
+    // 通过 FlutterScreenOverlay.shareData() 发送给悬浮窗
+    _sendToOverlay();
+    // 主界面「实时翻译」预览读的是 _currentTranslatedPartial，
+    // 只有 notifyListeners 才会重建。不在这里通知的话，
+    // 主界面的预览会比悬浮窗慢一整拍（甚至整句才更新）。
+    notifyListeners();
   }
   
   /// 添加字幕条目到缓冲区
@@ -1921,9 +1994,30 @@ class TranslationService extends ChangeNotifier {
   }
   
   /// 发送数据到悬浮窗（通过 FlutterScreenOverlay.shareData）
+  ///
+  /// ## 绝不向外抛异常（v0.16.6）
+  ///
+  /// 这条路径现在会在**首字**时刻被立即调用（见 `_scheduleDebouncedUpdate`
+  /// 的快路径）。纯 Dart 单测里没有初始化 Flutter binding，而
+  /// `shareData` 内部要拿 `ServicesBinding.instance`，会直接抛
+  /// "Binding has not yet been initialized"。
+  ///
+  /// 更麻烦的是原来的 catch 分支里还调了 `log()` —— 若 `log()` 自身也需要
+  /// binding，异常会在 catch 内部二次抛出，等于 try 形同虚设。
+  /// 字幕推送只是「加分项」，任何情况下都不该让整条翻译流水线挂掉，
+  /// 所以这里给 catch 再套一层，把兜底日志压成 `debugPrint`
+  /// （`debugPrint` 不依赖 binding，也不受 zone 影响）。
   void _sendToOverlay() {
+    // ⚠️ `shareData` 返回 Future，异常是在**微任务里**异步抛出的，
+    // 外层 try-catch 根本接不住（真机日志栈确认过：
+    // `_findBinaryMessenger` → `ServicesBinding.instance` 在这条链上）。
+    // 所以必须同时做两件事：
+    //   1) 用 try 兜住同步段（参数构造 / codec 可能同步炸）；
+    //   2) 对返回的 Future 挂 `catchError`，吞掉异步段。
+    // 只做 1 不做 2，异常会变成 unhandled async error ——
+    // 单测里直接把用例判红，真机上则刷一堆红字。
     try {
-      FlutterScreenOverlay.shareData({
+      final sending = FlutterScreenOverlay.shareData({
         // 必须带 type：主 → overlay 方向上除了字幕，还有 settings / state，
         // 不带类型的话 overlay 只能靠「有没有 sourceText 字段」猜，很脆。
         'type': OverlayMessageType.subtitle,
@@ -1932,9 +2026,18 @@ class TranslationService extends ChangeNotifier {
         'isFinal': _pendingIsFinal,
         'timestamp': DateTime.now().millisecondsSinceEpoch,
       });
+      sending.catchError((Object e) {
+        debugPrint('[Overlay] Send failed (async): $e');
+        return null;
+      });
       log('[Overlay] Sent: source="$_pendingSourceText", translated="$_pendingTranslatedText"', name: 'TranslationService');
     } catch (e) {
-      log('[Overlay] Send failed: $e', name: 'TranslationService');
+      // 这里不能再让 log() 抛出去（见函数注释）
+      try {
+        log('[Overlay] Send failed: $e', name: 'TranslationService');
+      } catch (_) {
+        debugPrint('[Overlay] Send failed (log unavailable): $e');
+      }
     }
   }
   
