@@ -21,8 +21,9 @@ import 'package:live_translate/ui/overlay_settings_screen.dart';
 
 void main() {
   group('BUG-1 语言下拉框必须可滚动', () {
-    testWidgets('三个下拉框都设置了 menuMaxHeight 与 itemHeight',
-        (WidgetTester tester) async {
+    testWidgets('三个下拉框都设置了 menuMaxHeight 与 itemHeight', (
+      WidgetTester tester,
+    ) async {
       final service = TranslationService();
 
       await tester.pumpWidget(
@@ -90,11 +91,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final after = find.byType(DropdownMenuItem<String>).evaluate().length;
-      expect(
-        after,
-        greaterThan(before),
-        reason: '下拉菜单未真正展开，后续断言会变成假阳性',
-      );
+      expect(after, greaterThan(before), reason: '下拉菜单未真正展开，后续断言会变成假阳性');
 
       // 菜单项必须是单行 + 省略，否则在 itemHeight 固定高度下会溢出。
       final itemTexts = tester.widgetList<Text>(
@@ -132,8 +129,7 @@ void main() {
       expect(service.overlayErrorCode, isNull);
     });
 
-    testWidgets('首页在无异常时不显示悬浮窗提示条',
-        (WidgetTester tester) async {
+    testWidgets('首页在无异常时不显示悬浮窗提示条', (WidgetTester tester) async {
       final service = TranslationService();
 
       await tester.pumpWidget(
@@ -169,19 +165,17 @@ void main() {
         reason: '内联设置 chip 已迁到独立页',
       );
       // 设置页里也不允许出现窗口生命周期调用（单一所有权）
-      final page =
-          File('lib/ui/overlay_settings_screen.dart').readAsStringSync();
-      expect(
-        page.contains('showOverlay('),
-        false,
-        reason: '设置页不得自己开窗',
-      );
+      final page = File(
+        'lib/ui/overlay_settings_screen.dart',
+      ).readAsStringSync();
+      expect(page.contains('showOverlay('), false, reason: '设置页不得自己开窗');
       expect(page.contains('closeOverlay('), false);
     });
 
     test('设置页不得新增 DropdownButton（会打乱 3 个的守护）', () {
-      final page =
-          File('lib/ui/overlay_settings_screen.dart').readAsStringSync();
+      final page = File(
+        'lib/ui/overlay_settings_screen.dart',
+      ).readAsStringSync();
       expect(page.contains('DropdownButton'), false);
       // v0.16.0：设置项从「六项」变为「字号/透明度/背景色/原文显隐/
       // 译文显隐/双语顺序 + 恢复默认」。
@@ -199,16 +193,11 @@ void main() {
         'SubtitleOrder.values',
         'resetToDefaults',
       ]) {
-        expect(
-          page.contains(key),
-          true,
-          reason: '设置页缺少 $key 对应的控件',
-        );
+        expect(page.contains(key), true, reason: '设置页缺少 $key 对应的控件');
       }
     });
 
-    testWidgets('设置页能在无服务状态下渲染',
-        (WidgetTester tester) async {
+    testWidgets('设置页能在无服务状态下渲染', (WidgetTester tester) async {
       final service = TranslationService();
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -221,6 +210,16 @@ void main() {
       expect(find.text('悬浮窗设置'), findsOneWidget);
       expect(find.text('字幕字号'), findsOneWidget);
       expect(find.text('背景色'), findsOneWidget);
+
+      // ListView 子项懒构建：持久化诊断卡在首屏下方，先滚动到实际位置。
+      await tester.scrollUntilVisible(
+        find.text('设置保存诊断'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('设置保存诊断'), findsOneWidget);
+      expect(find.textContaining('snapshot='), findsOneWidget);
       expect(tester.takeException(), isNull);
 
       service.dispose();

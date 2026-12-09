@@ -133,6 +133,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 _buildOrderCard(service, s),
                 const SizedBox(height: 12),
                 _buildDiagnosticsCard(service),
+                const SizedBox(height: 12),
+                _buildPersistenceCard(service),
                 const SizedBox(height: 16),
                 Center(
                   child: TextButton.icon(
@@ -178,7 +180,11 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
       style: TextStyle(color: color, fontSize: size, height: 1.35),
     );
 
-    final source = line('Hello, this is a preview.', s.fontSize * 0.85, fg.withValues(alpha: 0.72));
+    final source = line(
+      'Hello, this is a preview.',
+      s.fontSize * 0.85,
+      fg.withValues(alpha: 0.72),
+    );
     final target = line('你好，这是预览效果。', s.fontSize, fg);
     // 预览必须跟着显隐走：开关拨了但预览不变，用户无从判断改的是哪一行。
     // v0.15.0：行首图标同样要跟 `showRowIcons` 走，否则拨了开关
@@ -219,11 +225,18 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
         children: [
           Row(
             children: [
-              Icon(Icons.visibility_rounded, size: 13, color: fg.withValues(alpha: 0.5)),
+              Icon(
+                Icons.visibility_rounded,
+                size: 13,
+                color: fg.withValues(alpha: 0.5),
+              ),
               const SizedBox(width: 6),
               Text(
                 '预览',
-                style: TextStyle(color: fg.withValues(alpha: 0.5), fontSize: 11),
+                style: TextStyle(
+                  color: fg.withValues(alpha: 0.5),
+                  fontSize: 11,
+                ),
               ),
             ],
           ),
@@ -277,7 +290,11 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
           Expanded(
             child: Text(
               text,
-              style: TextStyle(color: color, fontSize: 13, fontWeight: FontWeight.w500),
+              style: TextStyle(
+                color: color,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
           if (granted == false)
@@ -291,7 +308,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               ),
               child: const Text('去授权', style: TextStyle(fontSize: 12)),
             )
-          else if (granted == true && service.isServiceRunning && !service.isOverlayVisible)
+          else if (granted == true &&
+              service.isServiceRunning &&
+              !service.isOverlayVisible)
             TextButton(
               onPressed: () async {
                 final r = await service.retryOverlay();
@@ -332,8 +351,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             label: '小一点',
             onTap: OverlaySettingsStore.instance.current.canDecreaseFont
                 ? () => service.updateOverlaySettings(
-                      OverlaySettingsStore.instance.current.withSmallerFont,
-                    )
+                    OverlaySettingsStore.instance.current.withSmallerFont,
+                  )
                 : null,
           ),
           const SizedBox(width: 8),
@@ -342,8 +361,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             label: '大一点',
             onTap: OverlaySettingsStore.instance.current.canIncreaseFont
                 ? () => service.updateOverlaySettings(
-                      OverlaySettingsStore.instance.current.withLargerFont,
-                    )
+                    OverlaySettingsStore.instance.current.withLargerFont,
+                  )
                 : null,
           ),
         ],
@@ -398,9 +417,10 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               selected: s.backgroundColor == preset,
               swatch: preset.background,
               onTap: () => service.updateOverlaySettings(
-                    OverlaySettingsStore.instance.current
-                        .copyWith(backgroundColor: preset),
-                  ),
+                OverlaySettingsStore.instance.current.copyWith(
+                  backgroundColor: preset,
+                ),
+              ),
             ),
         ],
       ),
@@ -435,7 +455,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 child: Text(
                   '原文（识别结果）',
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: s.showSource ? 0.9 : 0.45),
+                    color: Colors.white.withValues(
+                      alpha: s.showSource ? 0.9 : 0.45,
+                    ),
                     fontSize: 13,
                   ),
                 ),
@@ -452,7 +474,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 child: Text(
                   '译文（翻译结果）',
                   style: TextStyle(
-                    color: Colors.white.withValues(alpha: s.showTarget ? 0.9 : 0.45),
+                    color: Colors.white.withValues(
+                      alpha: s.showTarget ? 0.9 : 0.45,
+                    ),
                     fontSize: 13,
                   ),
                 ),
@@ -485,7 +509,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                       '行首图标',
                       style: TextStyle(
                         color: Colors.white.withValues(
-                            alpha: s.showRowIcons ? 0.9 : 0.45),
+                          alpha: s.showRowIcons ? 0.9 : 0.45,
+                        ),
                         fontSize: 13,
                       ),
                     ),
@@ -503,8 +528,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               Switch(
                 value: s.showRowIcons,
                 onChanged: (v) => service.updateOverlaySettings(
-                  OverlaySettingsStore.instance.current
-                      .copyWith(showRowIcons: v),
+                  OverlaySettingsStore.instance.current.copyWith(
+                    showRowIcons: v,
+                  ),
                 ),
               ),
             ],
@@ -529,8 +555,10 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
     bool? source,
     bool? target,
   }) async {
-    var next = OverlaySettingsStore.instance.current
-        .copyWith(showSource: source, showTarget: target);
+    var next = OverlaySettingsStore.instance.current.copyWith(
+      showSource: source,
+      showTarget: target,
+    );
     if (!next.showSource && !next.showTarget) {
       // 两个都关 → 以「这次想关的那个」为代价，把另一个打开
       next = source == false
@@ -568,8 +596,10 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               onTap: s.order == order
                   ? null
                   : () => service.updateOverlaySettings(
-                        OverlaySettingsStore.instance.current.copyWith(order: order),
+                      OverlaySettingsStore.instance.current.copyWith(
+                        order: order,
                       ),
+                    ),
             ),
         ],
       ),
@@ -579,6 +609,46 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
   // ---------------------------------------------------------------------------
   // 原生诊断摘要
   // ---------------------------------------------------------------------------
+
+  Widget _buildPersistenceCard(TranslationService service) {
+    final store = OverlaySettingsStore.instance;
+    final current = store.current;
+    return _card(
+      title: '设置保存诊断',
+      icon: Icons.save_outlined,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            store.describePersistence(),
+            style: TextStyle(
+              color: Colors.grey[400],
+              fontSize: 12,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '当前已恢复：${current.toString()}',
+            style: TextStyle(
+              color: Colors.grey[600],
+              fontSize: 11,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '操作后请重启 App 再看本诊断；若只在本次运行变化，表示写入未落盘。',
+            style: TextStyle(
+              color: Colors.grey[600],
+              fontSize: 11,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   Widget _buildDiagnosticsCard(TranslationService service) {
     final diag = service.overlayDiagnostics;
@@ -607,13 +677,21 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             '挂载：${tri(diag?.viewAttached)}　'
             '几何可见：${tri(diag?.geometryLooksVisible)}　'
             '已绘制：${tri(diag?.contentActuallyPainted)}',
-            style: TextStyle(color: Colors.grey[400], fontSize: 12, height: 1.5),
+            style: TextStyle(
+              color: Colors.grey[400],
+              fontSize: 12,
+              height: 1.5,
+            ),
           ),
           // 原始摘要（原生侧读到的五项）。出问题时用户可以直接复制这一段。
           const SizedBox(height: 6),
           Text(
             diag == null ? '尚未读取到原生状态' : diag.toString(),
-            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+            style: TextStyle(
+              color: Colors.grey[600],
+              fontSize: 11,
+              height: 1.5,
+            ),
           ),
         ],
       ),
@@ -658,7 +736,11 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             const SizedBox(height: 6),
             Text(
               subtitle,
-              style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.4),
+              style: TextStyle(
+                color: Colors.grey[600],
+                fontSize: 11,
+                height: 1.4,
+              ),
             ),
           ],
           const SizedBox(height: 10),
