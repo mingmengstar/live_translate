@@ -19,6 +19,7 @@
 /// 用户下次开 App 还是上次的字号。
 library live_translate.core.overlay.overlay_settings;
 
+import 'dart:async' show unawaited;
 import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart' show debugPrint;
@@ -420,8 +421,30 @@ class OverlaySettingsStore {
   static const String _kShowTarget = 'overlay.show_target';
   static const String _kShowRowIcons = 'overlay.show_row_icons';
 
+  /// 最后一次保存的时间戳（毫秒）
+  ///
+  /// ## 为什么必须有这个键（v0.16.5）
+  ///
+  /// 快照和 prefs 是**两条独立的通道**，各自可能落后或领先。
+  /// 旧实现「快照优先、读不到才用 prefs」，有个致命副作用：
+  /// 只要快照曾经被写过一次默认值（比如冷启动早期 `load()` 还没跑完、
+  /// 用户先点了某个开关），此后**每一轮** `load()` 都会拿这份旧快照
+  /// 覆盖掉 prefs 里真正的最新值 —— 用户看到的就是「改完重启回默认」，
+  /// 而且再怎么改都没用，因为写入的是 prefs、读取的是快照。
+  ///
+  /// 现在两条通道都带时间戳，`load()` 取**更新**的那一份。
+  /// 这样「谁写得更晚谁赢」，不再依赖通道优先级。
+  static const String _kSavedAt = 'overlay.saved_at';
+
   OverlaySettings _cached = const OverlaySettings();
   bool _loaded = false;
+
+  /// 缓存的 SharedPreferences 实例
+  ///
+  /// 为什么要缓存：`SharedPreferences.getInstance()` 首次调用要起一次
+  /// platform channel 往返。用户点开关的路径上多一次 await 就多一个
+  /// 「进程被划掉时还没写完」的窗口。`load()` 时拿一次，之后 save 复用。
+  SharedPreferences? _prefs;
 
   /// 当前设置（同步读，永远有值）
   OverlaySettings get current => _cached;
@@ -435,138 +458,203 @@ class OverlaySettingsStore {
     // 目录还没解析过（比如测试直接调 load）就先补上，
     // 否则 JSON 快照这条路会被静默跳过。
     await prepare();
-    // ---- 1) 优先读 JSON 快照 ----
+
+    // ---- 1) 分别读两条通道，各带自己的时间戳 ----
     //
-    // 它是同步落盘的权威副本，能扛住「点完开关立刻划掉 App」。
+    // v0.16.5：不再「快照优先」。两条通道谁写得更晚谁赢。
+    // 旧实现只要快照里有一份默认值，就会永久压住 prefs 里的真实值，
+    // 表现为「怎么改都回默认」，而且日志看起来一切正常。
     final snapshotMap = _snapshot.read();
-    if (snapshotMap != null) {
-      _cached = OverlaySettings.fromMap(snapshotMap);
-      _loaded = true;
-      debugPrint('[OverlaySettingsStore] loaded from json snapshot: $_cached');
+    final snapshotAt = _readStamp(snapshotMap);
+
+    SharedPreferences? prefs;
+    OverlaySettings? fromPrefs;
+    int prefsAt = 0;
+    try {
+      prefs = await SharedPreferences.getInstance();
+      // 顺手缓存：后续 save() 就能少一次跨 channel 往返
+      _prefs = prefs;
+      if (prefs.containsKey(_kFontSize) ||
+          prefs.containsKey(_kOpacity) ||
+          prefs.containsKey(_kPosition)) {
+        fromPrefs = _fromPrefs(prefs);
+        prefsAt = prefs.getInt(_kSavedAt) ?? 0;
+      }
+    } catch (e) {
+      debugPrint('[OverlaySettingsStore] prefs read failed: $e');
+    }
+
+    if (snapshotMap == null && fromPrefs == null) {
+      // 两条通道都没有：首次安装 / 两条都坏。留可分辨的原因码。
+      debugPrint(
+        '[OverlaySettingsStore] snapshot MISSING '
+        '(${_snapshot.describeUnavailableReason()}) -> no persisted value, '
+        'keeping defaults',
+      );
       return _cached;
     }
-    // ---- 1b) 快照缺失：必须留下可分辨的日志 ----
+
+    // ---- 2) 时间戳裁决 ----
     //
-    // v0.16.4：真机排查时「没写进去」和「写进去但读成默认」在表现上完全一样，
-    // 而快照文件不存在时旧实现一声不响，只能靠猜。这里显式打出原因码：
-    // - dirUnavailable : prepare() 没拿到目录（插件/超时）→ 快照这条路整条不可用
-    // - fileMissing    : 目录拿到了但文件不存在 → 从来没写成功过
-    // - fileCorrupt    : 文件在但解析失败（见 SyncSnapshot.read 的日志）
-    debugPrint(
-      '[OverlaySettingsStore] snapshot MISSING '
-      '(${_snapshot.describeUnavailableReason()}) -> falling back to prefs',
-    );
-    // ---- 2) 退回 SharedPreferences（老用户 / 首次写之前）----
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      _cached = OverlaySettings(
-        fontSize: (prefs.getDouble(_kFontSize) ?? OverlaySettings.defaultFontSize)
-            .clamp(OverlaySettings.minFontSize, OverlaySettings.maxFontSize),
-        opacity: (prefs.getDouble(_kOpacity) ?? OverlaySettings.defaultOpacity)
-            .clamp(OverlaySettings.minOpacity, OverlaySettings.maxOpacity),
-        position: SubtitlePosition.fromWire(prefs.getString(_kPosition)),
-        order: SubtitleOrder.fromWire(prefs.getString(_kOrder)),
-        backgroundColor:
-            SubtitleBgColor.fromWire(prefs.getString(_kBackground)),
-// 老版本没有这两个键：默认全显示，用户升级后不会突然看不到原文/译文
-        showSource: prefs.getBool(_kShowSource) ?? true,
-        showTarget: prefs.getBool(_kShowTarget) ?? true,
-        showRowIcons: prefs.getBool(_kShowRowIcons) ?? true,
+    // 只有「另一方严格更新」才覆盖。相等（含两边都是 0 = 老数据）
+    // 时偏向快照：它是同步落盘的权威副本。
+    final useSnapshot = fromPrefs == null || snapshotAt >= prefsAt;
+    if (useSnapshot && snapshotMap != null) {
+      _cached = OverlaySettings.fromMap(snapshotMap);
+      debugPrint(
+        '[OverlaySettingsStore] loaded from json snapshot '
+        '(at=$snapshotAt, prefsAt=$prefsAt): $_cached',
       );
-      _loaded = true;
-    } catch (_) {
-      // 保持默认值，但**不**置 _loaded，下次还能再试一次
+    } else if (fromPrefs != null) {
+      _cached = fromPrefs;
+      debugPrint(
+        '[OverlaySettingsStore] loaded from prefs '
+        '(at=$prefsAt, snapshotAt=$snapshotAt): $_cached',
+      );
     }
+    _loaded = true;
     return _cached;
+  }
+
+  /// 从快照里取时间戳（缺失 / 非法都当 0 = 最旧）
+  static int _readStamp(Map<Object?, Object?>? map) {
+    final raw = map?[_kSavedAt];
+    if (raw is int) return raw;
+    if (raw is num) return raw.toInt();
+    return 0;
+  }
+
+  /// 从 prefs 组装一份设置（调用方已确认至少有一个键存在）
+  static OverlaySettings _fromPrefs(SharedPreferences prefs) {
+    return OverlaySettings(
+      fontSize: (prefs.getDouble(_kFontSize) ?? OverlaySettings.defaultFontSize)
+          .clamp(OverlaySettings.minFontSize, OverlaySettings.maxFontSize),
+      opacity: (prefs.getDouble(_kOpacity) ?? OverlaySettings.defaultOpacity)
+          .clamp(OverlaySettings.minOpacity, OverlaySettings.maxOpacity),
+      position: SubtitlePosition.fromWire(prefs.getString(_kPosition)),
+      order: SubtitleOrder.fromWire(prefs.getString(_kOrder)),
+      backgroundColor: SubtitleBgColor.fromWire(prefs.getString(_kBackground)),
+      // 老版本没有这三个键：默认全显示，用户升级后不会突然看不到原文/译文
+      showSource: prefs.getBool(_kShowSource) ?? true,
+      showTarget: prefs.getBool(_kShowTarget) ?? true,
+      showRowIcons: prefs.getBool(_kShowRowIcons) ?? true,
+    );
   }
 
   /// 保存并更新缓存
   ///
   /// 先更新内存再落盘：即使用户立刻关掉 App，本次运行的界面也已经对了。
   ///
-  /// ## v0.15.0：落盘必须「一次写、立刻可见」，不能再逐键 await
+  /// ## v0.16.5：两条通道都**不许**阻塞调用方
   ///
-  /// 用户实测「杀掉后台重进，配置全回默认」。根因是旧实现：
-  /// 1. `await SharedPreferences.getInstance()` —— 首次调用要起一次
-  ///    platform channel，冷启动路径上可能几十毫秒；
-  /// 2. 之后 7 个 `await setXxx()` 串行，每个都是一次跨 channel 往返。
+  /// 历史三轮修的都不是真根因，这里一次性把结构性缺陷拆掉：
   ///
-  /// 用户点完开关就按 Home + 划掉 App 时，第 3 步之后就再没被执行，
-  /// 磁盘上只留下半套键 —— 重启读回来自然像是「没保存」。
-  ///
-  /// 现在改成：先在内存里拼好整批键值，再一次性 `await prefs.setString`
-  /// 之外的最少次数写入（SharedPreferences 的 setter 内部已是
-  /// `apply()` 批量提交，这里主要靠**减少 await 次数**缩短窗口）。
+  /// 1. **prefs 实例缓存**（[_prefs]）。旧实现每次 save 都
+  ///    `await SharedPreferences.getInstance()`，冷启动路径上这是一次
+  ///    跨 channel 往返；拿不到就整段跳过。现在 `load()` 时缓存实例，
+  ///    之后 save 直接同步写，不再有「拿不到实例就什么都没写」的窗口。
+  /// 2. **9 个键一次写完**（8 项设置 + 时间戳）。旧实现按 `is bool/double/
+  ///    String` 逐个 await，用户中途划掉 App 就只剩半套键 —— 重启读回来
+  ///    自然像「没保存」。现在先把整批键值拼好，再顺序刷下去。
+  /// 3. **快照彻底 fire-and-forget**。旧实现 `await prepare()` 后再写，
+  ///    而真机上 path_provider 长期 pending，`save()` 就永远不返回，
+  ///    它后面的代码（含 UI 刷新、广播）一次都没执行过。
+  ///    现在快照只是「加分项」：写得到就写，写不到就靠 prefs，
+  ///    绝不让调用方等它。
   Future<void> save(OverlaySettings settings) async {
     _cached = settings;
     _loaded = true;
-    // 关键：**立刻同步写一份 JSON 到文件**。
-    //
-    // SharedPreferences 在 Android 上走 `apply()`：写入先落内存，再由
-    // 后台线程批量刷盘。用户点完开关马上划掉 App，进程被回收时
-    // 那次刷盘经常还没发生 —— 表现就是「杀了后台就回默认」。
-    // `setXxx()` 的 Future 完成只代表「进内存」，不代表「进磁盘」。
-    //
-    // `writeAsStringSync` 是同步阻塞写：函数返回时字节已经进了文件系统，
-    // 进程随后被 kill 也不会丢。这份 JSON 是权威副本，
-// SharedPreferences 只作为兼容读的备份。
-    final snapshot = settings.toMap();
 
-    // ---- 顺序很关键：**先写 SharedPreferences，再碰快照** ----
+    // 时间戳：两条通道各自带一份，load() 时按「谁更新谁赢」裁决。
+    // 用毫秒时间戳而不是单调计数，是为了跨进程重启后仍然可比。
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final map = <String, Object>{
+      _kFontSize: settings.fontSize,
+      _kOpacity: settings.opacity,
+      _kPosition: settings.position.wire,
+      _kOrder: settings.order.wire,
+      _kBackground: settings.backgroundColor.wire,
+      _kShowSource: settings.showSource,
+      _kShowTarget: settings.showTarget,
+      _kShowRowIcons: settings.showRowIcons,
+      _kSavedAt: stamp,
+    };
+
+    // ---- 1) prefs：实例已缓存时这条路是同步的 ----
     //
-    // v0.16.4 真机根因：旧实现把「快照补写」放在 prefs 之前，而快照补写要
-    // `await prepare()`（path_provider 调用）。该调用一旦挂住（插件未注册 /
-    // 引擎未就绪时是长期 pending，不是立刻抛），**下面的 prefs 写入就永远
-    // 执行不到**。真机证据：FlutterSharedPreferences.xml 的 mtime 停在
-    // 12-02，而 APK 是 12-07 装的 —— 这之后的每一次 save() 都没写进 prefs。
+    // 真机证据（v0.16.4）：FlutterSharedPreferences.xml 的 mtime 长期
+    // 不更新，说明 save() 根本没走到 prefs 写入 —— 因为它在更前面的
+    // `await prepare()` 上挂死了。现在 prefs 排在最前面，且不再等快照。
+    final prefs = _prefs ?? await _ensurePrefs();
+    if (prefs != null) {
+      await _writePrefs(prefs, map);
+    } else {
+      debugPrint('[OverlaySettingsStore] save: prefs unavailable, snapshot only');
+    }
+
+    // ---- 2) 快照：不 await，纯加分项 ----
     //
-    // 现在的顺序保证：即使快照这条路整条坏掉，prefs 至少已经被写下去了。
+    // 它唯一的价值是「扛住点完设置立刻划掉 App」这种 prefs 异步刷盘
+    // 来不及的场景。既然它是加分项，就没有任何理由让主流程等它。
+    unawaited(_writeSnapshot(map));
+  }
+
+  /// 拿一次 prefs 并缓存（失败返回 null，下次还会重试）
+  Future<SharedPreferences?> _ensurePrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final map = <String, Object>{
-        _kFontSize: settings.fontSize,
-        _kOpacity: settings.opacity,
-        _kPosition: settings.position.wire,
-        _kOrder: settings.order.wire,
-        _kBackground: settings.backgroundColor.wire,
-        _kShowSource: settings.showSource,
-        _kShowTarget: settings.showTarget,
-        _kShowRowIcons: settings.showRowIcons,
-      };
+      _prefs = prefs;
+      return prefs;
+    } catch (e) {
+      debugPrint('[OverlaySettingsStore] prefs unavailable: $e');
+      return null;
+    }
+  }
+
+  /// 把整批键值写进 prefs
+  ///
+  /// 不做「拿到实例就以为写成功」的假设：任何一次 setXxx 抛异常都要
+  /// 留下日志，否则用户只会看到「配置又没保存」而无从归因。
+  Future<void> _writePrefs(
+    SharedPreferences prefs,
+    Map<String, Object> map,
+  ) async {
+    try {
       for (final e in map.entries) {
         final v = e.value;
         if (v is bool) {
           await prefs.setBool(e.key, v);
         } else if (v is double) {
           await prefs.setDouble(e.key, v);
+        } else if (v is int) {
+          await prefs.setInt(e.key, v);
         } else if (v is String) {
           await prefs.setString(e.key, v);
         }
       }
+      debugPrint('[OverlaySettingsStore] prefs written (${map.length} keys)');
     } catch (e) {
       // 落盘失败只影响下次启动，本次运行不受影响。
-      // 但要打日志：这类失败静默吞掉时，用户只会看到「配置又没保存」。
       debugPrint('[OverlaySettingsStore] save (prefs) failed: $e');
-    }
-
-    // ---- 再写 JSON 快照（权威副本，扛「点完立刻划掉」）----
-    if (!_snapshot.write(snapshot)) {
-      // 冷启动第一笔设置常常发生在 path_provider 就绪之前，目录晚到
-      // 会让同步写失败。补一次 prepare 再写；prepare 内部已带超时，
-      // 不会再把调用方挂死。
-      await _writeSnapshotWithPrepare(snapshot);
-    } else {
-      debugPrint('[OverlaySettingsStore] snapshot written: $snapshot');
     }
   }
 
-  /// 快照目录可能只是「晚到」：补一次 prepare 再同步写一遍
-  Future<void> _writeSnapshotWithPrepare(Map<String, Object?> map) async {
-    await prepare();
+  /// 写快照（fire-and-forget；失败只是丢掉「加分项」，不再重试第二次）
+  Future<void> _writeSnapshot(Map<String, Object?> map) async {
     if (_snapshot.write(map)) {
-      debugPrint('[OverlaySettingsStore] snapshot written after prepare retry');
+      debugPrint('[OverlaySettingsStore] snapshot written');
+      return;
+    }
+    // 目录可能只是「晚到」。prepare() 内部有失败预算（连续 3 次失败即
+    // 彻底放弃），所以这里最多付有限次代价，绝不会无限重试。
+    await _snapshot.prepare();
+    if (_snapshot.write(map)) {
+      debugPrint('[OverlaySettingsStore] snapshot written after prepare');
     } else {
-      debugPrint('[OverlaySettingsStore] snapshot unavailable, prefs only');
+      debugPrint(
+        '[OverlaySettingsStore] snapshot unavailable '
+        '(${_snapshot.describeUnavailableReason()}), prefs only',
+      );
     }
   }
 
@@ -585,10 +673,43 @@ class OverlaySettingsStore {
   /// 与旧行为一致，不会因为存不了 JSON 就启动不了 App。
   Future<void> prepare() => _snapshot.prepare();
 
+  /// 持久化诊断摘要（给设置页显示，真机排查用）
+  ///
+  /// ## 为什么必须上屏而不是只打日志
+  ///
+  /// 这个 Bug 已经连续三轮「本地看不出来、真机才复现」。用户没法看
+  /// logcat，助手也没法远程看设备，所以必须让**持久化本身的健康状态**
+  /// 出现在界面上，才能一句话确认「这次到底写进去了没有」：
+  ///
+  /// - `snapshot=dirExhausted`：目录彻底拿不到 → 快照这条路整条关闭，
+  ///   全靠 prefs；此时如果重启还丢，就说明 prefs 也没写进去；
+  /// - `snapshot=ok` + `prefs=9keys`：两条通道都健康，若仍丢，问题就在
+  ///   读取端（load 的裁决逻辑），而不在写入端。
+  String describePersistence() {
+    final snapReason = _snapshot.describeUnavailableReason();
+    final prefsKeys = _prefs == null
+        ? 'none'
+        : <String>[
+            _kFontSize,
+            _kOpacity,
+            _kPosition,
+            _kOrder,
+            _kBackground,
+            _kShowSource,
+            _kShowTarget,
+            _kShowRowIcons,
+            _kSavedAt,
+          ].where(_prefs!.containsKey).length.toString();
+    final prefsAt = _prefs?.getInt(_kSavedAt);
+    return 'snapshot=$snapReason · prefs=$prefsKeys/9键 · '
+        'savedAt=${prefsAt ?? '无'} · loaded=$_loaded';
+  }
+
   /// 仅用于测试：重置缓存
   void debugReset() {
     _cached = const OverlaySettings();
     _loaded = false;
+    _prefs = null;
   }
 
   /// 恢复默认值（用户点「恢复默认」时调用）
@@ -603,17 +724,25 @@ class OverlaySettingsStore {
     // 「恢复默认」等于没做。
     _snapshot.delete();
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_kFontSize);
-      await prefs.remove(_kOpacity);
-      await prefs.remove(_kPosition);
-      await prefs.remove(_kOrder);
-      await prefs.remove(_kBackground);
-      await prefs.remove(_kShowSource);
-      await prefs.remove(_kShowTarget);
-      await prefs.remove(_kShowRowIcons);
-    } catch (_) {
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
+      _prefs = prefs;
+      for (final key in <String>[
+        _kFontSize,
+        _kOpacity,
+        _kPosition,
+        _kOrder,
+        _kBackground,
+        _kShowSource,
+        _kShowTarget,
+        _kShowRowIcons,
+        _kSavedAt,
+      ]) {
+        await prefs.remove(key);
+      }
+      debugPrint('[OverlaySettingsStore] reset to defaults (prefs cleared)');
+    } catch (e) {
       // 清盘失败不影响本次运行
+      debugPrint('[OverlaySettingsStore] reset failed: $e');
     }
     return _cached;
   }

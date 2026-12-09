@@ -25,6 +25,19 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL = "live_translate/permissions"
     private val AUDIO_CAPTURE_CHANNEL = "live_translate/audio_capture"
     private val AUDIO_STREAM_CHANNEL = "live_translate/audio_stream"
+
+    /// 存储路径通道（Dart 侧 SyncSnapshot 用）
+    ///
+    /// ## 为什么要自建这条通道，而不是继续用 path_provider
+    ///
+    /// 真机事实（v0.16.4）：`getApplicationSupportDirectory()` 在这台设备上
+    /// 从来没成功过，日志原因码恒为 `dirUnavailable`，于是 JSON 快照
+    /// 从来没写过，用户「改完设置重启回默认」。
+    ///
+    /// `Context.getFilesDir()` 是**不需要任何插件**就能拿到的绝对路径，
+    /// 由宿主 Activity 直接回给 Dart 侧，把 path_provider 从关键路径上摘掉。
+    /// 返回的是 App 私有目录（`/data/user/0/<pkg>/files`），无需任何权限。
+    private val STORAGE_CHANNEL = "live_translate/storage"
     private val OVERLAY_PERMISSION_REQUEST_CODE = 1001
     private val AUDIO_PERMISSION_REQUEST_CODE = 1002
     private val NOTIFICATION_PERMISSION_REQUEST_CODE = 1003
@@ -72,6 +85,35 @@ class MainActivity : FlutterActivity() {
             }
         )
         
+        // 存储路径通道：给 Dart 侧 SyncSnapshot 一个不依赖 path_provider 的目录
+        //
+        // 这条通道存在的唯一原因见 STORAGE_CHANNEL 的注释：真机上
+        // path_provider 拿不到目录，导致 JSON 快照从来没写过，
+        // 用户「改完设置、重启回默认」。Context.getFilesDir() 一定可用。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, STORAGE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "appFilesDir" -> {
+                    try {
+                        val dir = filesDir
+                        if (!dir.exists()) dir.mkdirs()
+                        result.success(dir.absolutePath)
+                    } catch (e: Throwable) {
+                        android.util.Log.w("MainActivity", "读取 filesDir 失败: ${e.message}", e)
+                        result.error("FILES_DIR_UNAVAILABLE", e.message, null)
+                    }
+                }
+                "appCacheDir" -> {
+                    try {
+                        result.success(cacheDir.absolutePath)
+                    } catch (e: Throwable) {
+                        android.util.Log.w("MainActivity", "读取 cacheDir 失败: ${e.message}", e)
+                        result.error("CACHE_DIR_UNAVAILABLE", e.message, null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         // 设置权限检查 MethodChannel
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

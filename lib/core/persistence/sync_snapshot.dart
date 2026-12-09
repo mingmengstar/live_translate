@@ -25,19 +25,46 @@
 ///
 /// 注意：这里刻意**不做异步**。异步就没有意义了 ——
 /// 整个设计目标就是「函数返回即落盘」。
+///
+/// ## v0.16.5：目录解析不再只押 path_provider
+///
+/// 真机事实（v0.16.4 复测）：`/data/data/com.example.live_translate` 下
+/// `overlay_settings.json` **从未生成**，日志原因码是 `dirUnavailable` ——
+/// 也就是 `getApplicationSupportDirectory()` 在这台机器上从来没成功过
+/// （插件未注册 / 长期 pending，超时后等同失败）。
+///
+/// 结论：**把整条持久化链押在 path_provider 上就是设计错误**。
+/// 现在改成四级回落，任何一级成功就够用：
+///
+/// 1. 测试注入目录（`debugUseDirectory`，只给 flutter test 用）；
+/// 2. **原生通道** `live_translate/storage` 的 `appFilesDir`
+///    （= `Context.getFilesDir()`，绝对路径，不经过任何插件）；
+/// 3. **纯 Dart 推导** `Directory.systemTemp.parent/files`
+///    （Android 上 `systemTemp` 就是 app 的 cacheDir，其父目录就是
+///    `/data/user/0/<pkg>`，拼上 `files` 即 `getFilesDir()` 的等价路径）；
+/// 4. `getApplicationDocumentsDirectory()`（path_provider，**放最后**：
+///    它可能长期 pending，放前面会白等 800ms）。
+///
+/// 每一级都必须**实测可写**（写一个探针文件再删）才被接受，
+/// 不做「拿到目录就当能用」的假设。
+///
+/// 另外补了**失败预算**：连续 [kMaxPrepareFailures] 次都拿不到目录后
+/// 直接放弃快照（只走 prefs），避免每次 save 都付一次超时代价。
 library live_translate.core.persistence.sync_snapshot;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:path_provider/path_provider.dart';
 
 /// 一个「同步写、优先读」的 JSON 键值快照
 class SyncSnapshot {
   SyncSnapshot(this.fileName);
 
-  /// 文件名（放在 `ApplicationSupportDirectory` 下）
+  /// 文件名（放在 App 私有目录下）
   final String fileName;
 
   File? _file;
@@ -45,28 +72,48 @@ class SyncSnapshot {
   /// 是否已**成功**解析过目录
   ///
   /// v0.16.0 修正：旧实现一进 [prepare] 就把 `_prepared = true` 置上，
-  /// 于是 `getApplicationSupportDirectory()` 只要在冷启动早期失败一次
-  /// （path_provider 尚未就绪），`_file` 就永远是 null：
-  /// [read] 恒返回 null、[write] 直接 return —— 快照机制整条失效，
-  /// 而且因为 `_prepared` 已置位，**永远不会再重试**。
-  /// 表现正是用户反复反馈的「改完设置、重启就回默认」。
-  /// 现在只有真正拿到目录才置位，失败留给下一次调用再试。
+  /// 于是目录解析只要在冷启动早期失败一次，`_file` 就永远是 null：
+  /// [read] 恒返回 null、[write] 直接 return —— 快照机制整条失效。
+  /// 现在只有真正拿到**可写**目录才置位。
   bool _prepared = false;
 
-  /// 解析目录。启动时调一次即可；[read] / [write] 内部也会兜底调用。
-  /// 失败**不**算解析过，下次还会重试。
+  /// 正在解析中（避免并发重复解析 / 重复付超时）
+  Future<void>? _inflight;
+
+  /// 连续失败次数（见 [kMaxPrepareFailures]）
+  int _prepareFailures = 0;
+
+  /// 解析目录。启动时调一次即可；调用方也可兜底调用。
+  /// 失败**不**算解析过，下次还会重试 —— 但最多重试 [kMaxPrepareFailures] 次。
+  ///
   /// ## v0.16.4：必须带超时，否则会「静默堵死整条持久化链」
   ///
-  /// 真机实证（/data/data/.../shared_prefs 时间戳停在 12-02，而 APK 是 12-07
-  /// 装的）：`getApplicationSupportDirectory()` 在插件未注册 / 引擎未就绪时
+  /// 真机实证（shared_prefs 时间戳停在旧日期，而 APK 是新装的）：
+  /// `getApplicationSupportDirectory()` 在插件未注册 / 引擎未就绪时
   /// **不是立刻抛异常，而是长期 pending**。调用方 `save()` 里
-  /// `await _writeSnapshotWithPrepare(...)` 就永远不返回，于是它**后面**
-  /// 那段 SharedPreferences 写入一次都没执行过 —— 连 `overlay.*` 的旧键都
-  /// 没被刷新，用户看到的正是「改完重启回默认」。
-  ///
-  /// 所以这里用 [kPrepareTimeout] 硬性截断：超时等同失败，保留
-  /// `_prepared=false` 留给下次重试，**绝不**让上层 await 悬空。
+  /// `await prepare()` 就永远不返回，于是它**后面**那段 SharedPreferences
+  /// 写入一次都没执行过 —— 用户看到的正是「改完重启回默认」。
   static const Duration kPrepareTimeout = Duration(milliseconds: 800);
+
+  /// 原生通道（`Context.getFilesDir()`）的等待上限。
+  ///
+  /// 比 [kPrepareTimeout] 短得多：它只是一次普通的 MethodChannel 往返，
+  /// 正常在毫秒级。等不到就当这条通道不可用，立刻走下一级。
+  static const Duration kNativeDirTimeout = Duration(milliseconds: 300);
+
+  /// 连续失败多少次后彻底放弃快照（只走 SharedPreferences）
+  ///
+  /// 为什么要有上限：每失败一次就要付一次 [kPrepareTimeout]。
+  /// 若目录永远拿不到（真机当前状态），每次点设置都卡 800ms，
+  /// 那是比「丢设置」更糟的体验。
+  static const int kMaxPrepareFailures = 3;
+
+  /// 主 App 侧注册的存储通道（见 `MainActivity.kt`）
+  ///
+  /// 刻意**不**依赖 path_provider：插件注册失败的场景下，
+  /// 我们自己声明的通道照样能通。
+  static const MethodChannel _storageChannel =
+      MethodChannel('live_translate/storage');
 
   /// 是否跑在 `flutter test` 里
   ///
@@ -75,12 +122,28 @@ class SyncSnapshot {
   /// "Pending timers" 而让整条用例失败（真实报错，不是误报）。
   /// 测试里的 platform channel 本来就是未注册的，会直接抛
   /// MissingPluginException，不需要超时兜底。
+  ///
+  /// 测试环境还要**跳过所有自动回落**（原生通道 / systemTemp 推导）：
+  /// 否则 `flutter test` 会往 `/tmp/files` 这种机器级共享目录里写文件，
+  /// 上一个用例留下的 `app_settings.json` 会污染下一个用例，
+  /// 让「默认值断言」随机变红。测试必须靠 [debugUseDirectory] 显式注入。
   static bool get _isFlutterTest =>
       Platform.environment.containsKey('FLUTTER_TEST');
 
-  Future<void> prepare() async {
-    if (_prepared) return;
-    // 测试注入的目录优先：绕开 path_provider（flutter test 无插件注册）
+  /// 失败预算是否已耗尽
+  bool get _exhausted => _prepareFailures >= kMaxPrepareFailures;
+
+  Future<void> prepare() {
+    if (_prepared || _exhausted) return Future<void>.value();
+    final inflight = _inflight;
+    if (inflight != null) return inflight;
+    final task = _prepareOnce();
+    _inflight = task.whenComplete(() => _inflight = null);
+    return _inflight!;
+  }
+
+  Future<void> _prepareOnce() async {
+    // 测试注入的目录优先：绕开一切平台通道
     final injected = _injectedDir;
     if (injected != null) {
       try {
@@ -89,32 +152,126 @@ class SyncSnapshot {
         }
         _file = File('${injected.path}/$fileName');
         _prepared = true;
+        _prepareFailures = 0;
         return;
       } catch (e) {
         debugPrint('[SyncSnapshot:$fileName] injected dir failed: $e');
         return;
       }
     }
+
+    final dir = await _resolveDirectory();
+    if (dir == null) {
+      _prepareFailures++;
+      debugPrint(
+        '[SyncSnapshot:$fileName] prepare failed '
+        '(${_prepareFailures}/${kMaxPrepareFailures}, will '
+        '${_exhausted ? 'NOT ' : ''}retry)',
+      );
+      if (_exhausted) {
+        // 只打一次，之后静默：否则每次点设置都刷一行无用日志
+        debugPrint(
+          '[SyncSnapshot:$fileName] giving up on snapshot -> prefs only',
+        );
+      }
+      return;
+    }
+    _file = File('${dir.path}/$fileName');
+    _prepared = true;
+    _prepareFailures = 0;
+    debugPrint('[SyncSnapshot:$fileName] snapshot dir ready: ${dir.path}');
+  }
+
+  /// 四级回落解析目录，返回第一个**实测可写**的目录
+  Future<Directory?> _resolveDirectory() async {
+    // ---- 0) 测试环境：拒绝一切自动回落 ----
+    //
+    // 见 [_isFlutterTest] 的说明：测试只能靠 [debugUseDirectory] 注入目录。
+    // 这里显式短路，而不是「让 path_provider 自然抛异常」——后者会在
+    // binding 未初始化时连续消耗 3 次失败预算，把 `giving up` 打进日志，
+    // 看起来像真机故障，实际只是测试环境。
+    if (_isFlutterTest) return null;
+
+    // ---- 2) 原生通道（最可靠：Context.getFilesDir()）----
+    final native = await _nativeFilesDir();
+    if (_isUsable(native)) return native;
+
+    // ---- 3) 纯 Dart 推导（Android: /data/user/0/<pkg>/files）----
+    for (final candidate in _systemTempCandidates()) {
+      if (_isUsable(candidate)) return candidate;
+    }
+
+    // ---- 4) path_provider（放最后：可能长期 pending）----
     try {
-      final dir = _isFlutterTest
-          ? await getApplicationSupportDirectory()
-          : await getApplicationSupportDirectory().timeout(
-              kPrepareTimeout,
-              onTimeout: () => throw StateError(
-                'getApplicationSupportDirectory timed out after '
-                '${kPrepareTimeout.inMilliseconds}ms '
-                '(path_provider 插件可能未注册)',
-              ),
-            );
+      final dir = await getApplicationDocumentsDirectory().timeout(
+        kPrepareTimeout,
+        onTimeout: () => throw StateError(
+          'getApplicationDocumentsDirectory timed out after '
+          '${kPrepareTimeout.inMilliseconds}ms '
+          '(path_provider 插件可能未注册)',
+        ),
+      );
+      if (_isUsable(dir)) return dir;
+    } catch (e) {
+      debugPrint('[SyncSnapshot:$fileName] path_provider unavailable: $e');
+    }
+    return null;
+  }
+
+  /// 通过自建 MethodChannel 拿 `Context.getFilesDir()`
+  ///
+  /// 这是本文件最重要的一级：它与 path_provider 的注册状态**完全无关**，
+  /// 只要 Flutter 引擎正常、MainActivity 的 channel 装上了，就一定通。
+  Future<Directory?> _nativeFilesDir() async {
+    if (_isFlutterTest) return null;
+    try {
+      final path = await _storageChannel
+          .invokeMethod<String>('appFilesDir')
+          .timeout(kNativeDirTimeout);
+      if (path == null || path.trim().isEmpty) return null;
+      return Directory(path.trim());
+    } catch (e) {
+      debugPrint('[SyncSnapshot:$fileName] native appFilesDir unavailable: $e');
+      return null;
+    }
+  }
+
+  /// 纯 Dart 推导候选目录（不依赖任何插件）
+  ///
+  /// Android 上 `Directory.systemTemp` 是 App 的 `cacheDir`
+  /// （`/data/user/0/<pkg>/cache`），其父目录即 `/data/user/0/<pkg>`，
+  /// 拼 `files` 就是 `getFilesDir()`。cache 本身只作为最后兜底：
+  /// 系统清缓存时会把设置一起清掉，不能当主路径。
+  Iterable<Directory> _systemTempCandidates() sync* {
+    if (_isFlutterTest) return;
+    try {
+      final tmp = Directory.systemTemp;
+      yield Directory('${tmp.parent.path}${Platform.pathSeparator}files');
+      yield tmp;
+    } catch (e) {
+      debugPrint('[SyncSnapshot:$fileName] systemTemp unavailable: $e');
+    }
+  }
+
+  /// 目录是否真的可用：能创建、能写、能删一个探针文件
+  ///
+  /// 不做「拿到路径就当能用」的假设 —— 只读分区 / 权限被拒 / 路径是文件
+  /// 这几种情况下 `Directory` 对象照样能构造出来。
+  bool _isUsable(Directory? dir) {
+    if (dir == null) return false;
+    try {
       if (!dir.existsSync()) {
         dir.createSync(recursive: true);
       }
-      _file = File('${dir.path}/$fileName');
-      _prepared = true;
+      final probe = File(
+        '${dir.path}${Platform.pathSeparator}.$fileName.probe',
+      );
+      probe.writeAsStringSync('1', flush: true);
+      probe.deleteSync();
+      return true;
     } catch (e) {
-      // 没有目录就退化成「只用 SharedPreferences」，不能让 App 起不来；
-      // 但保留 _prepared=false，下一次 load/save 还能再试。
-      debugPrint('[SyncSnapshot:$fileName] prepare failed (will retry): $e');
+      debugPrint('[SyncSnapshot:$fileName] dir not writable (${dir.path}): $e');
+      return false;
     }
   }
 
@@ -166,10 +323,12 @@ class SyncSnapshot {
   void debugReset() {
     _file = null;
     _prepared = false;
+    _inflight = null;
+    _prepareFailures = 0;
     _injectedDir = null;
   }
 
-  /// 仅用于测试：注入一个目录，绕开 path_provider
+  /// 仅用于测试：注入一个目录，绕开所有平台通道
   ///
   /// `flutter test` 是纯 Dart VM，没有插件注册，
   /// `getApplicationSupportDirectory()` 必然抛 MissingPluginException，
@@ -179,22 +338,27 @@ class SyncSnapshot {
   void debugUseDirectory(String dirPath) {
     _injectedDir = Directory(dirPath);
     _prepared = false;
+    _inflight = null;
+    _prepareFailures = 0;
     _file = null;
   }
 
   Directory? _injectedDir;
 
-  /// 诊断用：说明「为什么读不到快照」，供上层日志区分三种失败形态
+  /// 诊断用：说明「为什么读不到快照」，供上层日志区分失败形态
   ///
   /// 真机排查最怕「什么都读不到但日志一片安静」。返回的字符串会被直接
   /// 打进 `[OverlaySettingsStore] snapshot MISSING (...)` 里：
-  /// - `dirUnavailable`：prepare() 没拿到目录（插件未注册 / 超时）
+  /// - `dirUnavailable`：prepare() 没拿到目录（还会继续重试）
+  /// - `dirExhausted`：连续失败达上限，已彻底放弃快照（只走 prefs）
   /// - `fileMissing`：目录正常，但文件不存在 —— 说明从来没写成功过
   /// - `fileEmpty`：文件在但内容为空（写到一半被杀）
   /// - `ok`：文件存在且非空（走到这里说明是解析失败，见 read 的日志）
   String describeUnavailableReason() {
     final file = _file;
-    if (file == null) return 'dirUnavailable';
+    if (file == null) {
+      return _exhausted ? 'dirExhausted' : 'dirUnavailable';
+    }
     try {
       if (!file.existsSync()) return 'fileMissing';
       if (file.readAsStringSync().trim().isEmpty) return 'fileEmpty';

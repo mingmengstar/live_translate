@@ -22,6 +22,8 @@
 /// 默认成日语会让新用户第一次打开就看到「模型缺失」。
 library live_translate.core.service.app_settings;
 
+import 'dart:async' show unawaited;
+
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -176,12 +178,9 @@ class AppSettingsStore {
       _mtTargetLang = _knownOrDefault(mtTargetLang, _mtTargetLang);
     }
     _loaded = true;
-    // 关键：**立刻同步写一份 JSON 到文件**。
-    //
-    // `prefs.setString()` 的 Future 完成只代表「进内存」，不代表「进磁盘」。
-    // 用户点完下拉框马上划掉 App，那次异步刷盘经常还没发生 ——
-    // 表现就是「杀了后台就回默认」。`writeAsStringSync` 返回即落盘。
-    _snapshot.write(toMap());
+    // v0.16.5：与 OverlaySettingsStore 统一顺序 —— **先 prefs，后快照**，
+    // 且快照不 await。理由见 overlay_settings.dart 的 save()：
+    // 快照目录解析可能长期 pending，绝不能挡在 prefs 写入前面。
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kAsrLanguage, _asrLanguage);
@@ -190,6 +189,17 @@ class AppSettingsStore {
     } catch (_) {
       // 落盘失败只影响下次启动，本次运行不受影响
     }
+    unawaited(_writeSnapshot());
+  }
+
+  /// 写快照（fire-and-forget；失败只是丢掉「加分项」）
+  ///
+  /// `prepare()` 内部有失败预算（连续 3 次失败即彻底放弃），
+  /// 所以这里最多付有限次代价，绝不会无限重试。
+  Future<void> _writeSnapshot() async {
+    if (_snapshot.write(toMap())) return;
+    await _snapshot.prepare();
+    _snapshot.write(toMap());
   }
 
   /// 保存「下载哪种识别模型 / 翻译模型 / 要不要 VAD / 用哪个 VAD 后端」
@@ -223,7 +233,8 @@ class AppSettingsStore {
       // 同上
     }
     if (!_snapshot.write(toMap())) {
-      // 目录晚到：补一次 prepare 再写。prepare 内部已带超时，不会挂死。
+      // 目录晚到：补一次 prepare 再写。prepare 内部已带超时与失败预算，
+      // 不会挂死，也不会无限重试。
       await prepare();
       _snapshot.write(toMap());
     }
