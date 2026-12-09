@@ -208,11 +208,11 @@ class AppSettingsStore {
     }
     _loaded = true;
     // 同上：先同步落盘，再走 prefs 兼容写。
-    if (!_snapshot.write(toMap())) {
-      // 同上：模型/后端选择同样不能被「目录晚到」吃掉。
-      await prepare();
-      _snapshot.write(toMap());
-    }
+    //
+    // v0.16.4：**先 prefs 后快照**。旧实现把 `await prepare()` 放在 prefs 之前，
+    // 而 prepare 里的 path_provider 调用在插件未就绪时会长期 pending 而不是
+    // 抛异常，于是下面的 prefs 写入永远执行不到 —— 这正是真机上
+    // FlutterSharedPreferences.xml 时间戳长期不更新的原因。
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_kAsrVariant, _asrVariant.name);
@@ -221,6 +221,11 @@ class AppSettingsStore {
       await prefs.setString(_kVadBackend, _vadBackend.name);
     } catch (_) {
       // 同上
+    }
+    if (!_snapshot.write(toMap())) {
+      // 目录晚到：补一次 prepare 再写。prepare 内部已带超时，不会挂死。
+      await prepare();
+      _snapshot.write(toMap());
     }
   }
 

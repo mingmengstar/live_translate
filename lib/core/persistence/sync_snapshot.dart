@@ -30,7 +30,7 @@ library live_translate.core.persistence.sync_snapshot;
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 
 /// 一个「同步写、优先读」的 JSON 键值快照
@@ -55,10 +55,57 @@ class SyncSnapshot {
 
   /// 解析目录。启动时调一次即可；[read] / [write] 内部也会兜底调用。
   /// 失败**不**算解析过，下次还会重试。
+  /// ## v0.16.4：必须带超时，否则会「静默堵死整条持久化链」
+  ///
+  /// 真机实证（/data/data/.../shared_prefs 时间戳停在 12-02，而 APK 是 12-07
+  /// 装的）：`getApplicationSupportDirectory()` 在插件未注册 / 引擎未就绪时
+  /// **不是立刻抛异常，而是长期 pending**。调用方 `save()` 里
+  /// `await _writeSnapshotWithPrepare(...)` 就永远不返回，于是它**后面**
+  /// 那段 SharedPreferences 写入一次都没执行过 —— 连 `overlay.*` 的旧键都
+  /// 没被刷新，用户看到的正是「改完重启回默认」。
+  ///
+  /// 所以这里用 [kPrepareTimeout] 硬性截断：超时等同失败，保留
+  /// `_prepared=false` 留给下次重试，**绝不**让上层 await 悬空。
+  static const Duration kPrepareTimeout = Duration(milliseconds: 800);
+
+  /// 是否跑在 `flutter test` 里
+  ///
+  /// 测试环境**不能**加超时：`flutter test` 用 fake_async 驱动时间，
+  /// `.timeout()` 创建的定时器会在 widget 测试结束时被判成
+  /// "Pending timers" 而让整条用例失败（真实报错，不是误报）。
+  /// 测试里的 platform channel 本来就是未注册的，会直接抛
+  /// MissingPluginException，不需要超时兜底。
+  static bool get _isFlutterTest =>
+      Platform.environment.containsKey('FLUTTER_TEST');
+
   Future<void> prepare() async {
     if (_prepared) return;
+    // 测试注入的目录优先：绕开 path_provider（flutter test 无插件注册）
+    final injected = _injectedDir;
+    if (injected != null) {
+      try {
+        if (!injected.existsSync()) {
+          injected.createSync(recursive: true);
+        }
+        _file = File('${injected.path}/$fileName');
+        _prepared = true;
+        return;
+      } catch (e) {
+        debugPrint('[SyncSnapshot:$fileName] injected dir failed: $e');
+        return;
+      }
+    }
     try {
-      final dir = await getApplicationSupportDirectory();
+      final dir = _isFlutterTest
+          ? await getApplicationSupportDirectory()
+          : await getApplicationSupportDirectory().timeout(
+              kPrepareTimeout,
+              onTimeout: () => throw StateError(
+                'getApplicationSupportDirectory timed out after '
+                '${kPrepareTimeout.inMilliseconds}ms '
+                '(path_provider 插件可能未注册)',
+              ),
+            );
       if (!dir.existsSync()) {
         dir.createSync(recursive: true);
       }
@@ -119,5 +166,41 @@ class SyncSnapshot {
   void debugReset() {
     _file = null;
     _prepared = false;
+    _injectedDir = null;
+  }
+
+  /// 仅用于测试：注入一个目录，绕开 path_provider
+  ///
+  /// `flutter test` 是纯 Dart VM，没有插件注册，
+  /// `getApplicationSupportDirectory()` 必然抛 MissingPluginException，
+  /// 所以测试里必须能直接指定落盘目录，否则「写→重启→读回」这条最关键的
+  /// 守护根本跑不起来（v0.16.4 之前的往返测试就是这么一直无效的）。
+  @visibleForTesting
+  void debugUseDirectory(String dirPath) {
+    _injectedDir = Directory(dirPath);
+    _prepared = false;
+    _file = null;
+  }
+
+  Directory? _injectedDir;
+
+  /// 诊断用：说明「为什么读不到快照」，供上层日志区分三种失败形态
+  ///
+  /// 真机排查最怕「什么都读不到但日志一片安静」。返回的字符串会被直接
+  /// 打进 `[OverlaySettingsStore] snapshot MISSING (...)` 里：
+  /// - `dirUnavailable`：prepare() 没拿到目录（插件未注册 / 超时）
+  /// - `fileMissing`：目录正常，但文件不存在 —— 说明从来没写成功过
+  /// - `fileEmpty`：文件在但内容为空（写到一半被杀）
+  /// - `ok`：文件存在且非空（走到这里说明是解析失败，见 read 的日志）
+  String describeUnavailableReason() {
+    final file = _file;
+    if (file == null) return 'dirUnavailable';
+    try {
+      if (!file.existsSync()) return 'fileMissing';
+      if (file.readAsStringSync().trim().isEmpty) return 'fileEmpty';
+      return 'ok';
+    } catch (e) {
+      return 'statFailed:$e';
+    }
   }
 }

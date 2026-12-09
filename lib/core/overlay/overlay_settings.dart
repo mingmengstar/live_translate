@@ -442,9 +442,20 @@ class OverlaySettingsStore {
     if (snapshotMap != null) {
       _cached = OverlaySettings.fromMap(snapshotMap);
       _loaded = true;
-      debugPrint('[OverlaySettingsStore] loaded from json snapshot');
+      debugPrint('[OverlaySettingsStore] loaded from json snapshot: $_cached');
       return _cached;
     }
+    // ---- 1b) 快照缺失：必须留下可分辨的日志 ----
+    //
+    // v0.16.4：真机排查时「没写进去」和「写进去但读成默认」在表现上完全一样，
+    // 而快照文件不存在时旧实现一声不响，只能靠猜。这里显式打出原因码：
+    // - dirUnavailable : prepare() 没拿到目录（插件/超时）→ 快照这条路整条不可用
+    // - fileMissing    : 目录拿到了但文件不存在 → 从来没写成功过
+    // - fileCorrupt    : 文件在但解析失败（见 SyncSnapshot.read 的日志）
+    debugPrint(
+      '[OverlaySettingsStore] snapshot MISSING '
+      '(${_snapshot.describeUnavailableReason()}) -> falling back to prefs',
+    );
     // ---- 2) 退回 SharedPreferences（老用户 / 首次写之前）----
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -500,12 +511,16 @@ class OverlaySettingsStore {
     // 进程随后被 kill 也不会丢。这份 JSON 是权威副本，
 // SharedPreferences 只作为兼容读的备份。
     final snapshot = settings.toMap();
-    if (!_snapshot.write(snapshot)) {
-      // 冷启动第一笔设置常常发生在 path_provider 就绪之前，目录晚到
-      // 会让同步写失败。补一次 prepare 再写，而不是把这次修改交给
-      // 扛不住「立刻划掉」的 SharedPreferences。
-      await _writeSnapshotWithPrepare(snapshot);
-    }
+
+    // ---- 顺序很关键：**先写 SharedPreferences，再碰快照** ----
+    //
+    // v0.16.4 真机根因：旧实现把「快照补写」放在 prefs 之前，而快照补写要
+    // `await prepare()`（path_provider 调用）。该调用一旦挂住（插件未注册 /
+    // 引擎未就绪时是长期 pending，不是立刻抛），**下面的 prefs 写入就永远
+    // 执行不到**。真机证据：FlutterSharedPreferences.xml 的 mtime 停在
+    // 12-02，而 APK 是 12-07 装的 —— 这之后的每一次 save() 都没写进 prefs。
+    //
+    // 现在的顺序保证：即使快照这条路整条坏掉，prefs 至少已经被写下去了。
     try {
       final prefs = await SharedPreferences.getInstance();
       final map = <String, Object>{
@@ -532,6 +547,16 @@ class OverlaySettingsStore {
       // 落盘失败只影响下次启动，本次运行不受影响。
       // 但要打日志：这类失败静默吞掉时，用户只会看到「配置又没保存」。
       debugPrint('[OverlaySettingsStore] save (prefs) failed: $e');
+    }
+
+    // ---- 再写 JSON 快照（权威副本，扛「点完立刻划掉」）----
+    if (!_snapshot.write(snapshot)) {
+      // 冷启动第一笔设置常常发生在 path_provider 就绪之前，目录晚到
+      // 会让同步写失败。补一次 prepare 再写；prepare 内部已带超时，
+      // 不会再把调用方挂死。
+      await _writeSnapshotWithPrepare(snapshot);
+    } else {
+      debugPrint('[OverlaySettingsStore] snapshot written: $snapshot');
     }
   }
 
