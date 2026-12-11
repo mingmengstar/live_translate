@@ -130,8 +130,22 @@ class SyncSnapshot {
   static bool get _isFlutterTest =>
       Platform.environment.containsKey('FLUTTER_TEST');
 
-  /// 失败预算是否已耗尽
-  bool get _exhausted => _prepareFailures >= kMaxPrepareFailures;
+  /// 连续失败预算是否已耗尽
+  ///
+  /// ## v0.16.6：只在「从来没成功过」时才允许彻底放弃
+  ///
+  /// 真机根因（见 overlay_settings.dart 的 save() 注释）：`OverlaySettingsStore`
+  /// 的 load() 原先把在模型加载之后，第一次解析目录时主线程最拥挤，
+  /// 连续 3 次超时就把这个实例**永久**判死 —— 之后哪怕主线程空闲、
+  /// 通道毫秒级可用，`_snapshot.write()` 也永远返回 false。
+  ///
+  /// 只要这台设备**曾经**成功解析过一次目录，就说明通道和目录都没问题，
+  /// 后续的失败只能是瞬时拥塞，没有任何理由永久禁用这条通道。
+  bool get _exhausted =>
+      _prepareFailures >= kMaxPrepareFailures && !_everResolved;
+
+  /// 是否曾经成功解析过目录（成功过就不再永久放弃）
+  bool _everResolved = false;
 
   Future<void> prepare() {
     if (_prepared || _exhausted) return Future<void>.value();
@@ -153,6 +167,7 @@ class SyncSnapshot {
         _file = File('${injected.path}/$fileName');
         _prepared = true;
         _prepareFailures = 0;
+        _everResolved = true;
         return;
       } catch (e) {
         debugPrint('[SyncSnapshot:$fileName] injected dir failed: $e');
@@ -179,6 +194,7 @@ class SyncSnapshot {
     _file = File('${dir.path}/$fileName');
     _prepared = true;
     _prepareFailures = 0;
+    _everResolved = true;
     debugPrint('[SyncSnapshot:$fileName] snapshot dir ready: ${dir.path}');
   }
 
@@ -325,6 +341,7 @@ class SyncSnapshot {
     _prepared = false;
     _inflight = null;
     _prepareFailures = 0;
+    _everResolved = false;
     _injectedDir = null;
   }
 

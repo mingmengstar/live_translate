@@ -16,6 +16,7 @@
 /// 这三类都是纯函数，能测且有价值。所以本文件聚焦它们。
 library live_translate.test.overlay_settings_test;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -331,6 +332,34 @@ void main() {
       await store.load();
 
       expect(store.current, expected);
+    });
+
+    test('save() 返回时快照必须已经同步落盘（不等 prefs / 不等任何 await）', () async {
+      // ## 这条守护的是 v0.16.6 真机根因
+      //
+      // 真机证据：`app_settings.json` 存在，而 `overlay_settings.json` 从未生成；
+      // prefs 也从未更新 —— 说明 save() 卡在某个 await 上，后面的同步写
+      // 一次都没执行。所以判据必须是「调用 save 之后、**连一个 await 都不给**，
+      // 快照文件就已经在磁盘上」。
+      const expected = OverlaySettings(fontSize: 20, opacity: 0.8);
+
+      // 刻意不 await：这正是「用户点完就划掉 App」的真实时序。
+      store.save(expected);
+
+      final file = File('${tmpDir.path}/overlay_settings.json');
+      expect(
+        file.existsSync(),
+        isTrue,
+        reason: 'save() 必须在返回前就同步写完快照，否则 prefs 一挂就全丢',
+      );
+      final decoded = jsonDecode(file.readAsStringSync()) as Map;
+      expect(decoded['fontSize'], 20.0, reason: '快照必须是本次的新值');
+      expect(decoded['opacity'], 0.8);
+      expect(
+        decoded['overlay.saved_at'],
+        isA<int>(),
+        reason: '必须带时间戳供裁决（键名与 prefs 侧一致）',
+      );
     });
 
     test('旧错误快照不会覆盖 SharedPreferences 中的有效设置', () async {

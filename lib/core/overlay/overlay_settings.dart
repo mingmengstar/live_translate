@@ -447,6 +447,15 @@ class OverlaySettingsStore {
   OverlaySettings _cached = const OverlaySettings();
   bool _loaded = false;
 
+  /// 上一次 save() 的快照结果（诊断用）
+  ///
+  /// 真机排查必须能区分「保存动作根本没发生」与「发生了但写盘失败」。
+  /// null = 本次运行还没保存过。
+  bool? _lastSaveSnapshotOk;
+
+  /// 上一次 save() 写入的时间戳（0 = 本次运行还没保存过）
+  int _lastSaveAt = 0;
+
   /// 缓存的 SharedPreferences 实例
   ///
   /// 为什么要缓存：`SharedPreferences.getInstance()` 首次调用要起一次
@@ -591,6 +600,13 @@ class OverlaySettingsStore {
   ///    它后面的代码（含 UI 刷新、广播）一次都没执行过。
   ///    现在快照只是「加分项」：写得到就写，写不到就靠 prefs，
   ///    绝不让调用方等它。
+  ///
+  /// ## v0.16.6：快照提到 prefs **之前**，且必须同步先写
+  ///
+  /// v0.16.5 把 prefs 排第一、快照 fire-and-forget，方向仍然反了：
+  /// 真机证据是「快照从未生成、prefs 也从未更新」，说明卡点在
+  /// `await _ensurePrefs()`（platform channel 往返可能长期不返回），
+  /// 它一挂，后面那行同步写就永远执行不到。现在 prefs 的写入也不 await。
   Future<void> save(OverlaySettings settings) async {
     _cached = settings;
     _loaded = true;
@@ -617,25 +633,63 @@ class OverlaySettingsStore {
       _kSavedAt: stamp,
     };
 
-    // ---- 1) prefs：实例已缓存时这条路是同步的 ----
+    // ---- 1) 快照先行：**同步、第一条动作、前面不许有任何 await** ----
     //
-    // 真机证据（v0.16.4）：FlutterSharedPreferences.xml 的 mtime 长期
-    // 不更新，说明 save() 根本没走到 prefs 写入 —— 因为它在更前面的
-    // `await prepare()` 上挂死了。现在 prefs 排在最前面，且不再等快照。
-    final prefs = _prefs ?? await _ensurePrefs();
-    if (prefs != null) {
-      await _writePrefs(prefs, prefsMap);
+    // ## v0.16.6 真机根因（决定性证据，2026-12-09 安装包）
+    //
+    // 真机读数：`files/` 下 `app_settings.json` 存在（mtime 23:03），
+    // `overlay_settings.json` **从未生成**；同时 FlutterSharedPreferences.xml
+    // 里 `overlay.*` 只有 5 个旧键（无 `overlay.saved_at`、无 3 个 `show_*`），
+    // 且整个文件 mtime 停在 23:41 安装之前 —— 也就是说这次安装之后
+    // **一次 prefs 写入都没发生过**，而语言设置的快照却能写出来。
+    //
+    // 两者的差别只在于 save() 里 await 的先后：
+    // 旧实现 `await _ensurePrefs()` 排在同步快照之前。`SharedPreferences.getInstance()`
+    // 是一次 platform channel 往返，在引擎冷启动 / 主线程被模型初始化占满时
+    // 会长时间不返回（本项目历史上已实测过 path_provider 长期 pending 的同型故障）。
+    // 一旦它挂住，后面的 `_snapshot.write()` 就永远执行不到 ——
+    // 用户看到的就是「两条通道一起丢」，日志里却一片安静。
+    //
+    // 现在：**先把字节同步刷到文件**（`writeAsStringSync(..., flush: true)`，
+    // 函数返回时已经在文件系统里），再去碰任何可能挂住的异步调用。
+    // 即使 prefs 通道整条死掉，重启后仍能从快照恢复。
+    final snapshotWrote = _snapshot.write(snapshotMap);
+    _lastSaveSnapshotOk = snapshotWrote;
+    _lastSaveAt = stamp;
+    if (snapshotWrote) {
+      debugPrint('[OverlaySettingsStore] snapshot written (sync)');
     } else {
+      // 目录还没解析成功：补一次 prepare 再写。不 await，绝不挡调用方。
+      debugPrint(
+        '[OverlaySettingsStore] snapshot not ready '
+        '(${_snapshot.describeUnavailableReason()}), scheduling prepare',
+      );
+      unawaited(_writeSnapshot(snapshotMap));
+    }
+
+    // ---- 2) prefs：**不阻塞 save() 返回** ----
+    //
+    // prefs 只作为兼容读的备份（快照已是权威副本），所以没有任何理由让
+    // 调用方等它。实例已缓存时直接写；没有缓存的实例就去拿一次，
+    // 拿不到就算了 —— 这条路上任何 await 都不得影响上面的落盘结果。
+    final prefs = _prefs;
+    if (prefs != null) {
+      unawaited(_writePrefs(prefs, prefsMap));
+    } else {
+      unawaited(_ensurePrefsThenWrite(prefsMap));
+    }
+  }
+
+  /// 拿一次 prefs 实例并补写（失败只丢兼容通道，不影响快照）
+  Future<void> _ensurePrefsThenWrite(Map<String, Object> map) async {
+    final prefs = await _ensurePrefs();
+    if (prefs == null) {
       debugPrint(
         '[OverlaySettingsStore] save: prefs unavailable, snapshot only',
       );
+      return;
     }
-
-    // ---- 2) 快照：不 await，纯加分项 ----
-    //
-    // 它唯一的价值是「扛住点完设置立刻划掉 App」这种 prefs 异步刷盘
-    // 来不及的场景。既然它是加分项，就没有任何理由让主流程等它。
-    unawaited(_writeSnapshot(snapshotMap));
+    await _writePrefs(prefs, map);
   }
 
   /// 拿一次 prefs 并缓存（失败返回 null，下次还会重试）
@@ -740,8 +794,13 @@ class OverlaySettingsStore {
             _kSavedAt,
           ].where(_prefs!.containsKey).length.toString();
     final prefsAt = _prefs?.getInt(_kSavedAt);
+    // 本次运行最近一次 save() 的结果：null = 从未保存过（用户还没动设置）；
+    // true = 字节已同步落盘；false = 目录没就绪、这次只有 prefs 兜着。
+    final lastSave = _lastSaveSnapshotOk == null
+        ? '未保存(本进程)'
+        : '${_lastSaveSnapshotOk! ? '快照OK' : '快照FAIL'}(at=$_lastSaveAt)';
     return 'snapshot=$snapReason · prefs=$prefsKeys/9键 · '
-        'savedAt=${prefsAt ?? '无'} · loaded=$_loaded';
+        'savedAt=${prefsAt ?? '无'} · loaded=$_loaded · lastSave=$lastSave';
   }
 
   /// 仅用于测试：重置缓存
@@ -750,6 +809,8 @@ class OverlaySettingsStore {
     _cached = const OverlaySettings();
     _loaded = false;
     _prefs = null;
+    _lastSaveSnapshotOk = null;
+    _lastSaveAt = 0;
   }
 
   /// 直接拿快照对象（测试用）。

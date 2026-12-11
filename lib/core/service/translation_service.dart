@@ -692,6 +692,30 @@ class TranslationService extends ChangeNotifier {
     // JSON 快照分支会静默跳过，配置重新变成「杀了后台就回默认」。
     await AppSettingsStore.instance.prepare();
     await AppSettingsStore.instance.load();
+
+    // v0.16.6：悬浮窗显示设置必须与语言设置**同批**恢复，不能拖到模型加载之后。
+    //
+    // ## 真机证据（v0.16.5 安装包，2026-12-09）
+    //
+    // `/data/data/com.example.live_translate/files/` 下 `app_settings.json` 存在
+    // （mtime 23:03），而 `overlay_settings.json` **从未生成**。两者用的是同一个
+    // [SyncSnapshot] 实现、同一条自建通道、同一个目录，唯一差别是调用时机：
+    //
+    // - `AppSettingsStore.prepare()` 在这一行就跑了 —— 引擎还没起、主线程空闲，
+    //   自建通道 `appFilesDir` 毫秒级往返，目录解析成功；
+    // - `OverlaySettingsStore.load()` 原先排在下面几百行之后（真实引擎加载 +
+    //   音频/VAD 初始化之后），此时主线程被 200MB 模型的初始化占满，
+    //   `kNativeDirTimeout`（300ms）超时 → 走 systemTemp 推导 → 若也拿不到，
+    //   `_prepareFailures` 累加到 [kMaxPrepareFailures]（3 次）后该实例
+    //   **永久放弃快照**，之后每一次 `save()` 的 `_snapshot.write()` 都返回 false。
+    //
+    // 于是「两条通道都写不进去」：快照被失败预算锁死，prefs 又被 save() 的
+    // await 顺序排在后面（见 overlay_settings.dart 的 save() 修正）。
+    //
+    // 提前到这里后，目录在最高压的初始化之前就已就绪；下面那处 load() 保留
+    // 作为幂等兜底（若这里失败过，`_loaded` 仍为 false，它还会再试一次）。
+    await OverlaySettingsStore.instance.load();
+
     _asrLanguage = AppSettingsStore.instance.asrLanguage;
     _mtSourceLang = AppSettingsStore.instance.mtSourceLang;
     _mtTargetLang = AppSettingsStore.instance.mtTargetLang;
@@ -811,10 +835,13 @@ class TranslationService extends ChangeNotifier {
     // 监听引擎变更
     _engineManager.addListener(_onEngineChanged);
 
-    // 恢复悬浮窗显示设置（字号 / 透明度 / 位置）
+    // 恢复悬浮窗显示设置（幂等兜底）
     //
-    // 必须在 `_overlay.warmUp()` 之前：show() 要用 position 决定 gravity。
-    // 读取失败会静默退回默认值，不阻塞初始化。
+    // 真正的首次恢复已提前到 `initialize()` 开头（见那里的长注释：真机上
+    // 晚调用会让快照目录解析在高负载期超时、失败预算耗尽后永久禁写）。
+    // 这里保留一次：`load()` 以 `_loaded` 幂等，只有前面那次失败时才会重做。
+    //
+    // 仍必须在 `_overlay.warmUp()` 之前：show() 要用 position 决定 gravity。
     await OverlaySettingsStore.instance.load();
 
     // 订阅悬浮窗反向控制通道
