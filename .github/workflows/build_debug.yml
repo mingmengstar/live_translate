@@ -72,7 +72,11 @@ jobs:
       - name: Setup Flutter manually
         run: |
           cd $HOME
-          git clone -b stable --depth 1 https://github.com/flutter/flutter.git
+          for i in 1 2 3; do
+            git clone -b stable --depth 1 https://github.com/flutter/flutter.git && break
+            echo "flutter clone failed (attempt $i), retrying in 5s..."
+            sleep 5
+          done
           echo "$HOME/flutter/bin" >> $GITHUB_PATH
           export PATH="$PATH:$HOME/flutter/bin"
           flutter config --no-enable-linux-desktop --no-enable-macos-desktop --no-enable-windows-desktop
