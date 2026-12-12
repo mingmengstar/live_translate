@@ -390,9 +390,11 @@ class _OverlayScreenState extends State<OverlayScreen>
     _pendingTranslated = data['translatedText'] as String? ?? '';
     _pendingFinal = data['isFinal'] as bool? ?? false;
 
-    // 防抖处理（双重保险，主引擎已有 100ms 节流）
-    // 首字落地这条路径要「立刻」看见窗口变大，不能再等 50ms 防抖。
-    // 判据：本次之前该行是空的、本次有字 —— 只在这一刻放行一次。
+    // 流式输出（非最终结果）高频到达，主引擎已 100ms 节流。
+    // 这里不再加额外防抖，直接应用并强制 resize，保证窗口高度跟上文本增长，
+    // 避免换行时文本重叠/挤压。
+    // 最终结果（_pendingFinal=true）保留 50ms 防抖，避免定稿瞬间抖动。
+    final isStreaming = !_pendingFinal;
     final sourceJustAppeared =
         _sourceText.isEmpty && _pendingSource.isNotEmpty;
     final targetJustAppeared =
@@ -400,7 +402,7 @@ class _OverlayScreenState extends State<OverlayScreen>
 
     _debounceTimer?.cancel();
     _debounceTimer = Timer(
-      Duration(milliseconds: (sourceJustAppeared || targetJustAppeared) ? 0 : 50),
+      Duration(milliseconds: (isStreaming || sourceJustAppeared || targetJustAppeared) ? 0 : 50),
       () {
         if (!mounted) return;
         setState(() {
@@ -408,9 +410,9 @@ class _OverlayScreenState extends State<OverlayScreen>
           _translatedText = _pendingTranslated;
           _isFinal = _pendingFinal;
         });
-        // 文字变长/变短 ⇒ 折行数变 ⇒ 重新算窗口高度。
-        // 首字 / 首个译文到达时强制下发，跳过节流与 3dp 容差。
-        _scheduleResize(force: sourceJustAppeared || targetJustAppeared);
+        // 流式输出每次强制 resize，跳过 200ms 节流与 3dp 容差；
+        // 首字/首译文到达也强制；仅最终结果走常规节流。
+        _scheduleResize(force: isStreaming || sourceJustAppeared || targetJustAppeared);
       },
     );
   }
