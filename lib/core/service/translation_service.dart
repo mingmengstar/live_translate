@@ -2001,23 +2001,22 @@ class TranslationService extends ChangeNotifier {
     _pendingTranslatedText = _pairTranslatedText;
     _pendingIsFinal = isFinal;
 
-    // 已有在跑的节流窗口：只更新待推送值，**不重置**计时器。
+    // 已有在跑的节流/快路径窗口：只更新待推送值，**不重置**计时器。
     // 这就是「节流」与「防抖」的唯一区别，也是本次修复的全部内容。
     if (_debounceTimer?.isActive ?? false) return;
 
     // v0.16.6：首字走快路径，不等节流窗口。
-    // 用户原话「出第1个字是不动的，等字符到中间才展开」—— 原文此前
-    // 根本不单独上屏，全在陪 MT 的首 token 等。
-    // v0.17.0：判据收紧成「确实有原文」且「上一次推出去时还没有原文」。
-    // 不能只看 `_lastPushedSource.isEmpty`：译文链（scope == 'mt'）可能
-    // 在原文还没到时被触发，那时推一帧空原文是没意义的。
-    // ⚠️ 100ms 字面量与两个副作用（_sendToOverlay/notifyListeners）
-    // 由 test/streaming_throttle_test.dart 字符级守护，勿删勿内联。
+    // v0.17.0：流式译文（scope='mt' 且非最终）也走快路径，
+    // 保证「边识别边翻译」的逐字产出能实时推给悬浮窗，
+    // 解决 UI 自适应滞后导致的重叠、以及译文体感不同步。
+    // 判据：确实有原文、且上一次推出去时还没有原文（原文首字）
+    //     或 译文流式产出中（scope='mt' && !isFinal）。
     final bool sourceFirstChar = scope == 'src' &&
         _pendingSourceText.isNotEmpty &&
         _lastPushedSource.isEmpty;
+    final bool streamingMtChunk = scope == 'mt' && !isFinal && _pendingTranslatedText.isNotEmpty;
 
-    if (sourceFirstChar) {
+    if (sourceFirstChar || streamingMtChunk) {
       _pushPendingNow();
       return;
     }
