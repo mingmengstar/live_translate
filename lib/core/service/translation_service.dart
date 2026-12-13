@@ -1984,7 +1984,7 @@ class TranslationService extends ChangeNotifier {
   /// ## v0.17.1：分离原文/译文推送节奏，彻底解决同步滞后与重叠
   ///
   /// - 原文链（scope='src'）：ASR 频率低（~300ms/次），**每次结果即时推送**，不再只首字。
-  /// - 译文流式（scope='mt' && !isFinal）：**50ms 节流**批量推送，避免逐 token 触发高频 setState 导致重叠。
+  /// - 译文流式（scope='mt' && !isFinal）：**0ms 即时推送**，逐字/首字不等待，防止重叠由悬浮窗 100ms 轮询兜底。
   /// - 定稿/其他（isFinal=true 或非流式）：**100ms 节流（防崩红线，勿调低）**。
   ///
   /// 关键点：正文始终从共用基准（_pairSourceText / _pairTranslatedText）取，
@@ -2012,11 +2012,11 @@ class TranslationService extends ChangeNotifier {
       return;
     }
 
-    // 译文流式（scope == 'mt' && !isFinal）：50ms 独立节流
+    // 译文流式（scope == 'mt' && !isFinal）：**0ms 即时推送**，首字/逐字不等待
     // 已有活跃的译文节流定时器 → 只更新待推送值，不重置定时器
     if (_mtDebounceTimer?.isActive ?? false) return;
 
-    _mtDebounceTimer = Timer(const Duration(milliseconds: 50), () {
+    _mtDebounceTimer = Timer(const Duration(milliseconds: 0), () {
       _addSubtitleEntry(
         sourceText: _pendingSourceText,
         translatedText: _pendingTranslatedText,

@@ -231,13 +231,14 @@ class _OverlayScreenState extends State<OverlayScreen>
     _startResizePoll();
   }
 
-  /// 每 400ms 轮询一次：内容实际需要的高度 vs 已下发的高度
+  /// 每 100ms 轮询一次：内容实际需要的高度 vs 已下发的高度
   ///
   /// 这是「不等文字出现也照样检测」的那条兜底路径。命中差值就强制重算，
   /// 于是节流吞掉的一次、resizeOverlay 抛异常掉的一次，都会在下一拍补回来。
+  /// 100ms 与翻译侧即时推送同步，保证只要有一个字出现就立马把行高扩起来。
   void _startResizePoll() {
     _resizePollTimer?.cancel();
-    _resizePollTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
+    _resizePollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       if (!mounted) return;
       final mq = MediaQuery.maybeOf(context);
       if (mq == null) return;
