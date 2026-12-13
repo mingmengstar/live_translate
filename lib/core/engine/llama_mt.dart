@@ -377,16 +377,18 @@ class LlamaMTEngine implements MTEngine {
       _modelVariantMismatch = null;
     }
 
-    // 2) 上下文参数 —— 极限榨干首字延迟（v0.17.4）
+    // 2) 上下文参数 —— 首字延迟与正确性的平衡（v0.17.5）
     //
-    // - nCtx 512：quickPass prompt 仅 ~100 token，定稿含前文上下文也 <300 token。
-    //   512 够用且 prefill 再减半（1024→512 约再快 40%）。
+    // - nCtx 1024：完整 StreamRevise prompt（背景信息 + 前文上下文 3 句 +
+    //   上一版译文 + 上一版原文 + chat wrapper）在中日英混排时常达 350~450 token。
+    //   nCtx=512 会导致左侧静默截断，最先丢失 `<｜hy_begin▁of▁sentence｜><｜hy_User｜>`，
+    //   模型退化为裸文本补全 → 只输出源语/乱码。1024 留足余量，prefill 仅比 512 慢 ~20%。
     // - nBatch / nUbatch 512：prefill 阶段更大 batch 跨核更充分，decode 自动回落。
     // - nThreads 7 / nThreadsBatch 7：8 核手机留 1 核给 UI/ASR/VAD，其余全给推理。
     //   prefill 线性受益线程数，这是降首字延迟的最强杠杆。
     // - flashAttn auto：交给 llama.cpp 决定，硬写 on 在后端不支持时会报错
     final contextParams = ContextParams(
-      nCtx: (config['nCtx'] as num?)?.toInt() ?? 512,
+      nCtx: (config['nCtx'] as num?)?.toInt() ?? 1024,
       nBatch: 512,
       nUbatch: 512,
       nThreads: (config['nThreads'] as num?)?.toInt() ?? 7,
@@ -394,7 +396,7 @@ class LlamaMTEngine implements MTEngine {
       flashAttn: FlashAttention.auto,
     );
 
-    _maxTokens = (config['maxTokens'] as num?)?.toInt() ?? 64;
+    _maxTokens = (config['maxTokens'] as num?)?.toInt() ?? 160;
 
     // 采样参数：允许测试覆盖，但默认必须是模型卡推荐值
     final temperature = (config['temperature'] as num?)?.toDouble() ?? 0;
