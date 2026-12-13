@@ -55,3 +55,6 @@ android/key.properties
 android/app/release-key.jks
 android/app/*.jks
 android/app/*.keystore
+
+# 本地 CI 密钥（绝不入库）
+.github/ci_secrets.local

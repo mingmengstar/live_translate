@@ -1,9 +1,9 @@
 # HANDOVER.md — live_translate（实时翻译）
 
 ## 1. 生成时间与版本基线
-- 生成时间（系统 `date -u` 实测）：2026-12-13 21:04:16 UTC
-- 仓库：github.com/mingmengstar/live_translate；`master` 最新提交：f8cdfb6（已推送 origin/master）
-- 本轮改动：v0.17.3 榨干翻译性能（nCtx 1024/nThreads 6/maxTokens 96）+ 纯数据驱动悬浮窗扩高 + 仅 arm64 CI
+- 生成时间（系统 `date -u` 实测）：2026-12-14 06:54:01 UTC
+- 仓库：github.com/mingmengstar/live_translate；`master` 最新提交：4c685e9（已推送 origin/master）
+- 本轮改动：v0.17.4 极限榨干首字延迟 + 原生即时resize双通道
 
 ## 2. 进度看板
 - 【已完成】三语种 6 方向；翻译模型冻结 Hy-MT2 v4 + Hy-MT3 StreamRevise
@@ -11,10 +11,10 @@
 - 【已完成】悬浮窗双向通讯、独立设置页、窗口诊断、设置保存诊断卡
 - 【已完成】持久化根因定位（root 直查真机文件确认装的是 4224275 代码）
 - 【已验证】flutter test 280 条全过；analyze 18 条 info 无 error/warning
-- 【🔴 未完成】**翻译首字延迟 5–6 秒（承诺 ≤100 ms/≤20 ms），完全未达标**
-- 【🔴 未完成】**悬浮窗字幕重叠/扩高失效，纯数据驱动方案真机无效**
+- 【🔴 未完成】**翻译首字延迟 5–6 秒（承诺 ≤100 ms/≤20 ms），完全未达标** —— v0.17.4 已改 nCtx 512/nThreads 7/maxTokens 64，等 CI 跑完真机验证
+- 【🔴 未完成】**悬浮窗字幕重叠/扩高失效，纯数据驱动方案真机无效** —— v0.17.4 新增原生即时 resizeOverlayImmediate 双通道，等 CI 跑完真机验证
 - 【未完成】stopService 早退、OverlayService 拖动 clamp、首字性能待证据定位
-- 【未完成】f8cdfb6 正在 CI 构建中（仅 arm64），无新真机诊断结果
+- 【未完成】4c685e9 CI 已触发（仅 arm64），等待构建完成
 
 ## 3. 极简核心目录
 ```
@@ -38,8 +38,8 @@ test/streaming_throttle_test.dart
 - 根因：save() 的 `await _ensurePrefs()` 挡住同步快照写；load() 排在模型加载后，300ms 超时耗尽失败预算
 
 ## 5. 🚨 遗留报错与待修复项
-- 🔴 **翻译首字 5–6 秒**：`lib/core/engine/llama_mt.dart:389-397`（nCtx 1024/nThreads 6/maxTokens 96 仍不够）
-- 🔴 **字幕重叠/扩高失效**：`lib/ui/overlay_screen.dart:234-240`（纯数据驱动 _scheduleResize 真机不触发/打架）
+- 🔴 **翻译首字 5–6 秒**：`lib/core/engine/llama_mt.dart:389-397`（v0.17.4 已改 nCtx 512/nThreads 7/maxTokens 64，等真机验证）
+- 🔴 **字幕重叠/扩高失效**：`lib/ui/overlay_screen.dart:234-240`（v0.17.4 新增 resizeOverlayImmediate 原生即时路径，等真机验证）
 - 🟡 stopService 早退：`lib/core/service/translation_service.dart`（行号因插入有偏移，约 1153）
 - 🟡 OverlayService 拖动 clamp：`packages/flutter_screen_overlay/.../OverlayService.java:517-529`
 - analyze 18 条 info（material.dart deprecated、sync_snapshot.dart 插值冗余等），无阻断
@@ -53,6 +53,9 @@ test/streaming_throttle_test.dart
 - 单测/analyze 通过 ≠ 功能真机可用；用户确认前不得说「已修复」
 - 保持三语种六方向及冻结的两种 MT；不改产品范围
 
-## 7. 下一步行动计划
-1. 第一件事：等待 CI 完成（仅 arm64），核对 run 检出 SHA 为 f8cdfb6
-2. 第二步：用户装新包后实测首字延迟与字幕重叠，**若仍 5–6 秒/重叠，直接回传 logcat `[Perf] firstToken` 与 `[OverlayResize]` 原始行**，据此重新定位根因（可能需重写翻译调度链路、恢复轮询兜底或引入原生侧 resize）
+## 7. 密钥字段名（无明文）
+- CI 触发 PAT 字段名：`GITHUB_PAT`（存放于 `.github/ci_secrets.local`，**已在 .gitignore 排除**，绝不入库）
+
+## 8. 下一步行动计划
+1. 第一件事：等待 CI 完成（仅 arm64），核对 run 检出 SHA 为 4c685e9
+2. 第二步：用户装新包后实测首字延迟与字幕重叠，**若仍 5–6 秒/重叠，直接回传 logcat `[Perf] firstToken` 与 `[OverlayResize] immediate` 原始行**，据此重新定位根因
