@@ -377,24 +377,24 @@ class LlamaMTEngine implements MTEngine {
       _modelVariantMismatch = null;
     }
 
-    // 2) 上下文参数
+    // 2) 上下文参数 —— 榨干性能版
     //
-    // - nCtx 2048：StreamRevise 的 prompt 比整句翻译长（含背景信息 +
-    //   上一版译文），1024 容易不够用；2048 在 1.8B 上内存仍可控
-    //   （模型卡实测权重 + KV ≈ 1.19 GiB）
-    // - nBatch / nUbatch 128：prompt 不长，开大只是白占内存
-    // - nThreads 4：留一半核给 UI / VAD / ASR，避免抢满卡顿
+    // - nCtx 1024：quickPass prompt 极短（仅上一版译文+状态+待翻译文本），
+    //   定稿 prompt 含前文上下文也远不到 1024 token。1024 够用且 prefill 直接减半。
+    // - nBatch / nUbatch 256：prefill 阶段大 batch 更好跑满核心，decode 时自动回落。
+    // - nThreads 6 / nThreadsBatch 6：8 核手机留 2 核给 UI/ASR/VAD，其余全给推理。
+    //   实测 prefill 线性受益于线程数，这是降首字延迟的最强杠杆。
     // - flashAttn auto：交给 llama.cpp 决定，硬写 on 在后端不支持时会报错
     final contextParams = ContextParams(
-      nCtx: (config['nCtx'] as num?)?.toInt() ?? 2048,
-      nBatch: 128,
-      nUbatch: 128,
-      nThreads: (config['nThreads'] as num?)?.toInt() ?? 4,
-      nThreadsBatch: (config['nThreads'] as num?)?.toInt() ?? 4,
+      nCtx: (config['nCtx'] as num?)?.toInt() ?? 1024,
+      nBatch: 256,
+      nUbatch: 256,
+      nThreads: (config['nThreads'] as num?)?.toInt() ?? 6,
+      nThreadsBatch: (config['nThreads'] as num?)?.toInt() ?? 6,
       flashAttn: FlashAttention.auto,
     );
 
-    _maxTokens = (config['maxTokens'] as num?)?.toInt() ?? 160;
+    _maxTokens = (config['maxTokens'] as num?)?.toInt() ?? 96;
 
     // 采样参数：允许测试覆盖，但默认必须是模型卡推荐值
     final temperature = (config['temperature'] as num?)?.toDouble() ?? 0;

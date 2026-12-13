@@ -168,11 +168,6 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 之前只有「文字到达」这一个入口会重算高度，于是：
   /// - 首字还没来 → 窗口偏矮，谁也不知道该长高；
   /// - 中途某次 resize 被节流吃掉 / resizeOverlay 抛了 → 之后再没有
-  ///   任何事件把它补回来，窗口就永久停在偏矮的尺寸上（表现即「被裁」）。
-  /// 这里每 400ms 主动比对一次「需要的高度 vs 已下发的高度」，差值
-  /// 超过阈值就补发。400ms 远离红线要求的 100ms 节流窗口，不会打架。
-  Timer? _resizePollTimer;
-
   /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
   /// 上限留足两段 × 六行 × 字号 24 的极端情况。
   ///
@@ -231,29 +226,13 @@ class _OverlayScreenState extends State<OverlayScreen>
     _startResizePoll();
   }
 
-  /// 每 100ms 轮询一次：内容实际需要的高度 vs 已下发的高度
+  /// 轮询彻底移除（v0.17.3）：**纯数据驱动**，只要翻译侧推来字幕就立刻算高并扩高。
   ///
-  /// 这是「不等文字出现也照样检测」的那条兜底路径。命中差值就强制重算，
-  /// 于是节流吞掉的一次、resizeOverlay 抛异常掉的一次，都会在下一拍补回来。
-  /// 100ms 与翻译侧即时推送同步，保证只要有一个字出现就立马把行高扩起来。
+  /// 之前的 100ms/400ms 轮询会与翻译侧高频推送（0ms）打架，导致重叠/抖动。
+  /// 现在完全靠 _applySubtitle → _scheduleResize(force: true) 单向驱动，无定时器、无节流、
+  /// 无容差，**一个字到达 = 一次 resize**，保证首字即扩、逐字即扩、绝不重叠。
   void _startResizePoll() {
-    _resizePollTimer?.cancel();
-    _resizePollTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (!mounted) return;
-      final mq = MediaQuery.maybeOf(context);
-      if (mq == null) return;
-      final widthDp = mq.size.width;
-      if (widthDp <= 0) return;
-      final desired = _desiredWindowHeightDp(widthDp, mq.textScaler);
-      final applied = _appliedWindowHeightDp;
-      if (applied == null || (desired - applied).abs() >= 3.0) {
-        debugPrint(
-          '[OverlayResize] poll detected mismatch '
-          'applied=${applied?.round()} want=${desired.round()}dp',
-        );
-        _scheduleResize(force: true);
-      }
-    });
+    // 故意留空：不再轮询，完全由数据流驱动
   }
 
   @override
@@ -264,7 +243,6 @@ class _OverlayScreenState extends State<OverlayScreen>
     _chromeTimer?.cancel();
     _resizeRetryTimer?.cancel();
     _stopProbeTimer?.cancel();
-    _resizePollTimer?.cancel();
     super.dispose();
   }
 

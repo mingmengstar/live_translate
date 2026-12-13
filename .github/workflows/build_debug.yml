@@ -16,12 +16,11 @@ on:
   workflow_dispatch:
     inputs:
       abi:
-        description: '要构建的 ABI（all = 三个都出，推荐）'
+        description: '要构建的 ABI（仅 arm64-v8a，其余无用）'
         required: false
-        default: 'all'
+        default: 'arm64-v8a'
         type: choice
         options:
-          - all
           - arm64-v8a
       ref:
         description: '要构建的分支/提交（默认 master = 最新开发线）'
@@ -137,15 +136,11 @@ jobs:
       - name: Analyze code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      # 12. 构建 Debug APK
+      # 12. 构建 Debug APK（仅 arm64-v8a）
       - name: Build Debug APK
         run: |
-          echo "=== Building debug APK at $(date) ==="
-          if [ "${{ github.event.inputs.abi }}" = "arm64-v8a" ]; then
-            flutter build apk --debug --target-platform android-arm64
-          else
-            flutter build apk --debug --split-per-abi
-          fi
+          echo "=== Building debug APK (arm64-v8a only) at $(date) ==="
+          flutter build apk --debug --target-platform android-arm64
           echo "=== Build finished at $(date) ==="
 
       # 13. 列出产物
