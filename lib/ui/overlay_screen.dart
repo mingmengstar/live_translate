@@ -515,14 +515,12 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// TextPainter 只依赖「宽度 + 字号 + 行距」，与窗口高度无关，
   /// 所以既能变矮也能变高，两个方向都收敛。
   ///
-  /// ## 为什么不会抖
+  /// ## v0.17.4：双通道 resize
   ///
-  /// 1. 宽度恒定（沿用创建时的窗口宽度，不跟着内容改），折行结果稳定；
-  /// 2. 变化 < 3dp 直接丢弃，浮点误差不会反复触发；
-  /// 3. 200ms 节流，字幕高频推送时最多 5 次/秒改窗口。
-  /// [force] 跳过「3dp 容差」与「200ms 节流」，用于首字落地和轮询兜底。
-  /// 100ms 红线管的是**字幕推送**那条高频路径，这两种场景都是低频单次，
-  /// 放行不会让窗口开始抖。
+  /// - 常规路径（`force=false`）：保留 200ms/3dp 节流、补发定时器，用于字号/透明度/控制栏等低频变化。
+  /// - 即时路径（`force=true`）：**完全跳过节流/容差/补发**，直调原生 `resizeOverlayImmediate`。
+  ///   由 `_applySubtitle` 收到字幕更新时触发，保证「一个字到达 = 一次扩高」。
+  ///   解决首字不扩、重叠、抖动，绕过 Dart 侧所有容差机制。
   Future<void> _applyResize({bool force = false}) async {
     if (!mounted) return;
     final mq = MediaQuery.maybeOf(context);
@@ -563,18 +561,31 @@ class _OverlayScreenState extends State<OverlayScreen>
     _appliedWindowHeightDp = desired;
 
     try {
-      // 单位：原生 `resizeOverlay` 内部只有一层 `dpToPx()`，
+      // 单位：原生 `resizeOverlay` / `resizeOverlayImmediate` 内部只有一层 `dpToPx()`，
       // 所以这里必须传**逻辑 dp**（MediaQuery / TextPainter 给的都是 dp）。
       // 千万别再乘 devicePixelRatio，否则会大 4 倍。
-      await overlay.FlutterScreenOverlay.resizeOverlay(
-        widthDp.round(),
-        desired.round(),
-        true,
-      );
-      debugPrint(
-        '[OverlayResize] applied ${widthDp.round()}x${desired.round()}dp '
-        '(chrome=$_chromeVisible)',
-      );
+      if (force) {
+        // v0.17.4: 即时路径 —— 绕过 Dart 侧所有节流/容差/补发
+        await overlay.FlutterScreenOverlay.resizeOverlayImmediate(
+          widthDp.round(),
+          desired.round(),
+          true,
+        );
+        debugPrint(
+          '[OverlayResize] immediate ${widthDp.round()}x${desired.round()}dp '
+          '(chrome=$_chromeVisible)',
+        );
+      } else {
+        await overlay.FlutterScreenOverlay.resizeOverlay(
+          widthDp.round(),
+          desired.round(),
+          true,
+        );
+        debugPrint(
+          '[OverlayResize] applied ${widthDp.round()}x${desired.round()}dp '
+          '(chrome=$_chromeVisible)',
+        );
+      }
     } catch (e) {
       // 窗口正好被回收时会抛。必须把已下发值清掉，否则下次相同高度会被
       // 「变化 < 3dp 就跳过」直接挡掉，窗口永远停在旧尺寸上。

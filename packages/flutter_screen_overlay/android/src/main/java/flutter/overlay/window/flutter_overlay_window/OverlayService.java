@@ -249,6 +249,17 @@ public class OverlayService extends Service implements View.OnTouchListener {
                     return;
                 }
                 resizeOverlay(width, height, enableDrag, result);
+            } else if (call.method.equals("resizeOverlayImmediate")) {
+                // v0.17.4: 绕过 Dart 侧 200ms/3dp 节流的原生即时 resize
+                // 由 overlay 侧收到字幕更新时直接调用，保证「一个字到达 = 一次扩高」
+                Integer width = call.argument("width");
+                Integer height = call.argument("height");
+                Boolean enableDrag = call.argument("enableDrag");
+                if (width == null || height == null || enableDrag == null) {
+                    result.error("INVALID_ARG", "resizeOverlayImmediate: missing args", null);
+                    return;
+                }
+                resizeOverlayImmediate(width, height, enableDrag, result);
             } else {
                 result.notImplemented();
             }
@@ -453,6 +464,29 @@ public class OverlayService extends Service implements View.OnTouchListener {
                 result.success(true);
             } catch (Exception e) {
                 Log.e("OverlayService", "resizeOverlay: updateViewLayout failed (permission revoked or view detached)", e);
+                result.success(false);
+            }
+        } else {
+            result.success(false);
+        }
+    }
+
+    // v0.17.4: 原生即时 resize —— 完全跳过 Dart 侧节流/容差/补发机制
+    // 由 overlay 侧收到字幕更新（_applySubtitle → _scheduleResize(force: true)）时直接调用
+    // 保证「一个字到达 = 一次扩高」，解决首字不扩、重叠、抖动
+    private void resizeOverlayImmediate(int width, int height, boolean enableDrag, MethodChannel.Result result) {
+        if (windowManager != null && flutterView != null) {
+            WindowManager.LayoutParams params = (WindowManager.LayoutParams) flutterView.getLayoutParams();
+            params.width = (width == -1999 || width == -1) ? -1 : dpToPx(width);
+            params.height = (height == -1999 || height == -1) ? -1 : dpToPx(height);
+            WindowSetup.enableDrag = enableDrag;
+            // 即时路径：不做 200ms/3dp 节流、不启补发定时器、直接 clamp+apply
+            clampToScreen(params);
+            try {
+                windowManager.updateViewLayout(flutterView, params);
+                result.success(true);
+            } catch (Exception e) {
+                Log.e("OverlayService", "resizeOverlayImmediate: updateViewLayout failed", e);
                 result.success(false);
             }
         } else {

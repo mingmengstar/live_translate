@@ -136,7 +136,7 @@ class FlutterScreenOverlay {
     return _res;
   }
 
-  /// Update the overlay size in the screen
+  /// Update the overlay size in the screen (常规路径：保留 200ms/3dp 节流)
   static Future<bool?> resizeOverlay(
     int width,
     int height,
@@ -144,6 +144,24 @@ class FlutterScreenOverlay {
   ) async {
     final bool? _res = await _overlayChannel.invokeMethod<bool?>(
       'resizeOverlay',
+      {
+        'width': width,
+        'height': height,
+        'enableDrag': enableDrag,
+      },
+    );
+    return _res;
+  }
+
+  /// v0.17.4: 原生即时 resize —— 完全绕过 Dart 侧节流/容差/补发
+  /// 由 overlay 侧收到字幕更新时直接调用，保证「一个字到达 = 一次扩高」
+  static Future<bool?> resizeOverlayImmediate(
+    int width,
+    int height,
+    bool enableDrag,
+  ) async {
+    final bool? _res = await _overlayChannel.invokeMethod<bool?>(
+      'resizeOverlayImmediate',
       {
         'width': width,
         'height': height,
