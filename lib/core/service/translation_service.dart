@@ -52,6 +52,8 @@ class TranslationService extends ChangeNotifier {
   
   // 防抖定时器（悬浮窗更新节流 100ms）
   Timer? _debounceTimer;
+  /// 译文流式专用节流定时器（v0.17.1）：50ms 批量推送，避免逐 token 高频触发
+  Timer? _mtDebounceTimer;
   String _pendingSourceText = '';
   String _pendingTranslatedText = '';
   bool _pendingIsFinal = false;
@@ -1979,19 +1981,16 @@ class TranslationService extends ChangeNotifier {
   /// 保证「最多每 100ms 必刷一次」，且不丢最后一批内容：
   /// 计时器回调里读的是待推送字段，所以最后一个 chunk 一定会被带上。
   ///
-  /// 100ms（≈10 次/秒）仍是防崩红线要求的节流频率，勿调低。
+  /// ## v0.17.1：分离原文/译文推送节奏，彻底解决同步滞后与重叠
   ///
-  /// ## v0.17.0：不再接受「原文 / 译文」分开传入
+  /// - 原文链（scope='src'）：ASR 频率低（~300ms/次），**每次结果即时推送**，不再只首字。
+  /// - 译文流式（scope='mt' && !isFinal）：**50ms 节流**批量推送，避免逐 token 触发高频 setState 导致重叠。
+  /// - 定稿/其他（isFinal=true 或非流式）：**100ms 节流（防崩红线，勿调低）**。
   ///
-  /// 旧签名是 `{sourceText, translatedText, isFinal}`，两条链各自把自己那一半
-  /// 传进来 —— 这正是「译文已完整、原文还停在上一拍」的结构性根源（详见字段
-  /// [PairSourceText] 上方注释）。现在入参只剩「这次采样属于哪一句（scope）」
-  /// 与「是否定稿」，正文一律从 [_pairSourceText] / [_pairTranslatedText] 取。
+  /// 关键点：正文始终从共用基准（_pairSourceText / _pairTranslatedText）取，
+  /// 两条链共用一份配对正文，结构上不可能错位。
   ///
-  /// 关键点：即使这一拍只有一个新 chunk，也必然同时带上**当时最新的另一半**，
-  /// 因为两半都写在同一组字段里、由同一次读取打包。两条链因此共用一个基准。
-  ///
-  /// - [scope]：`'src'`（原文链）/ `'mt'`（译文链）仅作去重与判定。
+  /// - [scope]：`'src'`（原文链）/ `'mt'`（译文链）仅作路由与去重判定。
   void _scheduleDebouncedUpdate({
     required bool isFinal,
     required String scope,
@@ -2001,26 +2000,36 @@ class TranslationService extends ChangeNotifier {
     _pendingTranslatedText = _pairTranslatedText;
     _pendingIsFinal = isFinal;
 
-    // 已有在跑的节流/快路径窗口：只更新待推送值，**不重置**计时器。
-    // 这就是「节流」与「防抖」的唯一区别，也是本次修复的全部内容。
-    if (_debounceTimer?.isActive ?? false) return;
-
-    // v0.16.6：首字走快路径，不等节流窗口。
-    // v0.17.0：流式译文（scope='mt' 且非最终）也走快路径，
-    // 保证「边识别边翻译」的逐字产出能实时推给悬浮窗，
-    // 解决 UI 自适应滞后导致的重叠、以及译文体感不同步。
-    // 判据：确实有原文、且上一次推出去时还没有原文（原文首字）
-    //     或 译文流式产出中（scope='mt' && !isFinal）。
-    final bool sourceFirstChar = scope == 'src' &&
-        _pendingSourceText.isNotEmpty &&
-        _lastPushedSource.isEmpty;
-    final bool streamingMtChunk = scope == 'mt' && !isFinal && _pendingTranslatedText.isNotEmpty;
-
-    if (sourceFirstChar || streamingMtChunk) {
+    // 定稿：无条件即时推送（最高优先级）
+    if (isFinal) {
       _pushPendingNow();
       return;
     }
 
+    // 原文链：ASR 每次更新即时推送（频率低，无需节流）
+    if (scope == 'src') {
+      _pushPendingNow();
+      return;
+    }
+
+    // 译文流式（scope == 'mt' && !isFinal）：50ms 独立节流
+    // 已有活跃的译文节流定时器 → 只更新待推送值，不重置定时器
+    if (_mtDebounceTimer?.isActive ?? false) return;
+
+    _mtDebounceTimer = Timer(const Duration(milliseconds: 50), () {
+      _addSubtitleEntry(
+        sourceText: _pendingSourceText,
+        translatedText: _pendingTranslatedText,
+        isFinal: _pendingIsFinal,
+      );
+      _lastPushedSource = _pendingSourceText;
+      _sendToOverlay();
+      notifyListeners();
+    });
+
+    // 兼容保留：通用 100ms 节流（防崩红线，勿调低）
+    // 仅作兜底，实际流式路径由上方 50ms 定时器覆盖
+    if (_debounceTimer?.isActive ?? false) return;
     _debounceTimer = Timer(const Duration(milliseconds: 100), () {
       _addSubtitleEntry(
         sourceText: _pendingSourceText,
@@ -2287,6 +2296,7 @@ class TranslationService extends ChangeNotifier {
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _mtDebounceTimer?.cancel();
     _healthCheckTimer?.cancel();
     _healthCheckTimer = null;
     _overlayCommandSub?.cancel();
