@@ -299,4 +299,94 @@ void main() {
       );
     });
   });
+
+  // ==========================================================================
+  // v0.18.1：真机截图「BOTTOM OVERFLOWED / 文字重叠」根因守护
+  // ==========================================================================
+  //
+  // 用户真机截图里同时出现 8 / 23 / 25 / 71 PIXELS 四条溢出警告，且多张卡片
+  // 文字互相叠画。根因：卡片列表被 `for (final w in cardWidgets)
+  // Flexible(fit: loose, child: w)` 逐张包住 —— N 张卡片平分窗口高度，
+  // 每张只拿到 1/N，内容比 1/N 高 ⇒ 每张都溢出，而 RenderFlex 溢出既不
+  // 裁剪还会叠画。这里用字面量断言把它钉死。
+  group('卡片不得被压扁（v0.18.1 溢出根因守护）', () {
+    late String overlaySrc;
+
+    setUpAll(() {
+      overlaySrc = stripDartComments(
+        File('lib/ui/overlay_screen.dart').readAsStringSync(),
+      );
+    });
+
+    test('卡片列表不得逐张套 Flexible（会平分高度导致每张都溢出）', () {
+      final start = overlaySrc.indexOf('Widget _buildContent(');
+      expect(start, greaterThan(-1), reason: '找不到 _buildContent');
+      final body = overlaySrc.substring(start, start + 4000);
+
+      expect(
+        RegExp(r'for\s*\(\s*final\s+w\s+in\s+cardWidgets\s*\)').hasMatch(body),
+        false,
+        reason: '禁止把 cardWidgets 逐张包进 Flexible：'
+            'Flexible 让 N 张卡片平分窗口当前高度，每张只得到 1/N，'
+            '内容必然高于 1/N → 每张都 RenderFlex 溢出，'
+            '真机表现为黄黑条纹 + 卡片文字互相重叠。',
+      );
+      expect(
+        body.contains('children: cardWidgets'),
+        true,
+        reason: '卡片列表必须直接交给 Column（按自然高度排列），'
+            '窗口高度由 _computeTotalHeightDp 单独算并 resize。',
+      );
+    });
+
+    test('内容区必须有裁剪兜底（resize 未落地的那一帧不许画条纹）', () {
+      final start = overlaySrc.indexOf('Widget build(BuildContext context)');
+      expect(start, greaterThan(-1), reason: '找不到 build');
+      final end = overlaySrc.indexOf('Widget _buildContent(', start);
+      expect(end, greaterThan(start), reason: '找不到 _buildContent 定义边界');
+      final body = overlaySrc.substring(start, end);
+
+      expect(
+        body.contains('SingleChildScrollView'),
+        true,
+        reason: 'resize 是异步的，必然存在「内容已变高、窗口还没长起来」的一帧。'
+            '必须用 SingleChildScrollView 给子项无界高度并硬裁剪，'
+            '否则该帧直接画出 BOTTOM OVERFLOWED 条纹。',
+      );
+      expect(
+        body.contains('NeverScrollableScrollPhysics'),
+        true,
+        reason: '滚动必须禁用：窗口高度最终等于内容高度，滚动永不必要，'
+            '允许滚动会抢走「点一下呼出控制栏」的 tap。',
+      );
+    });
+
+    test('句子归属必须按 isFinal 判定，不得用文本断裂猜句子边界', () {
+      final start = overlaySrc.indexOf('void _applyPendingToCards(');
+      expect(start, greaterThan(-1), reason: '找不到 _applyPendingToCards');
+      final body = overlaySrc.substring(start, start + 3000);
+
+      expect(
+        body.contains('isFinal && lastCard.isFinal && !isContinuation'),
+        true,
+        reason: '只有「两侧都已定稿且不是续写」才允许开新卡片。'
+            'ASR 部分结果会反复改写前半段，任何基于 startsWith 的'
+            '「断裂即新句」猜测都会把一句话拆成多张碎片卡片。',
+      );
+      expect(
+        RegExp(r'source\.length\s*<\s*_lastPushedSource\.length').hasMatch(body),
+        false,
+        reason: '禁止回退到「原文变短即新句」的旧启发式',
+      );
+    });
+
+    test('卡片数量必须有上限（否则顶到 800dp 后新字幕永远被裁）', () {
+      expect(
+        overlaySrc.contains('_kMaxCards'),
+        true,
+        reason: '卡片必须限量：无限累积会把窗口顶到 _maxWindowHeightDp 上限，'
+            '之后新卡片只能被裁掉，看起来像「字幕卡住不动」。',
+      );
+    });
+  });
 }

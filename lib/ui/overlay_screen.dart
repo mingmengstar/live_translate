@@ -216,8 +216,15 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 设置态描边被 BoxDecoration 向内吃掉的高度（1.5 × 2）
   static const double _kBorderInset = 3.0;
 
-  /// 译文占位行的最小预留行数（原文出现时，译文先占这么多行高度）
-  static const int _kPlaceholderLines = 3;
+  /// 译文占位行的预留行数（原文出现时，译文先占这么多行高度）
+  ///
+  /// v0.18.1：从 3 降到 1。占位只是「译文还没来」时的临时槽位，
+  /// 预留 3 行会让每张卡片凭空高出一大截（真机上是整片空白），
+  /// 而译文一开始流式返回就会按真实行数重算 —— 多预留纯属浪费高度。
+  static const int _kPlaceholderLines = 1;
+
+  /// 卡片数量硬上限（超出后从最旧的开始丢）
+  static const int _kMaxCards = 12;
 
   /// 句子卡片数据结构
   /// 每张卡片 = 一句对话（原文+译文），译文为空时渲染等高占位
@@ -232,11 +239,11 @@ class _OverlayScreenState extends State<OverlayScreen>
   bool _pendingFinal = false;
   int _pendingTimestamp = 0;
 
-  /// 上一次推送的原文（用于判断是否新句子）
-  String _lastPushedSource = '';
-
-  /// 上一次推送的时间戳
-  int _lastPushedTimestamp = 0;
+  /// 上一次真正收到字幕的**本机**时刻（ms）
+  ///
+  /// 不能用主侧给的 `timestamp`：那是识别侧的时间基，可能整段不变
+  /// （同句流式修订时它常保持不变），拿它判「多久没更新」会恒为 0。
+  int _lastPushAtMs = 0;
 
   @override
   void initState() {
@@ -409,21 +416,41 @@ class _OverlayScreenState extends State<OverlayScreen>
       return;
     }
 
-    // 判断是否为新句子：
-    // 1. 无卡片时
-    // 2. 原文发生断裂（新原文不包含旧原文作为前缀，或长度显著变短）
-    // 3. 上一句已定稿且有新原文
+    // ## 句子归属判定（v0.18.1 按 ASR 语义重写）
+    //
+    // 真机截图里一句话被拆成 5 张碎片卡片，根因是旧实现用「文本不连续 ⇒ 新句」
+    // 猜句子边界。ASR 的部分结果本来就会反复改写前半段（滑动窗口），
+    // 任何基于 startsWith 的猜测都会频繁误判。
+    //
+    // 现在只依赖协议里已有的语义位：
+    // 1. `isFinal == false`（部分识别结果）⇒ **永远是当前句的修订**，原地覆盖。
+    //    这是硬规则，不看文本内容 —— 部分结果不存在「新句子」这一说。
+    // 2. `isFinal == true` 且上一张卡片尚未定稿 ⇒ 定稿当前句，仍原地更新。
+    // 3. `isFinal == true` 且上一张已定稿：
+    //    - 是同一句的续写（前后缀包含）⇒ 原地更新；
+    //    - 否则 ⇒ 真正的新句子，追加新卡片。
+    // 4. 兜底：超过 2.5s 没收到任何推送后突然来新内容 ⇒ 视为新句
+    //    （主侧漏发 final 时唯一的自愈路径）。
     bool isNewSentence = false;
     if (_cards.isEmpty) {
       isNewSentence = true;
     } else {
       final lastCard = _cards.last;
-      if (lastCard.isFinal && source.isNotEmpty) {
-        isNewSentence = true;
-      } else if (source.isNotEmpty &&
-          (source.length < _lastPushedSource.length ||
-           !source.startsWith(_lastPushedSource))) {
-        // 原文回退或不连续，视为新句
+      final prev = lastCard.sourceText;
+      final isContinuation = prev.isNotEmpty &&
+          source.isNotEmpty &&
+          (source.startsWith(prev) ||
+              prev.startsWith(source) ||
+              _commonPrefix(prev, source) >= 6);
+      final stale = DateTime.now().millisecondsSinceEpoch - _lastPushAtMs > 2500;
+
+      // 只有「已定稿 + 不是续写」才开新卡片。
+      // `stale` 不单独开新句：它只用于放行「上一句漏了 final」的自愈，
+      // 那种情况下文本必然也不是续写，上面的分支已经覆盖。
+      isNewSentence = isFinal && lastCard.isFinal && !isContinuation;
+      if (stale && !isContinuation) {
+        // 长时间静默后又来了非续写内容：即使两侧都是部分结果，
+        // 也一定已经换了话题（主侧漏发 final 的唯一自愈路径）。
         isNewSentence = true;
       }
     }
@@ -462,8 +489,21 @@ class _OverlayScreenState extends State<OverlayScreen>
         _streamingCardIndex = _cards.length - 1;
       }
 
-      _lastPushedSource = source;
-      _lastPushedTimestamp = timestamp;
+      _lastPushAtMs = DateTime.now().millisecondsSinceEpoch;
+
+      // 卡片数量上限：长对话里无限累积会把窗口顶到 800dp 上限，
+      // 之后新卡片只能靠 ClipRect 裁掉，看起来像「字幕卡住不动」。
+      // 超过上限时从最旧的丢，并把流式索引同步左移。
+      if (_cards.length > _kMaxCards) {
+        final drop = _cards.length - _kMaxCards;
+        _cards.removeRange(0, drop);
+        if (_streamingCardIndex != null) {
+          _streamingCardIndex = (_streamingCardIndex! - drop).clamp(
+            0,
+            _cards.length - 1,
+          );
+        }
+      }
     });
 
     // 卡片变化后立即触发窗口高度重算
@@ -751,6 +791,19 @@ class _OverlayScreenState extends State<OverlayScreen>
     return cardHeight;
   }
 
+  /// 两段文本的公共前缀长度（按 UTF-16 码元计）
+  ///
+  /// 只用于判断「这是同一句的又一次识别」而不是「换了一句」。
+  /// ASR 滑动窗口会改写句子前半段，前缀长度是唯一稳定的相似度信号。
+  static int _commonPrefix(String a, String b) {
+    final n = a.length < b.length ? a.length : b.length;
+    var i = 0;
+    while (i < n && a.codeUnitAt(i) == b.codeUnitAt(i)) {
+      i++;
+    }
+    return i;
+  }
+
   /// 估算文本行数
   int _estimateLines(String text, TextStyle style, double maxWidth, TextScaler scaler) {
     if (text.isEmpty || maxWidth <= 0) return 1;
@@ -813,8 +866,7 @@ class _OverlayScreenState extends State<OverlayScreen>
       _pendingSource = '';
       _pendingTranslated = '';
       _pendingFinal = false;
-      _lastPushedSource = '';
-      _lastPushedTimestamp = 0;
+      _lastPushAtMs = 0;
     });
     _scheduleResize();
 
@@ -907,14 +959,41 @@ class _OverlayScreenState extends State<OverlayScreen>
                 // 不用 Expanded：它会强制占满剩余高度，让垂直居中失真。
                 Flexible(
                   fit: FlexFit.loose,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      _kPadH,
-                      _chromeVisible ? _kPadTopChrome : _kPadTopPlain,
-                      _kPadH,
-                      _chromeVisible ? _kPadBottomChrome : _kPadBottomPlain,
-                    ),
-                    child: _buildContent(fg),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      // v0.18.1：窗口高度由 resize 异步下发，必然存在「内容已变高、
+                      // 窗口还没长起来」的那一帧。旧实现让内容裸奔 —— RenderFlex
+                      // 溢出既不裁剪、还会画出黄黑条纹，多张卡片互相叠画（真机截图
+                      // 里 8/23/25/71 PIXELS 四条同时出现，就是每张卡片被压扁）。
+                      //
+                      // 结构说明：
+                      // - SingleChildScrollView 给子项**无界高度** ⇒ 卡片按自然高度排，
+                      //   绝不被压扁，也就不会溢出、不会画条纹；
+                      // - ConstrainedBox(minHeight: 视口高) 保证空状态仍能垂直居中；
+                      // - 超出视口的部分被 ScrollView 硬裁剪（宁缺半行，不重叠）；
+                      // - physics 必须禁用：窗口高度最终等于内容高度，滚动永不必要，
+                      //   允许滚动反而会抢走「点一下呼出控制栏」的 tap。
+                      return SingleChildScrollView(
+                        physics: const NeverScrollableScrollPhysics(),
+                        clipBehavior: Clip.hardEdge,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: constraints.maxHeight,
+                          ),
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              _kPadH,
+                              _chromeVisible ? _kPadTopChrome : _kPadTopPlain,
+                              _kPadH,
+                              _chromeVisible
+                                  ? _kPadBottomChrome
+                                  : _kPadBottomPlain,
+                            ),
+                            child: _buildContent(fg),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -996,13 +1075,20 @@ class _OverlayScreenState extends State<OverlayScreen>
 
     // 按顺序排列（最旧在上，最新在下）
     // _cards 已按时间顺序存储（push 时 append），直接正序遍历即可
+    //
+    // v0.18.1 根因修复：**绝不能**给每张卡片套 Flexible。
+    // Flexible 会让 N 张卡片去「平分」窗口当前高度，每张只分到 1/N；
+    // 卡片内容又比 1/N 高 → 每张都 RenderFlex 溢出（真机截图里
+    // BOTTOM OVERFLOWED BY 8/23/25/71 PIXELS 同时出现），
+    // 而 RenderFlex 默认既不裁剪还会互相叠画，就是用户看到的文字重叠。
+    //
+    // 现在按自然高度向下排（Column 无 Flexible = 恒等于内容高度），
+    // 窗口还没长起来的那一帧由外层 OverflowBox + ClipRect 兜住。
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.start,
-      children: [
-        for (final w in cardWidgets)
-          Flexible(fit: FlexFit.loose, child: w),
-      ],
+      children: cardWidgets,
     );
   }
 
