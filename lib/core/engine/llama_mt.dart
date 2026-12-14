@@ -361,18 +361,24 @@ class LlamaMTEngine implements MTEngine {
     }
 
     // 记录实际加载的文件名，并和所选变体比对。
-    // 不一致说明「用户选的模型没下载、只能退回另一个」，模板会被混用，
-    // 必须让上层能在 UI 上看见，而不是让用户对着乱码猜。
+    // **不一致直接拒绝初始化**（P0）：Hy-MT2 与 Hy-MT3 的模板互不兼容，
+    // 用 A 的模板喂 B 的权重不报错，只会输出源语/乱码/无限重复。
+    // 之前只记录日志继续跑，导致用户对着「假翻译」调试半天。
+    // 现在改为抛错，强制用户：要么下载匹配的模型，要么在设置里切到已下载的变体。
     final loadedFileName = _modelPath!.split(Platform.pathSeparator).last;
     if (loadedFileName != expectedMtFileName) {
       _modelVariantMismatch =
           '所选模型（$expectedMtFileName）未下载，实际加载 $loadedFileName；'
-          '两套提示词模板不兼容，译文可能异常';
+          '两套提示词模板不兼容，译文必定异常。请到「模型管理」下载对应变体，或在设置里切换到已下载的变体。';
       log(
-        '[LlamaMT] 权重与提示词模板可能不匹配: '
+        '[LlamaMT] 权重与提示词模板不匹配，拒绝初始化: '
         '期望=$expectedMtFileName 实际=$loadedFileName',
         name: 'LlamaMT',
       );
+      _modelReady = false;
+      isInitialized = false;
+      await _teardownQuietly();
+      throw StateError(_modelVariantMismatch!);
     } else {
       _modelVariantMismatch = null;
     }
