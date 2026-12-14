@@ -443,21 +443,29 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             ],
           ),
           const SizedBox(height: 8),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: Text(
-              service.currentPartialText.isNotEmpty
-                  ? service.currentPartialText
-                  : '等待语音输入...',
-              key: ValueKey(service.currentPartialText),
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.9),
-                fontSize: 15,
-                height: 1.4,
-              ),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
+          // ⚠️ 这里**不能**用 AnimatedSwitcher（v0.18.2 真机根因）。
+          //
+          // 流式识别/翻译是 0ms 级别的逐字推送（见 translation_service
+          // `_scheduleDebouncedUpdate`）。AnimatedSwitcher 每收到一个新文本
+          // 就按 `ValueKey(文本)` 换一个 child，旧 child 还会留在
+          // 默认的 Stack(alignment: center) 里做 200ms 淡出 —— 下一拍新
+          // 文本又到了，于是同时挂着十几份长度不同的 Text，垂直居中后
+          // 互相叠画。真机截图里「例如」「例如，」「例如，令人惊讶」和
+          // 「等待语音输入…」全部叠在一起，就是这个 Stack。
+          //
+          // 字幕预览要的是「原地替换、逐字长出来」，不是交叉淡入。
+          // 直接 Text（无 key）会在同一位置重绘，结构上不可能叠字。
+          Text(
+            service.currentPartialText.isNotEmpty
+                ? service.currentPartialText
+                : '等待语音输入...',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.9),
+              fontSize: 15,
+              height: 1.4,
             ),
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
           ),
           if (service.currentTranslatedPartial.isNotEmpty) ...[
             const SizedBox(height: 12),
@@ -480,19 +488,16 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               ],
             ),
             const SizedBox(height: 8),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
-              child: Text(
-                service.currentTranslatedPartial,
-                key: ValueKey(service.currentTranslatedPartial),
-                style: TextStyle(
-                  color: Colors.greenAccent[100],
-                  fontSize: 15,
-                  height: 1.4,
-                ),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
+            // 同「实时识别」：不能用 AnimatedSwitcher，否则流式译文同样叠字。
+            Text(
+              service.currentTranslatedPartial,
+              style: TextStyle(
+                color: Colors.greenAccent[100],
+                fontSize: 15,
+                height: 1.4,
               ),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ],
