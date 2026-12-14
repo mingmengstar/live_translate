@@ -12,20 +12,21 @@
 /// 需要关窗或切位置时，发命令给主 App，由主 App 执行。
 ///
 /// ## 本文件是「无状态渲染器」（本轮重构的核心）
-///
-/// 这里的 `_fontSize` / `_opacity` / `_sourceText` **都不是权威值**，
-/// 只是主 App 推过来的快照。理由：
-///
-/// overlay 的 widget 树会随着窗口重建而**整体重建**（`onDestroy` 里
-/// `detachOverlayView()`，下次 `showOverlay()` 再 `new FlutterView`）。
-/// 用户点「切换位置」就会触发一次重建。若设置只活在这个 State 里，
-/// 重建后字号会跳回 16、字幕会清空 —— 用户看到的就是「点一下位置，
-/// 我调好的字号没了」。
-///
-/// 所以：
-/// - 启动时立刻 `requestSync`，向主 App 要当前设置与状态；
-/// - 每次改设置都**同时**告诉主 App（它会持久化）；
-/// - 收到主 App 的 `settings` / `state` 消息就覆盖本地快照。
+ ///
+ /// 这里的 `_fontSize` / `_opacity` / `_cards` **都不是权威值**，
+ /// 只是主 App 推过来的快照。理由：
+ ///
+ /// overlay 的 widget 树会随着窗口重建而**整体重建**（`onDestroy` 里
+ /// `detachOverlayView()`，下次 `showOverlay()` 再 `new FlutterView`）。
+ /// 用户点「切换位置」就会触发一次重建。若设置只活在这个 State 里，
+ /// 重建后字号会跳回 16、字幕会清空 —— 用户看到的就是「点一下位置，
+ /// 我调好的字号没了」。
+ ///
+ /// 所以：
+ /// - 启动时立刻 `requestSync`，向主 App 要当前设置与状态；
+ /// - 每次改设置都**同时**告诉主 App（它会持久化）；
+ /// - 收到主 App 的 `settings` / `state` 消息就覆盖本地快照。
+ /// - 重建后 `_cards` 为空，主 App 会通过 `_resendLastSubtitle` 补回最后一句
 ///
 /// ## 窗口尺寸假设
 ///
@@ -111,13 +112,42 @@ class OverlayScreen extends StatefulWidget {
   State<OverlayScreen> createState() => _OverlayScreenState();
 }
 
+/// 单句卡片：原文+译文+状态（v0.18.0 卡片式渲染架构）
+@immutable
+class _SentenceCard {
+  final String sourceText;
+  final String translatedText;
+  final bool isFinal;
+  final bool isPlaceholder; // 译文是否为占位（尚未有真实译文）
+  final int timestamp;
+
+  const _SentenceCard({
+    required this.sourceText,
+    required this.translatedText,
+    required this.isFinal,
+    required this.isPlaceholder,
+    required this.timestamp,
+  });
+
+  _SentenceCard copyWith({
+    String? sourceText,
+    String? translatedText,
+    bool? isFinal,
+    bool? isPlaceholder,
+    int? timestamp,
+  }) {
+    return _SentenceCard(
+      sourceText: sourceText ?? this.sourceText,
+      translatedText: translatedText ?? this.translatedText,
+      isFinal: isFinal ?? this.isFinal,
+      isPlaceholder: isPlaceholder ?? this.isPlaceholder,
+      timestamp: timestamp ?? this.timestamp,
+    );
+  }
+}
+
 class _OverlayScreenState extends State<OverlayScreen>
     with WidgetsBindingObserver {
-  /// 当前字幕
-  String _sourceText = '';
-  String _translatedText = '';
-  bool _isFinal = false;
-
   /// 服务是否在运行（主 App 推过来；用于决定是否显示「点击开始」提示）
   bool _serviceRunning = false;
 
@@ -127,9 +157,6 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 数据监听订阅
   StreamSubscription<dynamic>? _dataSubscription;
 
-  /// 防抖定时器（虽然主引擎已做 100ms 节流，这里再加一层保险）
-  Timer? _debounceTimer;
-
   // ---- v0.13.1：歌词式外观 + 弹性窗口 ----
   //
   // 用户原话：「你这个框能不能给它消掉？就类似音乐软件上的歌词，
@@ -138,24 +165,9 @@ class _OverlayScreenState extends State<OverlayScreen>
   //
   // - [_chromeVisible]：背景板 + 控制栏是否出现。默认 false = 纯文字（歌词态）。
   //   点一下出现，5 秒无操作自动收回。
-  // - [_desiredWindowHeightDp]：按文字精确算窗口该多高，再 `resizeOverlay` 下发。
   // - 拖动由原生 `enableDrag` 提供（见 overlay_controller 的 showOverlay）。
   bool _chromeVisible = false;
   Timer? _chromeTimer;
-
-  /// 上一次已下发的窗口高度（dp）；null = 还没下发过
-  double? _appliedWindowHeightDp;
-
-  /// 下发节流。字幕 50ms 就来一次，不能每次都改窗口。
-  DateTime _lastResizeAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-  /// 被节流吃掉的那次 resize 的补发定时器（v0.14.1）
-  ///
-  /// 旧实现是「节流窗口内直接 return」，那会把这次高度变化**永久丢弃**。
-  /// 典型场景就是点一下呼出控制栏：高度只变一次，正好撞上 200ms
-  /// 节流就直接没了 —— 窗口长不回去，控制栏被 Flexible 裁掉，
-  /// 用户看到的就是「点了没反应 / 点开是空的」。
-  Timer? _resizeRetryTimer;
 
   /// 点「停止」后的复查定时器（v0.14.0）
   ///
@@ -163,34 +175,27 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 必须 dispose，否则窗口被回收后会对着已卸载的 State 跑一次回调。
   Timer? _stopProbeTimer;
 
-  /// 遮挡轮询定时器（v0.16.0，用户点名要的「轮询检测有没有被遮挡」）
-  ///
-  /// 之前只有「文字到达」这一个入口会重算高度，于是：
-  /// - 首字还没来 → 窗口偏矮，谁也不知道该长高；
-  /// - 中途某次 resize 被节流吃掉 / resizeOverlay 抛了 → 之后再没有
-  /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
-  /// 上限留足两段 × 六行 × 字号 24 的极端情况。
-  ///
-  /// v0.15.0：400 → 620。原来 400 在「两段各 5 行 + 控制栏」时会把
-  /// 最后一行顶出窗口，表现就是用户截图里那种「译文底部被切掉半行」。
-  /// 620 = 控制栏 40 + 2 × 6 行 × 24 × 1.35 + 内边距，覆盖到字号上限。
-  static const double _minWindowHeightDp = 12.0;
-  static const double _maxWindowHeightDp = 620.0;
+  /// 上一次已下发的窗口高度（dp）；null = 还没下发过
+  double? _appliedWindowHeightDp;
 
-  /// 单段文字最多显示几行（v0.14.1：2 → 4；v0.15.0：4 → 6）
-  ///
-  /// 原来是硬编码 2，长句被截成两行加省略号，用户看不到后半句译文。
-  /// 现在放宽到 6 行，窗口高度仍由 TextPainter 按实际行数算，
-  /// 并受 [_maxWindowHeightDp] 兜底，不会顶出黄黑条纹。
+  /// 下发节流。字幕高频推送时需要节流，但单次高度变化不能被永久丢弃。
+  DateTime _lastResizeAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 被节流吃掉的那次 resize 的补发定时器
+  Timer? _resizeRetryTimer;
+
+  /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
+  /// 上限留足多句 × 六行 × 字号 24 的极端情况。
+  static const double _minWindowHeightDp = 12.0;
+  static const double _maxWindowHeightDp = 800.0; // 增加上限以容纳长对话
+
+  /// 单段文字最多显示几行
   static const int _kMaxTextLines = 6;
 
-  // ---- v0.16.2：测量与渲染的**唯一**常量来源 ----
+  // ---- 测量与渲染的**唯一**常量来源 ----
   //
-  // 这些值同时被 `_desiredWindowHeightDp()`（算窗口高度）和
-  // `build()` / `_buildControlBar()` / `_buildTextRow()`（真渲染）使用。
-  // 历史上这些数字是两处各写一份字面量，任何一侧微调都会造成
-  // 「算够了却仍裁掉半行」——用户反复反馈的文字显示不全就是这么来的。
-  // **改这里就是改全部，不要再去写裸字面量。**
+  /// 这些值同时被 `_computeCardHeightDp()`（算卡片高度）和
+  /// `build()` / `_buildControlBar()` / `_buildSentenceCard()`（真渲染）使用。
   static const double _kPadH = 14.0;
   static const double _kPadTopChrome = 6.0;
   static const double _kPadTopPlain = 4.0;
@@ -199,29 +204,39 @@ class _OverlayScreenState extends State<OverlayScreen>
   static const double _kChromeH = 34.0;
   static const double _kIconW = 13.0;
   static const double _kIconGap = 7.0;
-  static const double _kRowGap = 6.0;
+  static const double _kRowGap = 6.0; // 原文与译文行之间的间距
+  static const double _kCardGap = 8.0; // 句子卡片之间的间距
 
   /// 渲染侧额外让出的高度余量（dp）
-  ///
-  /// TextPainter 与实际 Text 的双向字体回退不保证逐像素一致，
-  /// 中文/日文全角标点的 ascent/descent 常比西文高。留 4dp 兜住这点误差
-  /// ——半行字大约 8~12dp，4dp 不足以救整行，但足以让「最后一行刚好
-  /// 卡在边界」的情况不再被 ellipsis 切掉。
   static const double _kHeightSlack = 4.0;
 
   /// 文本阴影向下延伸的高度（dp）
-  ///
-  /// `_buildTextRow` 给 Text 加了 `blurRadius: 6, offset: (0,1)`，
-  /// 阴影实渲染会向下溢出约 7 逻辑像素 ≈ 3~4dp（随字号/缩放变化）。
-  /// TextPainter 测高**不含阴影**，必须在总高度里显式补偿，
-  /// 否则最后一行译文的阴影会被窗口底边裁掉，表现为「显示不全」。
   static const double _kShadowSlack = 4.0;
 
   /// 设置态描边被 BoxDecoration 向内吃掉的高度（1.5 × 2）
   static const double _kBorderInset = 3.0;
+
+  /// 译文占位行的最小预留行数（原文出现时，译文先占这么多行高度）
+  static const int _kPlaceholderLines = 3;
+
+  /// 句子卡片数据结构
+  /// 每张卡片 = 一句对话（原文+译文），译文为空时渲染等高占位
+  final List<_SentenceCard> _cards = [];
+
+  /// 当前正在流式更新的卡片索引（通常是最后一张）
+  int? _streamingCardIndex;
+
+  /// 待应用的字幕数据（来自主 App 推送）
   String _pendingSource = '';
   String _pendingTranslated = '';
   bool _pendingFinal = false;
+  int _pendingTimestamp = 0;
+
+  /// 上一次推送的原文（用于判断是否新句子）
+  String _lastPushedSource = '';
+
+  /// 上一次推送的时间戳
+  int _lastPushedTimestamp = 0;
 
   @override
   void initState() {
@@ -247,7 +262,6 @@ class _OverlayScreenState extends State<OverlayScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _dataSubscription?.cancel();
-    _debounceTimer?.cancel();
     _chromeTimer?.cancel();
     _resizeRetryTimer?.cancel();
     _stopProbeTimer?.cancel();
@@ -376,32 +390,84 @@ class _OverlayScreenState extends State<OverlayScreen>
     _pendingSource = data['sourceText'] as String? ?? '';
     _pendingTranslated = data['translatedText'] as String? ?? '';
     _pendingFinal = data['isFinal'] as bool? ?? false;
+    _pendingTimestamp = data['timestamp'] as int? ?? DateTime.now().millisecondsSinceEpoch;
 
-    // 流式输出（非最终结果）高频到达，主引擎已 100ms 节流。
-    // 这里不再加额外防抖，直接应用并强制 resize，保证窗口高度跟上文本增长，
-    // 避免换行时文本重叠/挤压。
-    // 最终结果（_pendingFinal=true）保留 50ms 防抖，避免定稿瞬间抖动。
-    final isStreaming = !_pendingFinal;
-    final sourceJustAppeared =
-        _sourceText.isEmpty && _pendingSource.isNotEmpty;
-    final targetJustAppeared =
-        _translatedText.isEmpty && _pendingTranslated.isNotEmpty;
+    // 立即应用到卡片结构，无防抖，保证首字即显、逐字即显
+    if (!mounted) return;
+    _applyPendingToCards();
+  }
 
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(
-      Duration(milliseconds: (isStreaming || sourceJustAppeared || targetJustAppeared) ? 0 : 50),
-      () {
-        if (!mounted) return;
-        setState(() {
-          _sourceText = _pendingSource;
-          _translatedText = _pendingTranslated;
-          _isFinal = _pendingFinal;
-        });
-        // 流式输出每次强制 resize，跳过 200ms 节流与 3dp 容差；
-        // 首字/首译文到达也强制；仅最终结果走常规节流。
-        _scheduleResize(force: isStreaming || sourceJustAppeared || targetJustAppeared);
-      },
-    );
+  /// 将待应用的字幕数据同步到卡片列表
+  void _applyPendingToCards() {
+    final source = _pendingSource;
+    final translated = _pendingTranslated;
+    final isFinal = _pendingFinal;
+    final timestamp = _pendingTimestamp;
+
+    if (source.isEmpty && translated.isEmpty) {
+      // 空内容不处理
+      return;
+    }
+
+    // 判断是否为新句子：
+    // 1. 无卡片时
+    // 2. 原文发生断裂（新原文不包含旧原文作为前缀，或长度显著变短）
+    // 3. 上一句已定稿且有新原文
+    bool isNewSentence = false;
+    if (_cards.isEmpty) {
+      isNewSentence = true;
+    } else {
+      final lastCard = _cards.last;
+      if (lastCard.isFinal && source.isNotEmpty) {
+        isNewSentence = true;
+      } else if (source.isNotEmpty &&
+          (source.length < _lastPushedSource.length ||
+           !source.startsWith(_lastPushedSource))) {
+        // 原文回退或不连续，视为新句
+        isNewSentence = true;
+      }
+    }
+
+    setState(() {
+      if (isNewSentence) {
+        // 新句子：追加卡片，译文为占位
+        _cards.add(_SentenceCard(
+          sourceText: source,
+          translatedText: translated.isEmpty ? '' : translated,
+          isFinal: isFinal,
+          isPlaceholder: translated.isEmpty,
+          timestamp: timestamp,
+        ));
+        _streamingCardIndex = _cards.length - 1;
+      } else if (_streamingCardIndex != null &&
+          _streamingCardIndex! < _cards.length) {
+        // 更新最后一张流式卡片
+        final card = _cards[_streamingCardIndex!];
+        _cards[_streamingCardIndex!] = card.copyWith(
+          sourceText: source,
+          translatedText: translated.isEmpty ? card.translatedText : translated,
+          isFinal: isFinal,
+          isPlaceholder: translated.isEmpty,
+          timestamp: timestamp,
+        );
+      } else {
+        // 兜底：当流式索引无效时追加新卡片
+        _cards.add(_SentenceCard(
+          sourceText: source,
+          translatedText: translated,
+          isFinal: isFinal,
+          isPlaceholder: translated.isEmpty,
+          timestamp: timestamp,
+        ));
+        _streamingCardIndex = _cards.length - 1;
+      }
+
+      _lastPushedSource = source;
+      _lastPushedTimestamp = timestamp;
+    });
+
+    // 卡片变化后立即触发窗口高度重算
+    _scheduleResize();
   }
 
   /// 改字号
@@ -494,8 +560,8 @@ class _OverlayScreenState extends State<OverlayScreen>
     // 两条日志必须成对出现，用户 logcat 里只看到前者才是原生侧吞了事件。
     debugPrint(
       '[OverlayTap] dart onTap hit (chromeVisible=$_chromeVisible '
-      'running=$_serviceRunning src=${_sourceText.length} '
-      'dst=${_translatedText.length})',
+      'running=$_serviceRunning cards=${_cards.length} '
+      'streamingIdx=$_streamingCardIndex)',
     );
     if (_chromeVisible) {
       _hideChrome();
@@ -523,12 +589,12 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// TextPainter 只依赖「宽度 + 字号 + 行距」，与窗口高度无关，
   /// 所以既能变矮也能变高，两个方向都收敛。
   ///
-  /// ## v0.17.4：双通道 resize
+  /// ## 卡片式渲染架构（v0.18.0）
   ///
-  /// - 常规路径（`force=false`）：保留 200ms/3dp 节流、补发定时器，用于字号/透明度/控制栏等低频变化。
-  /// - 即时路径（`force=true`）：**完全跳过节流/容差/补发**，直调原生 `resizeOverlayImmediate`。
-  ///   由 `_applySubtitle` 收到字幕更新时触发，保证「一个字到达 = 一次扩高」。
-  ///   解决首字不扩、重叠、抖动，绕过 Dart 侧所有容差机制。
+  /// - 不再依赖实时 TextPainter 测高触发 resize，改为**数据驱动**：卡片列表变化 → 立即算总高 → 单次 resizeOverlayImmediate
+  /// - 每张卡片 = 固定两行槽位（原文行 + 译文行），译文为空时渲染等高透明占位容器
+  /// - 窗口高度 = 所有卡片高度之和，单调增长，避免重叠/抖动
+  /// - 译文流式更新只替换内容，高度不变（超出预留由 maxLines+ellipsis 截断）
   Future<void> _applyResize({bool force = false}) async {
     if (!mounted) return;
     final mq = MediaQuery.maybeOf(context);
@@ -537,7 +603,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     final widthDp = mq.size.width;
     if (widthDp <= 0) return;
 
-    final desired = _desiredWindowHeightDp(widthDp, mq.textScaler);
+    final desired = _computeTotalHeightDp(widthDp, mq.textScaler);
     final applied = _appliedWindowHeightDp;
     if (!force && applied != null && (desired - applied).abs() < 3.0) return;
 
@@ -545,22 +611,14 @@ class _OverlayScreenState extends State<OverlayScreen>
     const minGap = Duration(milliseconds: 200);
     final sinceLast = now.difference(_lastResizeAt);
     if (!force && sinceLast < minGap) {
-      // 节流窗口内：**不能直接 return**。
-      //
-      // 字幕高频推送时确实要节流，但「呼出控制栏」「字号变化」这类
-      // **单次**高度变化走的是同一个入口。撞上节流就被丢掉，窗口永远
-      // 长不回去，控制栏被 Flexible 裁掉 —— 表现就是「点了没反应」。
-      // 改成延到窗口外补发，保证最后一次请求一定被执行。
       _resizeRetryTimer?.cancel();
       _resizeRetryTimer = Timer(minGap - sinceLast, () {
         if (!mounted) return;
         unawaited(_applyResize());
       });
-      // [OverlayResize] 这个分支就是「点了控制栏但窗口没变高」的高发点：
-      // 只要看到这条日志、后面却没有 applied，说明补发没跑到。
       debugPrint(
         '[OverlayResize] throttle defer ${sinceLast.inMilliseconds}ms '
-        '-> want=${desired.round()}dp (chrome=$_chromeVisible)',
+        '-> want=${desired.round()}dp (chrome=$_chromeVisible cards=${_cards.length})',
       );
       return;
     }
@@ -569,11 +627,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     _appliedWindowHeightDp = desired;
 
     try {
-      // 单位：原生 `resizeOverlay` / `resizeOverlayImmediate` 内部只有一层 `dpToPx()`，
-      // 所以这里必须传**逻辑 dp**（MediaQuery / TextPainter 给的都是 dp）。
-      // 千万别再乘 devicePixelRatio，否则会大 4 倍。
       if (force) {
-        // v0.17.4: 即时路径 —— 绕过 Dart 侧所有节流/容差/补发
         await overlay.FlutterScreenOverlay.resizeOverlayImmediate(
           widthDp.round(),
           desired.round(),
@@ -581,7 +635,7 @@ class _OverlayScreenState extends State<OverlayScreen>
         );
         debugPrint(
           '[OverlayResize] immediate ${widthDp.round()}x${desired.round()}dp '
-          '(chrome=$_chromeVisible)',
+          '(chrome=$_chromeVisible cards=${_cards.length})',
         );
       } else {
         await overlay.FlutterScreenOverlay.resizeOverlay(
@@ -591,39 +645,27 @@ class _OverlayScreenState extends State<OverlayScreen>
         );
         debugPrint(
           '[OverlayResize] applied ${widthDp.round()}x${desired.round()}dp '
-          '(chrome=$_chromeVisible)',
+          '(chrome=$_chromeVisible cards=${_cards.length})',
         );
       }
     } catch (e) {
-      // 窗口正好被回收时会抛。必须把已下发值清掉，否则下次相同高度会被
-      // 「变化 < 3dp 就跳过」直接挡掉，窗口永远停在旧尺寸上。
       _appliedWindowHeightDp = null;
       debugPrint('[Overlay] resizeOverlay failed (will retry): $e');
     }
   }
 
-  /// 按文字精确算窗口高度（dp）
-  ///
-  /// 这里的每个常量都必须与 `build()` / `_buildControlBar()` / `_buildTextRow()`
-  /// 里的实际值**逐一对齐**，否则会差出半行来：
-  /// 内边距 14/6/10（设置态）或 14/4/6（歌词态）、控制栏 34、
-  /// 图标 13 + 间距 7（仅在 [OverlaySettings.showRowIcons] 开启时占宽）、两行之间 6。
-  double _desiredWindowHeightDp(double widthDp, TextScaler scaler) {
-    // 全部来自上面那组 `_k*` 常量：与真实渲染共用同一份定义。
-    // 任何一侧想改尺寸，改常量即可，绝不会出现「量一套、画另一套」。
+  /// 计算所有卡片的总高度（dp）
+  double _computeTotalHeightDp(double widthDp, TextScaler scaler) {
     const padH = _kPadH;
-
     final padTop = _chromeVisible ? _kPadTopChrome : _kPadTopPlain;
     final padBottom = _chromeVisible ? _kPadBottomChrome : _kPadBottomPlain;
-    // 行首图标关掉后，正文可以左移并多吃 20dp 宽度 —— 必须与
-    // `_buildTextRow()` 里真实的 SizedBox 宽度逐字对齐，否则会多留空白。
     final iconSpace = _settings.showRowIcons ? _kIconW + _kIconGap : 0.0;
     final textWidth = widthDp - padH * 2 - iconSpace;
 
-    double content;
+    double content = 0.0;
 
-    if (_sourceText.isEmpty && _translatedText.isEmpty) {
-      // 空状态：一行主信息（字号下限 15）+ 4 + 一行副信息（11）
+    if (_cards.isEmpty) {
+      // 空状态：显示提示文本
       final mainFont = _settings.fontSize < 15 ? 15.0 : _settings.fontSize;
       content = _measure(
             _serviceRunning ? '等待语音输入…' : '翻译服务未运行',
@@ -641,71 +683,16 @@ class _OverlayScreenState extends State<OverlayScreen>
             scaler,
           );
     } else {
-      // 显隐必须参与高度计算，否则隐藏一行后窗口下方会留一条空白 ——
-      // 用户会以为「字幕被裁了」，而这正是上一轮抱怨的形态。
-      final source = (_sourceText.isEmpty || !_settings.showSource)
-          ? 0.0
-          : _measure(
-              _sourceText,
-              TextStyle(
-                fontSize: _settings.fontSize,
-                height: 1.35,
-                fontWeight: FontWeight.w400,
-              ),
-              textWidth,
-              _kMaxTextLines,
-              scaler,
-            );
-      final target = (_translatedText.isEmpty || !_settings.showTarget)
-          ? 0.0
-          : _measure(
-              _translatedText,
-              TextStyle(
-                fontSize: _settings.fontSize,
-                height: 1.35,
-                fontWeight: FontWeight.w600,
-              ),
-              textWidth,
-              _kMaxTextLines,
-              scaler,
-            );
-      content = source + target;
-      if (source > 0 && target > 0) {
-        content += _kRowGap;
-      } else if (source > 0 &&
-          target <= 0 &&
-          _settings.showTarget &&
-          !_isFinal) {
-        // 预判预留（v0.17.7：1 行 → 3 行）：
-        // 流式译文增长极快（首字后几十 ms 就能多行），只预留 1 行会导致
-        // 窗口高度跟不上，出现重叠/裁切。改为预留 3 行，覆盖绝大多数
-        // 中间态长度，配合 resizeOverlayImmediate 的即时扩高，彻底消除重叠。
-        final threeLines = _measure(
-          '国国国',
-          TextStyle(
-            fontSize: _settings.fontSize,
-            height: 1.35,
-            fontWeight: FontWeight.w600,
-          ),
-          textWidth,
-          3,
-          scaler,
-        );
-        content += _kRowGap + threeLines;
+      // 累加所有卡片高度
+      for (int i = 0; i < _cards.length; i++) {
+        final card = _cards[i];
+        content += _computeCardHeightDp(card, textWidth, scaler);
+        if (i < _cards.length - 1) {
+          content += _kCardGap;
+        }
       }
     }
 
-    // 安全余量 + 描边内缩 + 阴影溢出补偿：
-    //
-    // v0.16.2：余量常量统一到 `_kHeightSlack`（4dp），并在设置态
-    // 额外补回 `_kBorderInset`（1.5dp 描边 × 2，BoxDecoration 向内吃）。
-    // v0.17.7：新增 `_kShadowSlack`（4dp），覆盖 Text 阴影 `blurRadius:6, offset:(0,1)`
-    // 向下溢出的部分。TextPainter 测高不含阴影，不补会导致最后一行译文阴影被裁。
-    // 这三项都是「测量值 < 实际占用」的补偿，必须加，否则最后一行
-    // 会被 ellipsis 切成半行 —— 用户截图里的「文字显示不全」正是这个。
-    //
-    // 注意顺序：先加真实内边距，再加补偿；补偿不能乘进任何 clamp，
-    // 否则字号很大时会被 max 截掉而失效。
     final borderInset = _chromeVisible ? _kBorderInset : 0.0;
     final total = padTop +
         (_chromeVisible ? _kChromeH : 0.0) +
@@ -715,6 +702,67 @@ class _OverlayScreenState extends State<OverlayScreen>
         _kShadowSlack +
         borderInset;
     return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
+  }
+
+  /// 计算单张卡片的高度（dp）
+  double _computeCardHeightDp(_SentenceCard card, double textWidth, TextScaler scaler) {
+    final sourceStyle = TextStyle(
+      fontSize: _settings.fontSize,
+      height: 1.35,
+      fontWeight: FontWeight.w400,
+    );
+    final targetStyle = TextStyle(
+      fontSize: _settings.fontSize,
+      height: 1.35,
+      fontWeight: FontWeight.w600,
+    );
+
+    // 原文行高度
+    final sourceHeight = (_settings.showSource && card.sourceText.isNotEmpty)
+        ? _measure(card.sourceText, sourceStyle, textWidth, _kMaxTextLines, scaler)
+        : 0.0;
+
+    // 译文行高度：有译文用实际高度，无译文且非最终且显示译文时预留占位高度
+    double targetHeight = 0.0;
+    if (_settings.showTarget) {
+      if (card.translatedText.isNotEmpty) {
+        targetHeight = _measure(card.translatedText, targetStyle, textWidth, _kMaxTextLines, scaler);
+      } else if (!card.isFinal && card.isPlaceholder) {
+        // 预留占位：按原文行数估算或最少 _kPlaceholderLines 行
+        final sourceLines = _estimateLines(card.sourceText, sourceStyle, textWidth, scaler);
+        final placeholderLines = sourceLines > _kPlaceholderLines ? sourceLines : _kPlaceholderLines;
+        targetHeight = _measure(
+          ' ' * placeholderLines, // 空白占位
+          targetStyle,
+          textWidth,
+          placeholderLines,
+          scaler,
+        );
+      }
+    }
+
+    double cardHeight = sourceHeight;
+    if (sourceHeight > 0 && targetHeight > 0) {
+      cardHeight += _kRowGap + targetHeight;
+    } else if (targetHeight > 0) {
+      cardHeight += targetHeight;
+    }
+
+    return cardHeight;
+  }
+
+  /// 估算文本行数
+  int _estimateLines(String text, TextStyle style, double maxWidth, TextScaler scaler) {
+    if (text.isEmpty || maxWidth <= 0) return 1;
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: _kMaxTextLines,
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+    )..layout(maxWidth: maxWidth);
+    final lines = tp.computeLineMetrics().length;
+    tp.dispose();
+    return lines > 0 ? lines : 1;
   }
 
   /// 单段文字在设定宽度/行数下需要的高度
@@ -760,12 +808,13 @@ class _OverlayScreenState extends State<OverlayScreen>
     setState(() {
       _chromeVisible = false;
       _serviceRunning = false;
-      _sourceText = '';
-      _translatedText = '';
-      _isFinal = false;
+      _cards.clear();
+      _streamingCardIndex = null;
       _pendingSource = '';
       _pendingTranslated = '';
       _pendingFinal = false;
+      _lastPushedSource = '';
+      _lastPushedTimestamp = 0;
     });
     _scheduleResize();
 
@@ -775,11 +824,11 @@ class _OverlayScreenState extends State<OverlayScreen>
     _stopProbeTimer?.cancel();
     _stopProbeTimer = Timer(const Duration(milliseconds: 1500), () {
       if (!mounted) return;
-      final stuck = _serviceRunning || _sourceText.isNotEmpty;
+      final stuck = _serviceRunning || _cards.isNotEmpty;
       debugPrint(
         '[OverlayTap] stop probe: '
         '${stuck ? "主侧未执行停止（命令丢失或 stopService 早退）" : "已停"} '
-        '(running=$_serviceRunning src=${_sourceText.length})',
+        '(running=$_serviceRunning cards=${_cards.length})',
       );
     });
   }
@@ -876,21 +925,16 @@ class _OverlayScreenState extends State<OverlayScreen>
     );
   }
 
-  /// 内容区：原文 + 译文 / 空状态
+  /// 内容区：卡片列表（每卡片 = 一句对话：原文行 + 译文行）
   ///
-  /// 上下顺序由 [OverlaySettings.order] 决定（原文在上 / 译文在上）。
-  /// 两行都缺时显示空状态提示。
-  ///
-  /// ## v0.9.2：空状态必须是「一眼可见」的
-  ///
-  /// 旧空状态是一行 `Colors.grey[500]` 的小字。半透明深灰底 + 中灰字，
-  /// 在深色内容背景上等于什么都没画 —— 用户据此判断「悬浮窗没显示」，
-  /// 于是把整条链路（权限 / 前台服务 / 引擎 / 挂载校验）全部怀疑一遍。
-  ///
-  /// 现在空状态本身就承担「这是一条字幕条」的视觉声明：
-  /// 大号图标 + 主信息 + 副信息，全部使用**当前预设的前景色**（不透明）。
+  /// - 空状态：显示提示文本
+  /// - 有卡片时：按时间顺序（旧→新）从上到下排列
+  /// - 每张卡片固定两行槽位（原文+译文），译文为空时渲染等高透明占位
+  /// - 上下顺序由 [OverlaySettings.order] 决定（原文在上 / 译文在上）
+  /// - 窗口高度由 _computeTotalHeightDp 计算，resizeOverlayImmediate 单次下发
   Widget _buildContent(Color fg) {
-    if (_sourceText.isEmpty && _translatedText.isEmpty) {
+    if (_cards.isEmpty) {
+      // 空状态
       return Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -910,13 +954,9 @@ class _OverlayScreenState extends State<OverlayScreen>
                 Flexible(
                   child: Text(
                     _serviceRunning ? '等待语音输入…' : '翻译服务未运行',
-                    // 字号跟随设置，但下限抬到 15：空状态是「窗口在不在」的
-                    // 判据，太小就失去意义。
                     style: TextStyle(
                       color: fg,
-                      fontSize: (_settings.fontSize < 15)
-                          ? 15
-                          : _settings.fontSize,
+                      fontSize: (_settings.fontSize < 15) ? 15.0 : _settings.fontSize,
                       fontWeight: FontWeight.w600,
                       height: 1.3,
                     ),
@@ -944,77 +984,85 @@ class _OverlayScreenState extends State<OverlayScreen>
       );
     }
 
-    // v0.13.0：不再渲染「原文 / 译文」两行文字标签。
-    //
-    // 用户明确要求「那两个字就不要了」——它们是纯装饰，却各自占掉一整行
-    // 高度（fontSize * 0.65 的字号 + 行距）。去掉之后同一块窗口能多显示
-    // 近一行正文，而且字号调到 24 时也不会再顶出
-    // 「BOTTOM OVERFLOWED BY 49 PIXELS」的黄黑条纹。
-    //
-    // 靠什么区分哪行是译文：译文用了 w600 加粗 + 更高不透明度，
-    // 左侧图标也不同（麦克风 = 原文，翻译符号 = 译文）。
-    final sourceRow = (_sourceText.isEmpty || !_settings.showSource)
-        ? null
-        : _buildTextRow(
-            text: _sourceText,
-            color: fg.withValues(alpha: 0.78),
-            icon: Icons.mic_rounded,
-            maxLines: _kMaxTextLines,
-            accent: fg,
-          );
-
-    // 译文用「提亮 + 加粗」而不是写死蓝色：
-    // 写死 `Colors.blue[100]` 在纯白 / 琥珀背景下几乎不可见。
-    final targetRow = (_translatedText.isEmpty || !_settings.showTarget)
-        ? null
-        : _buildTextRow(
-            text: _translatedText,
-            color: fg,
-            icon: Icons.translate_rounded,
-            maxLines: _kMaxTextLines,
-            accent: fg,
-            emphasize: true,
-          );
-
-    // 按用户设置的顺序排列；只存在一行时不用加分隔间距
-    final rows = <Widget>[];
-    final ordered = _settings.order == SubtitleOrder.targetFirst
-        ? [targetRow, sourceRow]
-        : [sourceRow, targetRow];
-    for (final row in ordered) {
-      if (row == null) continue;
-      if (rows.isNotEmpty) rows.add(const SizedBox(height: _kRowGap));
-      rows.add(row);
+    // 构建卡片列表
+    final cardWidgets = <Widget>[];
+    for (int i = 0; i < _cards.length; i++) {
+      final card = _cards[i];
+      cardWidgets.add(_buildSentenceCard(card, fg));
+      if (i < _cards.length - 1) {
+        cardWidgets.add(SizedBox(height: _kCardGap));
+      }
     }
 
-    // ## 为什么每行都要包 Flexible(loose)
-    //
-    // 窗口高度是**固定**的（由 OverlayController 算好的 dp），而字号是
-    // **用户可调**的（12~24）。旧实现把 rows 直接塞进 Column：字号 16 时
-    // 勉强够，调到 24 就必然超出窗口高度 —— 真机截图里那条
-    // 「BOTTOM OVERFLOWED BY 49 PIXELS」黄黑条纹就是它。
-    //
-    // Flexible(fit: loose) 允许子项**比固有高度更矮**，超出的部分由
-    // Text 自己的 maxLines + ellipsis 裁掉。于是无论窗口多矮、字号多大，
-    // 最坏情况是「少显示半行」，而不是画出调试条纹。
-    //
-    // ## v0.16.2：mainAxisAlignment 从 end 改成 start（关键）
-    //
-    // 旧值是 `MainAxisAlignment.end`（底部对齐）。窗口一旦比内容高
-    // （启动首帧、轮询还没补发 resize、或某次 resize 失败），
-    // Column 会把剩余空间全留在**顶部**；而窗口高度是硬的，
-    // 于是被裁掉的就是**最上面那一行**。
-    //
-    // 用户看到的现象正是「原文第一行不见了 / 只看到译文」。
-    // 改成 start 之后，多余空间留在底部，被裁的后果只是「底下多一块
-    // 透明空白」，绝不吞掉已有的字。
+    // 按顺序排列（最旧在上，最新在下）
+    // _cards 已按时间顺序存储（push 时 append），直接正序遍历即可
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.start,
       children: [
-        for (final row in rows)
-          Flexible(fit: FlexFit.loose, child: row),
+        for (final w in cardWidgets)
+          Flexible(fit: FlexFit.loose, child: w),
       ],
+    );
+  }
+
+  /// 构建单张句子卡片：原文行 + 译文行（译文为空时渲染等高占位）
+  Widget _buildSentenceCard(_SentenceCard card, Color fg) {
+    final showSource = _settings.showSource && card.sourceText.isNotEmpty;
+    final showTarget = _settings.showTarget;
+
+    final sourceRow = showSource
+        ? _buildTextRow(
+            text: card.sourceText,
+            color: fg.withValues(alpha: 0.78),
+            icon: Icons.mic_rounded,
+            maxLines: _kMaxTextLines,
+            accent: fg,
+          )
+        : null;
+
+    final targetStyleColor = fg;
+    final targetRow = showTarget
+        ? _buildTextRow(
+            text: card.translatedText.isEmpty && card.isPlaceholder
+                ? '' // 占位时显示空文本，高度由 Text 的 maxLines+strut 维持
+                : card.translatedText,
+            color: targetStyleColor,
+            icon: Icons.translate_rounded,
+            maxLines: card.isPlaceholder ? _kPlaceholderLines : _kMaxTextLines,
+            accent: fg,
+            emphasize: true,
+          )
+        : null;
+
+    // 占位时给译文行一个最小高度约束（透明容器）
+    Widget buildTargetWithPlaceholder(Widget? row) {
+      if (!showTarget) return const SizedBox.shrink();
+      if (card.translatedText.isEmpty && card.isPlaceholder) {
+        // 译文占位：渲染等高透明容器，高度由 _computeCardHeightDp 预留
+        return ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 0),
+          child: row,
+        );
+      }
+      return row ?? const SizedBox.shrink();
+    }
+
+    final ordered = _settings.order == SubtitleOrder.targetFirst
+        ? [buildTargetWithPlaceholder(targetRow), sourceRow]
+        : [sourceRow, buildTargetWithPlaceholder(targetRow)];
+
+    final rows = <Widget>[];
+    for (final row in ordered) {
+      if (row == null) continue;
+      if (rows.isNotEmpty) rows.add(SizedBox(height: _kRowGap));
+      rows.add(row);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: rows,
     );
   }
 
@@ -1051,14 +1099,15 @@ class _OverlayScreenState extends State<OverlayScreen>
           // 窄屏（< 300dp）放不下标题：宁可不画这行装饰文字，
           // 也不能让 Row 溢出画黄黑条纹（本项目已被这个坑咬过两次）。
           final showTitle = constraints.maxWidth >= 300;
+          // 状态指示：最后一张卡片已定稿显示绿色，否则显示强调色
+          final isLastFinal = _cards.isNotEmpty && _cards.last.isFinal;
           return Row(
             children: [
-              // 状态指示
               Container(
                 width: 18,
                 height: 3,
                 decoration: BoxDecoration(
-                  color: _isFinal ? Colors.greenAccent : _accentOnBg(fg),
+                  color: isLastFinal ? Colors.greenAccent : _accentOnBg(fg),
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -1066,7 +1115,7 @@ class _OverlayScreenState extends State<OverlayScreen>
               if (showTitle)
                 Expanded(
                   child: Text(
-                    _isFinal ? '实时翻译' : '识别中…',
+                    isLastFinal ? '实时翻译' : '识别中…',
                     style: TextStyle(
                       color: fg.withValues(alpha: 0.78),
                       fontSize: 11,
