@@ -75,6 +75,14 @@ dependencies:
   # 它自带 Android 原生 AAR，在 AGP 9.3.1 下有 AAR 元数据冲突风险，
   # 属于「零收益 + 高 CI 风险」，故移除。将来真需要 SAF 再加回。
 
+# --- Hexagon NPU AAR 替换（v0.18.1+） ---
+# 官方提供 llama-cpp-dart-hexagon.aar（CPU + OpenCL + Hexagon NPU + mtmd），
+# 适配骁龙 8 Gen 3 / 8 Elite。native-assets 钩子会自动把 CPU AAR 换成它。
+hooks:
+  user_defines:
+    llama_cpp_dart:
+      android_aar: native/llama-cpp-dart-hexagon.aar
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

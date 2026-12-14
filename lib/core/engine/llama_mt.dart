@@ -394,7 +394,7 @@ class LlamaMTEngine implements MTEngine {
     //   prefill 线性受益线程数，这是降首字延迟的最强杠杆。
     // - flashAttn auto：交给 llama.cpp 决定，硬写 on 在后端不支持时会报错
     final contextParams = ContextParams(
-      nCtx: (config['nCtx'] as num?)?.toInt() ?? 1024,
+      nCtx: (config['nCtx'] as num?)?.toInt() ?? 768,
       nBatch: 512,
       nUbatch: 512,
       nThreads: (config['nThreads'] as num?)?.toInt() ?? 7,
@@ -417,8 +417,10 @@ class LlamaMTEngine implements MTEngine {
     // 3) 起 worker isolate 并加载权重
     final modelParams = ModelParams(
       path: _modelPath!,
-      // Android 侧只打了 ggml-cpu，没有 GPU/NPU 后端，必须是 0
-      gpuLayers: 0,
+      // 已接入 Hexagon NPU AAR（llama-cpp-dart-hexagon.aar），
+      // gpuLayers > 0 会把对应层 offload 到 NPU（QNN/HTP），
+      // 不支持的 op 自动回落 CPU；99 = 尽可能多层上 NPU
+      gpuLayers: 99,
     );
 
     try {
