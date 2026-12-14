@@ -57,12 +57,6 @@ class TranslationService extends ChangeNotifier {
   String _pendingSourceText = '';
   String _pendingTranslatedText = '';
   bool _pendingIsFinal = false;
-  /// 上一轮**已经真正推出去**的原文（v0.16.6）
-  ///
-  /// 只用于判「首字」这一刻：`_pendingSourceText` 有字、而这里还是空 ⇒
-  /// 说明用户正盯着一个空框等第一个字，这次推送必须走 0ms 快路径。
-  /// 不能拿 `_pendingSourceText` 自己跟自己比 —— 判断前它已被赋成新值了。
-  String _lastPushedSource = '';
 
   // ---- v0.17.0：原文 / 译文共用同一份推送基准 ----
   //
@@ -1849,9 +1843,6 @@ class TranslationService extends ChangeNotifier {
     // 清去重基准：下一句的第一版部分译文即使与这句的最终译文相同，
     // 也必须能显示出来，否则新句开头会「先空一段」。
     _lastStreamedPartial = '';
-    // 清首字基准：下一句的第一个字同样要走 0ms 快路径。
-    // 不清的话，整个会话只有**第一句**能享受快路径，之后每句都要等 100ms。
-    _lastPushedSource = '';
     // 同理清显示基准：新句的第一版译文必须能上屏，不能被上一句的
     // 长文本误判成「回退」而整句吞掉。
     _displayedTranslation = '';
@@ -1921,8 +1912,6 @@ class TranslationService extends ChangeNotifier {
     _pendingSourceText = '';
     _pendingTranslatedText = '';
     _pendingIsFinal = false;
-    // 首字判据的基准也清掉，否则重启后第一句拿不到 0ms 快路径
-    _lastPushedSource = '';
     // v0.17.0：配对正文基准同样必须清。不清的话，上一轮的原文会
     // 跟着新一轮第一句的译文一起下发 —— 那是比「错位」更严重的串台。
     _pairSourceText = '';
@@ -2022,7 +2011,6 @@ class TranslationService extends ChangeNotifier {
         translatedText: _pendingTranslatedText,
         isFinal: _pendingIsFinal,
       );
-      _lastPushedSource = _pendingSourceText;
       _sendToOverlay();
       notifyListeners();
     });
@@ -2036,7 +2024,6 @@ class TranslationService extends ChangeNotifier {
         translatedText: _pendingTranslatedText,
         isFinal: _pendingIsFinal,
       );
-      _lastPushedSource = _pendingSourceText;
       _sendToOverlay();
       notifyListeners();
     });
@@ -2054,8 +2041,6 @@ class TranslationService extends ChangeNotifier {
       translatedText: _pendingTranslatedText,
       isFinal: _pendingIsFinal,
     );
-    // 记下「已真正推出去的原文」，供下一轮判首字（见 _lastPushedSource）
-    _lastPushedSource = _pendingSourceText;
     // 通过 FlutterScreenOverlay.shareData() 发送给悬浮窗
     _sendToOverlay();
     // 主界面「实时翻译」预览读的是 _currentTranslatedPartial，
