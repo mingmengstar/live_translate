@@ -209,6 +209,14 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 卡在边界」的情况不再被 ellipsis 切掉。
   static const double _kHeightSlack = 4.0;
 
+  /// 文本阴影向下延伸的高度（dp）
+  ///
+  /// `_buildTextRow` 给 Text 加了 `blurRadius: 6, offset: (0,1)`，
+  /// 阴影实渲染会向下溢出约 7 逻辑像素 ≈ 3~4dp（随字号/缩放变化）。
+  /// TextPainter 测高**不含阴影**，必须在总高度里显式补偿，
+  /// 否则最后一行译文的阴影会被窗口底边裁掉，表现为「显示不全」。
+  static const double _kShadowSlack = 4.0;
+
   /// 设置态描边被 BoxDecoration 向内吃掉的高度（1.5 × 2）
   static const double _kBorderInset = 3.0;
   String _pendingSource = '';
@@ -668,29 +676,32 @@ class _OverlayScreenState extends State<OverlayScreen>
           target <= 0 &&
           _settings.showTarget &&
           !_isFinal) {
-        // 预判预留（用户点名要的「出现一个字就先留出一行」）：
-        // 译文还没来，但一定在路上。先按「行距 + 1 行译文」把高度留好，
-        // 于是第一个字落地的瞬间窗口本来就有位置，不必等字长到一半才扩。
-        final oneLine = _measure(
-          '国',
+        // 预判预留（v0.17.7：1 行 → 3 行）：
+        // 流式译文增长极快（首字后几十 ms 就能多行），只预留 1 行会导致
+        // 窗口高度跟不上，出现重叠/裁切。改为预留 3 行，覆盖绝大多数
+        // 中间态长度，配合 resizeOverlayImmediate 的即时扩高，彻底消除重叠。
+        final threeLines = _measure(
+          '国国国',
           TextStyle(
             fontSize: _settings.fontSize,
             height: 1.35,
             fontWeight: FontWeight.w600,
           ),
           textWidth,
-          1,
+          3,
           scaler,
         );
-        content += _kRowGap + oneLine;
+        content += _kRowGap + threeLines;
       }
     }
 
-    // 安全余量 + 描边内缩：
+    // 安全余量 + 描边内缩 + 阴影溢出补偿：
     //
     // v0.16.2：余量常量统一到 `_kHeightSlack`（4dp），并在设置态
     // 额外补回 `_kBorderInset`（1.5dp 描边 × 2，BoxDecoration 向内吃）。
-    // 这两项都是「测量值 < 实际占用」的补偿，必须加，否则最后一行
+    // v0.17.7：新增 `_kShadowSlack`（4dp），覆盖 Text 阴影 `blurRadius:6, offset:(0,1)`
+    // 向下溢出的部分。TextPainter 测高不含阴影，不补会导致最后一行译文阴影被裁。
+    // 这三项都是「测量值 < 实际占用」的补偿，必须加，否则最后一行
     // 会被 ellipsis 切成半行 —— 用户截图里的「文字显示不全」正是这个。
     //
     // 注意顺序：先加真实内边距，再加补偿；补偿不能乘进任何 clamp，
@@ -701,6 +712,7 @@ class _OverlayScreenState extends State<OverlayScreen>
         content +
         padBottom +
         _kHeightSlack +
+        _kShadowSlack +
         borderInset;
     return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
   }
