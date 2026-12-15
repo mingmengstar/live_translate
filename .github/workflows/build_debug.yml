@@ -136,11 +136,12 @@ jobs:
       - name: Analyze code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      # 12. 构建 Debug APK（仅 arm64-v8a）
+      # 12. 构建 Debug APK（仅 arm64-v8a），强制启用 native assets 以便提取 Hexagon AAR
       - name: Build Debug APK
         run: |
           echo "=== Building debug APK (arm64-v8a only) at $(date) ==="
-          flutter build apk --debug --target-platform android-arm64
+          # 强制启用 code assets 构建（debug 模式下默认可能关闭）
+          flutter build apk --debug --target-platform android-arm64 --dart-define=FLUTTER_BUILD_CODE_ASSETS=true
           echo "=== Build finished at $(date) ==="
 
       # 13. 列出产物
@@ -151,21 +152,38 @@ jobs:
           echo "=== flutter-apk dir ==="
           ls -la build/app/outputs/flutter-apk/ 2>/dev/null || true
 
-      # 14. 验证 arm64 debug 包里有没有 llama.cpp 原生库（**仅报告，不拦**）
-      #     理由：debug 包也必须能真实翻译，否则所有者测出来的「慢」其实是
-      #     「原生库缺失 → MT 根本加载不了」。但 debug 下 native assets 钩子的
-      #     行为与 release 可能不同，这里只打印事实，不因它失败。
-      - name: Report llama.cpp native libs in debug APK (informational)
+      # 14. 硬校验：arm64 debug 包必须含 llama.cpp 原生库（含 Hexagon NPU 库）
+      #     debug 包也必须能真实翻译，否则测出来的「慢」其实是「原生库缺失 → MT 根本加载不了」。
+      #     与 release 流程保持一致：缺库直接 fail，不再「仅报告」。
+      - name: Verify llama.cpp native libs in debug APK (hard gate)
         run: |
+          set -euo pipefail
           APK=$(ls build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk 2>/dev/null \
                  || ls build/app/outputs/flutter-apk/app-debug.apk 2>/dev/null || echo "")
           if [ -z "$APK" ]; then
-            echo "No arm64 debug APK found, skipping."
-            exit 0
+            echo "::error::No arm64 debug APK found."
+            exit 1
           fi
-          echo "=== Inspecting $APK ==="
-          unzip -l "$APK" | grep -E "lib/arm64-v8a/.*\.so" || echo "(no .so found via unzip)"
-          echo "--- expected: libllama.so / libggml*.so / libmtmd.so ---"
+          echo "=== Verifying native libs in $APK ==="
+          ENTRIES=$(unzip -l "$APK" | awk '{print $4}')
+          echo "$ENTRIES" | grep '^lib/arm64-v8a/.*\.so$' || true
+
+          MISSING=0
+          for so in libllama.so libmtmd.so libggml.so libggml-base.so libggml-cpu.so libggml-hexagon.so libggml-opencl.so; do
+            if echo "$ENTRIES" | grep -q "lib/arm64-v8a/$so"; then
+              echo "OK   lib/arm64-v8a/$so"
+            else
+              echo "::error::MISSING lib/arm64-v8a/$so in arm64 debug APK"
+              MISSING=1
+            fi
+          done
+
+          if [ "$MISSING" -ne 0 ]; then
+            echo "llama.cpp native libraries (including Hexagon NPU libs) are missing from the arm64 debug APK."
+            echo "This means the native assets hook did not extract the custom AAR."
+            exit 1
+          fi
+          echo "All required llama.cpp native libraries are present in the arm64 debug APK."
 
       # 15. 上传 artifact（不创建 Release，避免污染版本列表）
       - name: Upload debug APK
