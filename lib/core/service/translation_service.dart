@@ -19,6 +19,8 @@ import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/service/translation_perf_stats.dart';
 
 class TranslationService extends ChangeNotifier {
+  bool _disposing = false;
+
   final EngineManager _engineManager = EngineManager();
   final AudioCaptureService _audioCapture = AudioCaptureService();
   final OverlayController _overlay = OverlayController.instance;
@@ -702,8 +704,7 @@ class TranslationService extends ChangeNotifier {
     // - `OverlaySettingsStore.load()` 原先排在下面几百行之后（真实引擎加载 +
     //   音频/VAD 初始化之后），此时主线程被 200MB 模型的初始化占满，
     //   `kNativeDirTimeout`（300ms）超时 → 走 systemTemp 推导 → 若也拿不到，
-    //   `_prepareFailures` 累加到 [kMaxPrepareFailures]（3 次）后该实例
-    //   **永久放弃快照**，之后每一次 `save()` 的 `_snapshot.write()` 都返回 false。
+    //   目录解析失败不会永久锁死；后续 save() 会重新 prepare 并重试快照写入。
     //
     // 于是「两条通道都写不进去」：快照被失败预算锁死，prefs 又被 save() 的
     // await 顺序排在后面（见 overlay_settings.dart 的 save() 修正）。
@@ -1268,7 +1269,7 @@ class TranslationService extends ChangeNotifier {
       // 停止时打一份完整摘要：真机跑完一轮后，直接从 logcat 取这行即可。
       log('[Perf] 汇总 ${_perf.oneLine}', name: 'TranslationService');
       _updateStatus('服务已停止');
-      notifyListeners();
+      if (!_disposing) notifyListeners();
     } catch (e, stack) {
       _lastError = '停止失败: $e';
       _updateStatus('停止失败');
@@ -2221,7 +2222,7 @@ class TranslationService extends ChangeNotifier {
   
   void _updateStatus(String message) {
     _statusMessage = message;
-    notifyListeners();
+    if (!_disposing) notifyListeners();
   }
   
   void _clearError() {
@@ -2276,6 +2277,7 @@ class TranslationService extends ChangeNotifier {
   
   @override
   void dispose() {
+    _disposing = true;
     _debounceTimer?.cancel();
     _mtDebounceTimer?.cancel();
     _healthCheckTimer?.cancel();

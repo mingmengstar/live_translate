@@ -48,8 +48,8 @@
 /// 每一级都必须**实测可写**（写一个探针文件再删）才被接受，
 /// 不做「拿到目录就当能用」的假设。
 ///
-/// 另外补了**失败预算**：连续 [kMaxPrepareFailures] 次都拿不到目录后
-/// 直接放弃快照（只走 prefs），避免每次 save 都付一次超时代价。
+/// 目录解析失败不会永久锁死：记录原因后允许后续调用重试；
+/// Android 优先走自建原生目录通道，并对 platform channel 调用设置超时。
 library live_translate.core.persistence.sync_snapshot;
 
 import 'dart:async';

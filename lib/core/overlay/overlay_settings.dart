@@ -642,12 +642,16 @@ class OverlaySettingsStore {
       _kSavedAt: stamp,
     };
 
-    // ---- 1) 快照先行：每次 save 前无条件 prepare，再同步写 ----
+    // ---- 1) 已就绪时先同步落盘，避免 await 窗口 ----
     //
-    // v0.18.4：prepare() 现在幂等、无永久放弃、失败仅记录日志。
-    // 这一步 await 不会长期挂住（内部 800ms 超时 + 多级回落）。
-    await _snapshot.prepare();
-    final snapshotWrote = _snapshot.write(snapshotMap);
+    // 常规运行中 load()/prepare() 已解析目录；此时必须在 save() 第一次
+    // 让出执行权前同步写完，避免用户立即划掉 App 时快照尚未生成。
+    // 冷启动/目录暂不可用时才异步 prepare，再尝试一次。
+    var snapshotWrote = _snapshot.write(snapshotMap);
+    if (!snapshotWrote) {
+      await _snapshot.prepare();
+      snapshotWrote = _snapshot.write(snapshotMap);
+    }
     _lastSaveSnapshotOk = snapshotWrote;
     _lastSaveAt = stamp;
     if (snapshotWrote) {

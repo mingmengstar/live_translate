@@ -72,7 +72,7 @@ import 'mt_engine.dart';
 class StreamTranslateRequest {
   const StreamTranslateRequest({
     required this.text,
-    required this.quickPass,
+    this.quickPass = false,
     this.previousTranslation = '',
     this.previousSource = '',
     this.recentSources = const [],
