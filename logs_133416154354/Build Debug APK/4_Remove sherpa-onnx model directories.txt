@@ -1,0 +1,5 @@
+﻿2026-12-14T17:53:54.8913144Z ##[group]Run rm -rf sherpa-onnx-streaming-zipformer-* 2>/dev/null || true
+2026-12-14T17:53:54.8913611Z [36;1mrm -rf sherpa-onnx-streaming-zipformer-* 2>/dev/null || true[0m
+2026-12-14T17:53:54.8914049Z [36;1mrm -rf sherpa-onnx-streaming-zipformer-*.tar.bz2 2>/dev/null || true[0m
+2026-12-14T17:53:54.8930564Z shell: /usr/bin/bash -e {0}
+2026-12-14T17:53:54.8930855Z ##[endgroup]

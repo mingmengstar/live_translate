@@ -1,0 +1,58 @@
+﻿2026-12-14T17:54:48.4880871Z ##[group]Run ENGINE_DIR="$HOME/flutter/bin/cache/artifacts/engine"
+2026-12-14T17:54:48.4881405Z [36;1mENGINE_DIR="$HOME/flutter/bin/cache/artifacts/engine"[0m
+2026-12-14T17:54:48.4881753Z [36;1mflutter precache --android --no-ios || true[0m
+2026-12-14T17:54:48.4881978Z [36;1m[0m
+2026-12-14T17:54:48.4882181Z [36;1mfor abi in android-arm android-arm64 android-x64; do[0m
+2026-12-14T17:54:48.4882472Z [36;1m  if [ ! -f "$ENGINE_DIR/$abi/flutter.jar" ]; then[0m
+2026-12-14T17:54:48.4882781Z [36;1m    echo "Detected incomplete cache for $abi, forcing re-download..."[0m
+2026-12-14T17:54:48.4883075Z [36;1m    rm -rf "$ENGINE_DIR/$abi"[0m
+2026-12-14T17:54:48.4883334Z [36;1m    flutter precache --android --no-ios --force || true[0m
+2026-12-14T17:54:48.4883572Z [36;1m    break[0m
+2026-12-14T17:54:48.4883742Z [36;1m  fi[0m
+2026-12-14T17:54:48.4883893Z [36;1mdone[0m
+2026-12-14T17:54:48.4884045Z [36;1m[0m
+2026-12-14T17:54:48.4884194Z [36;1mMISSING=0[0m
+2026-12-14T17:54:48.4884409Z [36;1mfor abi in android-arm android-arm64 android-x64; do[0m
+2026-12-14T17:54:48.4884727Z [36;1m  if [ ! -f "$ENGINE_DIR/$abi/flutter.jar" ]; then[0m
+2026-12-14T17:54:48.4885018Z [36;1m    echo "::error::FATAL: missing $ENGINE_DIR/$abi/flutter.jar"[0m
+2026-12-14T17:54:48.4885275Z [36;1m    MISSING=1[0m
+2026-12-14T17:54:48.4885439Z [36;1m  fi[0m
+2026-12-14T17:54:48.4885598Z [36;1mdone[0m
+2026-12-14T17:54:48.4885765Z [36;1mif [ "$MISSING" -ne 0 ]; then[0m
+2026-12-14T17:54:48.4886054Z [36;1m  echo "flutter.jar still missing after precache. Aborting before Gradle."[0m
+2026-12-14T17:54:48.4886343Z [36;1m  exit 1[0m
+2026-12-14T17:54:48.4886499Z [36;1mfi[0m
+2026-12-14T17:54:48.4886704Z [36;1mecho "All required flutter.jar artifacts present."[0m
+2026-12-14T17:54:48.4904872Z shell: /usr/bin/bash -e {0}
+2026-12-14T17:54:48.4905090Z env:
+2026-12-14T17:54:48.4905334Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:54:48.4905699Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:54:48.4905991Z   MAVEN_ARGS: -ntp
+2026-12-14T17:54:48.4906230Z ##[endgroup]
+2026-12-14T17:54:48.7179871Z [1/12] Material Fonts                                               96ms
+2026-12-14T17:54:48.7677512Z [2/12] Gradle Wrapper                                                7ms
+2026-12-14T17:54:48.7749507Z [3/12] Android SDK
+2026-12-14T17:54:48.9252137Z   ├─ [1/6] android-arm-profile/linux-x64                           144ms
+2026-12-14T17:54:49.0672949Z   ├─ [2/6] android-arm-release/linux-x64                            82ms
+2026-12-14T17:54:49.1885097Z   ├─ [3/6] android-arm64-profile/linux-x64                          69ms
+2026-12-14T17:54:49.3218703Z   ├─ [4/6] android-arm64-release/linux-x64                          72ms
+2026-12-14T17:54:49.4638831Z   ├─ [5/6] android-x64-profile/linux-x64                            88ms
+2026-12-14T17:54:49.5972756Z   └─ [6/6] android-x64-release/linux-x64                            72ms
+2026-12-14T17:54:49.6520182Z [4/12] Android Internal Build Artifacts
+2026-12-14T17:54:51.3308100Z   ├─ [1/9] android-x64                                           1,678ms
+2026-12-14T17:54:53.4183047Z   ├─ [2/9] android-arm                                           1,475ms
+2026-12-14T17:54:54.5204728Z   ├─ [3/9] android-arm-profile                                     520ms
+2026-12-14T17:54:55.3956136Z   ├─ [4/9] android-arm-release                                     641ms
+2026-12-14T17:54:58.0729867Z   ├─ [5/9] android-arm64                                         2,451ms
+2026-12-14T17:54:59.7144223Z   ├─ [6/9] android-arm64-profile                                   665ms
+2026-12-14T17:55:00.5467613Z   ├─ [7/9] android-arm64-release                                   589ms
+2026-12-14T17:55:01.4035858Z   ├─ [8/9] android-x64-profile                                     629ms
+2026-12-14T17:55:02.2599637Z   └─ [9/9] android-x64-release                                     605ms
+2026-12-14T17:55:03.0637980Z [5/12] Flutter SDK
+2026-12-14T17:55:03.1009462Z   ├─ [1/5] sky_engine                                               36ms
+2026-12-14T17:55:03.1578908Z   ├─ [2/5] flutter_gpu                                               7ms
+2026-12-14T17:55:03.2169877Z   ├─ [3/5] flutter_patched_sdk                                      48ms
+2026-12-14T17:55:03.3822121Z   ├─ [4/5] flutter_patched_sdk_product                              80ms
+2026-12-14T17:55:03.9097349Z   └─ [5/5] linux-x64                                               442ms
+2026-12-14T17:55:04.4707894Z [12/12] linux-x64/font-subset                                       19ms
+2026-12-14T17:55:04.5210242Z All required flutter.jar artifacts present.

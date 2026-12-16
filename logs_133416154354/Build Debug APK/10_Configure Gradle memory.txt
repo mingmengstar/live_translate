@@ -1,0 +1,11 @@
+﻿2026-12-14T17:55:12.8446622Z ##[group]Run cat >> android/gradle.properties <<'EOF'
+2026-12-14T17:55:12.8446948Z [36;1mcat >> android/gradle.properties <<'EOF'[0m
+2026-12-14T17:55:12.8447363Z [36;1morg.gradle.jvmargs=-Xmx4g -Dorg.gradle.workers.max=2 -Dorg.gradle.daemon=false -Dorg.gradle.parallel=false[0m
+2026-12-14T17:55:12.8447776Z [36;1mandroid.enableAapt2Daemon=false[0m
+2026-12-14T17:55:12.8447984Z [36;1mEOF[0m
+2026-12-14T17:55:12.8465361Z shell: /usr/bin/bash -e {0}
+2026-12-14T17:55:12.8465587Z env:
+2026-12-14T17:55:12.8465829Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:55:12.8466255Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:55:12.8466561Z   MAVEN_ARGS: -ntp
+2026-12-14T17:55:12.8466732Z ##[endgroup]

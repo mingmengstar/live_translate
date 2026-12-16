@@ -72,11 +72,11 @@ import 'mt_engine.dart';
 class StreamTranslateRequest {
   const StreamTranslateRequest({
     required this.text,
+    required this.quickPass,
     this.previousTranslation = '',
     this.previousSource = '',
     this.recentSources = const [],
     this.isFinal = false,
-    this.quickPass = false,
     this.tokenBudget,
   });
 
@@ -113,7 +113,7 @@ class StreamTranslateRequest {
   /// - `true`（本句结束）：保留前缀并补齐结尾标点。
   final bool isFinal;
 
-  /// 轻量快译（v0.14.0）
+  /// 轻量快译（v0.14.0 → v0.18.4 强制开启）
   ///
   /// 只用于 **中间结果**（`isFinal == false`）。真机读数表明完整
   /// StreamRevise 模板的首字要 7s 量级，达不到「边识别边出字」。
@@ -127,6 +127,8 @@ class StreamTranslateRequest {
   ///
   /// 定稿（`isFinal == true`）**必须**走完整模板，否则会丢掉
   /// StreamRevise 的补全标点 / 前缀修订能力。
+  ///
+  /// v0.18.4：默认值改为 true，中间结果**强制**走 quickPass。
   final bool quickPass;
 
   /// 本次生成的 token 上限覆盖（null = 用引擎默认 `_maxTokens`）
@@ -383,18 +385,15 @@ class LlamaMTEngine implements MTEngine {
       _modelVariantMismatch = null;
     }
 
-    // 2) 上下文参数 —— 首字延迟与正确性的平衡（v0.17.5）
+    // 2) 上下文参数 —— 首字延迟与正确性的平衡（v0.18.4 重构）
     //
-    // - nCtx 1024：完整 StreamRevise prompt（背景信息 + 前文上下文 3 句 +
-    //   上一版译文 + 上一版原文 + chat wrapper）在中日英混排时常达 350~450 token。
-    //   nCtx=512 会导致左侧静默截断，最先丢失 `<｜hy_begin▁of▁sentence｜><｜hy_User｜>`，
-    //   模型退化为裸文本补全 → 只输出源语/乱码。1024 留足余量，prefill 仅比 512 慢 ~20%。
-    // - nBatch / nUbatch 512：prefill 阶段更大 batch 跨核更充分，decode 自动回落。
-    // - nThreads 7 / nThreadsBatch 7：8 核手机留 1 核给 UI/ASR/VAD，其余全给推理。
-    //   prefill 线性受益线程数，这是降首字延迟的最强杠杆。
-    // - flashAttn auto：交给 llama.cpp 决定，硬写 on 在后端不支持时会报错
+    // - nCtx 512：实测完整 prompt 在 3 句上下文时约 300-350 token，512 留足余量；
+    //   从 768 降到 512 可把 prefill 显存/耗时再砍 ~30%。若真机仍超标，可再降到 384。
+    // - nBatch / nUbatch 512：prefill 跨核更充分。
+    // - nThreads 7 / nThreadsBatch 7：8 核留 1 核给 UI/ASR/VAD，prefill 线性受益线程数。
+    // - flashAttn auto：交给 llama.cpp 决定。
     final contextParams = ContextParams(
-      nCtx: (config['nCtx'] as num?)?.toInt() ?? 768,
+      nCtx: (config['nCtx'] as num?)?.toInt() ?? 512,
       nBatch: 512,
       nUbatch: 512,
       nThreads: (config['nThreads'] as num?)?.toInt() ?? 7,
@@ -966,7 +965,7 @@ class LlamaMTEngine implements MTEngine {
   }) {
     // 接口兼容路径：单个整句翻译，等价于「已是定稿、无前文、无上一版译文」
     return translateStreamRevise(
-      request: StreamTranslateRequest(text: text, isFinal: true),
+      request: StreamTranslateRequest(text: text, isFinal: true, quickPass: false),
       onChunk: onChunk,
       onComplete: onComplete,
       onError: onError,

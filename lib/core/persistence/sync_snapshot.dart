@@ -80,11 +80,8 @@ class SyncSnapshot {
   /// 正在解析中（避免并发重复解析 / 重复付超时）
   Future<void>? _inflight;
 
-  /// 连续失败次数（见 [kMaxPrepareFailures]）
-  int _prepareFailures = 0;
-
   /// 解析目录。启动时调一次即可；调用方也可兜底调用。
-  /// 失败**不**算解析过，下次还会重试 —— 但最多重试 [kMaxPrepareFailures] 次。
+  /// 失败**不**算解析过，下次还会重试。
   ///
   /// ## v0.16.4：必须带超时，否则会「静默堵死整条持久化链」
   ///
@@ -100,13 +97,6 @@ class SyncSnapshot {
   /// 比 [kPrepareTimeout] 短得多：它只是一次普通的 MethodChannel 往返，
   /// 正常在毫秒级。等不到就当这条通道不可用，立刻走下一级。
   static const Duration kNativeDirTimeout = Duration(milliseconds: 300);
-
-  /// 连续失败多少次后彻底放弃快照（只走 SharedPreferences）
-  ///
-  /// 为什么要有上限：每失败一次就要付一次 [kPrepareTimeout]。
-  /// 若目录永远拿不到（真机当前状态），每次点设置都卡 800ms，
-  /// 那是比「丢设置」更糟的体验。
-  static const int kMaxPrepareFailures = 3;
 
   /// 主 App 侧注册的存储通道（见 `MainActivity.kt`）
   ///
@@ -130,25 +120,8 @@ class SyncSnapshot {
   static bool get _isFlutterTest =>
       Platform.environment.containsKey('FLUTTER_TEST');
 
-  /// 连续失败预算是否已耗尽
-  ///
-  /// ## v0.16.6：只在「从来没成功过」时才允许彻底放弃
-  ///
-  /// 真机根因（见 overlay_settings.dart 的 save() 注释）：`OverlaySettingsStore`
-  /// 的 load() 原先把在模型加载之后，第一次解析目录时主线程最拥挤，
-  /// 连续 3 次超时就把这个实例**永久**判死 —— 之后哪怕主线程空闲、
-  /// 通道毫秒级可用，`_snapshot.write()` 也永远返回 false。
-  ///
-  /// 只要这台设备**曾经**成功解析过一次目录，就说明通道和目录都没问题，
-  /// 后续的失败只能是瞬时拥塞，没有任何理由永久禁用这条通道。
-  bool get _exhausted =>
-      _prepareFailures >= kMaxPrepareFailures && !_everResolved;
-
-  /// 是否曾经成功解析过目录（成功过就不再永久放弃）
-  bool _everResolved = false;
-
   Future<void> prepare() {
-    if (_prepared || _exhausted) return Future<void>.value();
+    if (_prepared) return Future<void>.value();
     final inflight = _inflight;
     if (inflight != null) return inflight;
     final task = _prepareOnce();
@@ -166,35 +139,24 @@ class SyncSnapshot {
         }
         _file = File('${injected.path}/$fileName');
         _prepared = true;
-        _prepareFailures = 0;
-        _everResolved = true;
         return;
       } catch (e) {
         debugPrint('[SyncSnapshot:$fileName] injected dir failed: $e');
-        return;
+        // 测试注入失败不计入失败预算，继续走自动解析
       }
     }
 
     final dir = await _resolveDirectory();
     if (dir == null) {
-      _prepareFailures++;
+      // v0.18.4：不再计入失败预算、不再永久放弃。仅记录日志，下次 save() 再试。
       debugPrint(
-        '[SyncSnapshot:$fileName] prepare failed '
-        '(${_prepareFailures}/${kMaxPrepareFailures}, will '
-        '${_exhausted ? 'NOT ' : ''}retry)',
+        '[SyncSnapshot:$fileName] prepare not ready '
+        '(${describeUnavailableReason()}), will retry on next save',
       );
-      if (_exhausted) {
-        // 只打一次，之后静默：否则每次点设置都刷一行无用日志
-        debugPrint(
-          '[SyncSnapshot:$fileName] giving up on snapshot -> prefs only',
-        );
-      }
       return;
     }
     _file = File('${dir.path}/$fileName');
     _prepared = true;
-    _prepareFailures = 0;
-    _everResolved = true;
     debugPrint('[SyncSnapshot:$fileName] snapshot dir ready: ${dir.path}');
   }
 
@@ -340,8 +302,6 @@ class SyncSnapshot {
     _file = null;
     _prepared = false;
     _inflight = null;
-    _prepareFailures = 0;
-    _everResolved = false;
     _injectedDir = null;
   }
 
@@ -356,7 +316,6 @@ class SyncSnapshot {
     _injectedDir = Directory(dirPath);
     _prepared = false;
     _inflight = null;
-    _prepareFailures = 0;
     _file = null;
   }
 
@@ -366,15 +325,14 @@ class SyncSnapshot {
   ///
   /// 真机排查最怕「什么都读不到但日志一片安静」。返回的字符串会被直接
   /// 打进 `[OverlaySettingsStore] snapshot MISSING (...)` 里：
-  /// - `dirUnavailable`：prepare() 没拿到目录（还会继续重试）
-  /// - `dirExhausted`：连续失败达上限，已彻底放弃快照（只走 prefs）
+  /// - `dirUnavailable`：prepare() 还没拿到目录（每次 save 前都会重试）
   /// - `fileMissing`：目录正常，但文件不存在 —— 说明从来没写成功过
   /// - `fileEmpty`：文件在但内容为空（写到一半被杀）
   /// - `ok`：文件存在且非空（走到这里说明是解析失败，见 read 的日志）
   String describeUnavailableReason() {
     final file = _file;
     if (file == null) {
-      return _exhausted ? 'dirExhausted' : 'dirUnavailable';
+      return 'dirUnavailable';
     }
     try {
       if (!file.existsSync()) return 'fileMissing';

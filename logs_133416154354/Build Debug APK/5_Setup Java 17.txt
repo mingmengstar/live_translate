@@ -1,0 +1,55 @@
+﻿2026-12-14T17:53:54.9073763Z ##[group]Run actions/setup-java@v5
+2026-12-14T17:53:54.9074097Z with:
+2026-12-14T17:53:54.9074311Z   distribution: temurin
+2026-12-14T17:53:54.9074578Z   java-version: 17
+2026-12-14T17:53:54.9074813Z   cache: gradle
+2026-12-14T17:53:54.9075028Z   java-package: jdk
+2026-12-14T17:53:54.9075268Z   check-latest: false
+2026-12-14T17:53:54.9075500Z   set-default: true
+2026-12-14T17:53:54.9075720Z   verify-signature: false
+2026-12-14T17:53:54.9075968Z   server-id: github
+2026-12-14T17:53:54.9076194Z   server-username: GITHUB_ACTOR
+2026-12-14T17:53:54.9076496Z   server-password: GITHUB_TOKEN
+2026-12-14T17:53:54.9076755Z   overwrite-settings: true
+2026-12-14T17:53:54.9076998Z   job-status: success
+2026-12-14T17:53:54.9079179Z   token: ***
+2026-12-14T17:53:54.9079420Z   show-download-progress: false
+2026-12-14T17:53:54.9079676Z ##[endgroup]
+2026-12-14T17:53:55.0211998Z ##[group]Installed distributions
+2026-12-14T17:53:55.0260094Z Resolved Java 17.0.21+2 from tool-cache
+2026-12-14T17:53:55.0260464Z Setting Java 17.0.21+2 as the default
+2026-12-14T17:53:55.0267086Z Creating toolchains.xml for JDK version 17 from temurin
+2026-12-14T17:53:55.0317512Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-14T17:53:55.0317808Z 
+2026-12-14T17:53:55.0317937Z Java configuration:
+2026-12-14T17:53:55.0318265Z   Distribution: temurin
+2026-12-14T17:53:55.0318660Z   Version: 17.0.21+2
+2026-12-14T17:53:55.0318988Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:53:55.0319232Z 
+2026-12-14T17:53:55.0319628Z ##[endgroup]
+2026-12-14T17:53:55.0354989Z Creating settings.xml with server-id: github
+2026-12-14T17:53:55.0355469Z Writing to /home/runner/.m2/settings.xml
+2026-12-14T17:53:55.0362895Z Configured MAVEN_ARGS to include -ntp to suppress Maven transfer progress logs. Set 'show-download-progress: true' to keep the download progress output.
+2026-12-14T17:53:55.3322011Z Cache hit for: setup-java-Linux-x64-gradle-b23ba42604904bdac0640037a8bd9b7cabe26894dae8ad8eb49a37ef968f03df
+2026-12-14T17:53:56.4638119Z Received 134217728 of 1967032866 (6.8%), 123.7 MBs/sec
+2026-12-14T17:53:57.4638112Z Received 348127232 of 1967032866 (17.7%), 163.1 MBs/sec
+2026-12-14T17:53:58.4636665Z Received 536870912 of 1967032866 (27.3%), 168.7 MBs/sec
+2026-12-14T17:53:59.4660368Z Received 750780416 of 1967032866 (38.2%), 177.4 MBs/sec
+2026-12-14T17:54:00.4808068Z Received 939524096 of 1967032866 (47.8%), 177.4 MBs/sec
+2026-12-14T17:54:01.4810093Z Received 1161822208 of 1967032866 (59.1%), 183.1 MBs/sec
+2026-12-14T17:54:02.4808796Z Received 1342177280 of 1967032866 (68.2%), 181.5 MBs/sec
+2026-12-14T17:54:03.4823598Z Received 1543503872 of 1967032866 (78.5%), 182.8 MBs/sec
+2026-12-14T17:54:04.4828129Z Received 1740636160 of 1967032866 (88.5%), 183.3 MBs/sec
+2026-12-14T17:54:05.4860092Z Received 1920991232 of 1967032866 (97.7%), 182.2 MBs/sec
+2026-12-14T17:54:05.7890139Z Received 1967032866 of 1967032866 (100.0%), 181.1 MBs/sec
+2026-12-14T17:54:05.7892579Z Cache Size: ~1876 MB (1967032866 B)
+2026-12-14T17:54:05.7932948Z [command]/usr/bin/tar -xf /home/runner/work/_temp/058f5305-b04e-4324-b803-4c5e30fc0a31/cache.tzst -P -C /home/runner/work/live_translate/live_translate --use-compress-program unzstd
+2026-12-14T17:54:21.5435827Z Cache restored successfully
+2026-12-14T17:54:21.5993277Z Cache restored from key: setup-java-Linux-x64-gradle-b23ba42604904bdac0640037a8bd9b7cabe26894dae8ad8eb49a37ef968f03df
+2026-12-14T17:54:21.6728945Z Cache hit for: setup-java-Linux-x64-gradle-wrapper-b89412fb0a8cfe64b00c85da9df83f0e446ea0cd962ed3438776fc9d8210b2c4
+2026-12-14T17:54:22.7156539Z Received 243269632 of 411554132 (59.1%), 232.0 MBs/sec
+2026-12-14T17:54:23.5912008Z Received 411554132 of 411554132 (100.0%), 209.3 MBs/sec
+2026-12-14T17:54:23.5912576Z Cache Size: ~392 MB (411554132 B)
+2026-12-14T17:54:23.6035766Z [command]/usr/bin/tar -xf /home/runner/work/_temp/29b02de3-ac2b-474e-a61d-e84a7dd4ae8d/cache.tzst -P -C /home/runner/work/live_translate/live_translate --use-compress-program unzstd
+2026-12-14T17:54:24.4205027Z Cache restored successfully
+2026-12-14T17:54:24.4347267Z gradle-wrapper cache restored from key: setup-java-Linux-x64-gradle-wrapper-b89412fb0a8cfe64b00c85da9df83f0e446ea0cd962ed3438776fc9d8210b2c4

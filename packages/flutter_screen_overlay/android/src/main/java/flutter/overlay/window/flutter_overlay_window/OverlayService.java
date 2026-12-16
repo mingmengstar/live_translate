@@ -518,7 +518,7 @@ public class OverlayService extends Service implements View.OnTouchListener {
      * `span = 屏幕边长 - 窗口边长`。窗口比屏幕还大时 span ≤ 0，固定回 0。
      */
     private void clampToScreen(WindowManager.LayoutParams params) {
-        if (params == null || windowManager == null) return;
+        if (params == null || windowManager == null || flutterView == null) return;
 
         int sw, sh;
         try {
@@ -535,12 +535,15 @@ public class OverlayService extends Service implements View.OnTouchListener {
         }
         if (sw <= 0 || sh <= 0) return;
 
-        // 优先用 LayoutParams 里的尺寸：resize 时 view 还没重新布局，
-        // flutterView.getWidth() 拿到的仍是旧尺寸，用它算 span 会算错。
-        int vw = params.width > 0 ? params.width : (flutterView != null ? flutterView.getWidth() : 0);
-        int vh = params.height > 0 ? params.height : (flutterView != null ? flutterView.getHeight() : 0);
-        if (vw <= 0) vw = sw;
-        if (vh <= 0) vh = sh;
+        // v0.18.4：拖动时必须用 View 的**实际测量尺寸**，而不是 LayoutParams 里可能还是旧值的高度。
+        // 原因：resizeOverlay 后 View 需要一帧才能重新布局；若拖动发生在两帧之间，
+        // 用 params.height 算 span 会得到旧高度 → spanY 偏大 → clamp 把窗口拉回旧边界 → 回弹。
+        // 实际高度取 flutterView.getHeight()（已布局完成的像素高），
+        // 未布局时退回 params.height，再退回屏幕高。
+        int vw = flutterView.getWidth();
+        int vh = flutterView.getHeight();
+        if (vw <= 0) vw = params.width > 0 ? params.width : sw;
+        if (vh <= 0) vh = params.height > 0 ? params.height : sh;
 
         final int spanX = Math.max(0, sw - vw);
         final int spanY = Math.max(0, sh - vh);
@@ -565,7 +568,8 @@ public class OverlayService extends Service implements View.OnTouchListener {
         if (oldX != params.x || oldY != params.y) {
             Log.d("OverlayService", "[OverlayDrag] clamped (" + oldX + "," + oldY
                     + ") -> (" + params.x + "," + params.y + ")"
-                    + " screen=" + sw + "x" + sh + " view=" + vw + "x" + vh);
+                    + " screen=" + sw + "x" + sh + " view=" + vw + "x" + vh
+                    + " paramsWH=" + params.width + "x" + params.height);
         }
     }
 

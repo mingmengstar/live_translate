@@ -607,6 +607,15 @@ class OverlaySettingsStore {
   /// 真机证据是「快照从未生成、prefs 也从未更新」，说明卡点在
   /// `await _ensurePrefs()`（platform channel 往返可能长期不返回），
   /// 它一挂，后面那行同步写就永远执行不到。现在 prefs 的写入也不 await。
+  ///
+  /// ## v0.18.4：每次 save 前主动 prepare（不再依赖失败预算）
+  ///
+  /// 真机根因：首次 load 时主线程被模型初始化占满，连续 3 次超时
+  /// 导致 `_exhausted=true`，之后哪怕主线程空闲、通道毫秒级可用，
+  /// `_snapshot.write()` 也永远返回 false → overlay_settings.json 从未生成。
+  ///
+  /// 现在：save() 前无条件 `await _snapshot.prepare()`（prepare 内部幂等、
+  /// 不再有永久放弃机制），成功即同步写快照，失败仅记录日志、不阻塞。
   Future<void> save(OverlaySettings settings) async {
     _cached = settings;
     _loaded = true;
@@ -633,38 +642,21 @@ class OverlaySettingsStore {
       _kSavedAt: stamp,
     };
 
-    // ---- 1) 快照先行：**同步、第一条动作、前面不许有任何 await** ----
+    // ---- 1) 快照先行：每次 save 前无条件 prepare，再同步写 ----
     //
-    // ## v0.16.6 真机根因（决定性证据，2026-12-09 安装包）
-    //
-    // 真机读数：`files/` 下 `app_settings.json` 存在（mtime 23:03），
-    // `overlay_settings.json` **从未生成**；同时 FlutterSharedPreferences.xml
-    // 里 `overlay.*` 只有 5 个旧键（无 `overlay.saved_at`、无 3 个 `show_*`），
-    // 且整个文件 mtime 停在 23:41 安装之前 —— 也就是说这次安装之后
-    // **一次 prefs 写入都没发生过**，而语言设置的快照却能写出来。
-    //
-    // 两者的差别只在于 save() 里 await 的先后：
-    // 旧实现 `await _ensurePrefs()` 排在同步快照之前。`SharedPreferences.getInstance()`
-    // 是一次 platform channel 往返，在引擎冷启动 / 主线程被模型初始化占满时
-    // 会长时间不返回（本项目历史上已实测过 path_provider 长期 pending 的同型故障）。
-    // 一旦它挂住，后面的 `_snapshot.write()` 就永远执行不到 ——
-    // 用户看到的就是「两条通道一起丢」，日志里却一片安静。
-    //
-    // 现在：**先把字节同步刷到文件**（`writeAsStringSync(..., flush: true)`，
-    // 函数返回时已经在文件系统里），再去碰任何可能挂住的异步调用。
-    // 即使 prefs 通道整条死掉，重启后仍能从快照恢复。
+    // v0.18.4：prepare() 现在幂等、无永久放弃、失败仅记录日志。
+    // 这一步 await 不会长期挂住（内部 800ms 超时 + 多级回落）。
+    await _snapshot.prepare();
     final snapshotWrote = _snapshot.write(snapshotMap);
     _lastSaveSnapshotOk = snapshotWrote;
     _lastSaveAt = stamp;
     if (snapshotWrote) {
       debugPrint('[OverlaySettingsStore] snapshot written (sync)');
     } else {
-      // 目录还没解析成功：补一次 prepare 再写。不 await，绝不挡调用方。
       debugPrint(
-        '[OverlaySettingsStore] snapshot not ready '
-        '(${_snapshot.describeUnavailableReason()}), scheduling prepare',
+        '[OverlaySettingsStore] snapshot write failed '
+        '(${_snapshot.describeUnavailableReason()}), prefs only this round',
       );
-      unawaited(_writeSnapshot(snapshotMap));
     }
 
     // ---- 2) prefs：**不阻塞 save() 返回** ----
@@ -729,25 +721,6 @@ class OverlaySettingsStore {
     } catch (e) {
       // 落盘失败只影响下次启动，本次运行不受影响。
       debugPrint('[OverlaySettingsStore] save (prefs) failed: $e');
-    }
-  }
-
-  /// 写快照（fire-and-forget；失败只是丢掉「加分项」，不再重试第二次）
-  Future<void> _writeSnapshot(Map<String, Object?> map) async {
-    if (_snapshot.write(map)) {
-      debugPrint('[OverlaySettingsStore] snapshot written');
-      return;
-    }
-    // 目录可能只是「晚到」。prepare() 内部有失败预算（连续 3 次失败即
-    // 彻底放弃），所以这里最多付有限次代价，绝不会无限重试。
-    await _snapshot.prepare();
-    if (_snapshot.write(map)) {
-      debugPrint('[OverlaySettingsStore] snapshot written after prepare');
-    } else {
-      debugPrint(
-        '[OverlaySettingsStore] snapshot unavailable '
-        '(${_snapshot.describeUnavailableReason()}), prefs only',
-      );
     }
   }
 

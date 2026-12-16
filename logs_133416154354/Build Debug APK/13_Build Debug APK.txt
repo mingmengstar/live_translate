@@ -1,0 +1,195 @@
+﻿2026-12-14T17:55:24.7744080Z ##[group]Run echo "=== Building debug APK (arm64-v8a only) at $(date) ==="
+2026-12-14T17:55:24.7744469Z [36;1mecho "=== Building debug APK (arm64-v8a only) at $(date) ==="[0m
+2026-12-14T17:55:24.7744791Z [36;1mflutter build apk --debug --target-platform android-arm64[0m
+2026-12-14T17:55:24.7745084Z [36;1mecho "=== Build finished at $(date) ==="[0m
+2026-12-14T17:55:24.7764244Z shell: /usr/bin/bash -e {0}
+2026-12-14T17:55:24.7764465Z env:
+2026-12-14T17:55:24.7764710Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:55:24.7765073Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:55:24.7765365Z   MAVEN_ARGS: -ntp
+2026-12-14T17:55:24.7765535Z ##[endgroup]
+2026-12-14T17:55:24.7829145Z === Building debug APK (arm64-v8a only) at Mon Dec 14 17:55:24 UTC 2026 ===
+2026-12-14T17:55:48.8093730Z Running Gradle task 'assembleDebug'...                          
+2026-12-14T17:55:48.8094717Z Loading package information...                                                  
+2026-12-14T17:55:48.8095720Z Loading local repository...                                                     
+2026-12-14T17:55:48.8096294Z [                                       ] 3% Loading local repository...        
+2026-12-14T17:55:48.8097121Z [                                       ] 3% Fetch remote repository...         
+2026-12-14T17:55:49.0988168Z [=                                      ] 3% Fetch remote repository...         
+2026-12-14T17:55:49.1002882Z [=                                      ] 4% Fetch remote repository...         
+2026-12-14T17:55:49.1003532Z [=                                      ] 5% Fetch remote repository...         
+2026-12-14T17:55:49.1984645Z [==                                     ] 5% Fetch remote repository...         
+2026-12-14T17:55:49.1985357Z [==                                     ] 6% Fetch remote repository...         
+2026-12-14T17:55:49.2987142Z [==                                     ] 7% Fetch remote repository...         
+2026-12-14T17:55:49.2989000Z [==                                     ] 7% Computing updates...               
+2026-12-14T17:55:49.2989903Z [===                                    ] 8% Computing updates...               
+2026-12-14T17:55:49.2990480Z [===                                    ] 10% Computing updates...              
+2026-12-14T17:55:49.4981096Z [===                                    ] 10% Installing NDK (Side by side) 28.2
+2026-12-14T17:55:49.7990290Z [===                                    ] 10% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:49.8984844Z [====                                   ] 10% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:49.9978355Z [====                                   ] 11% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.0979993Z [====                                   ] 12% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.0980883Z [=====                                  ] 13% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.1979401Z [=====                                  ] 14% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.1980057Z [=====                                  ] 15% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.2980528Z [======                                 ] 15% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.2981127Z [======                                 ] 16% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.3977673Z [======                                 ] 17% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.3978214Z [=======                                ] 18% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.4979486Z [=======                                ] 19% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.4983045Z [=======                                ] 20% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.4983409Z [========                               ] 20% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.5983221Z [========                               ] 21% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.6980634Z [========                               ] 22% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.6984208Z [=========                              ] 23% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.7985609Z [=========                              ] 24% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.7986724Z [=========                              ] 25% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.7987255Z [==========                             ] 25% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.8986327Z [==========                             ] 26% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.8987405Z [==========                             ] 27% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:50.9980498Z [===========                            ] 28% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.0980378Z [===========                            ] 29% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.0981385Z [===========                            ] 30% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.0981874Z [============                           ] 30% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.1980902Z [============                           ] 31% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.3001106Z [============                           ] 32% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.3029542Z [============                           ] 33% Downloading android-ndk-r28c-linux
+2026-12-14T17:55:51.5042720Z [============                           ] 33% Unzipping...                      
+2026-12-14T17:55:51.5043497Z [============                           ] 33% Unzipping... android-ndk-r28c/    
+2026-12-14T17:55:51.5044005Z [============                           ] 33% Unzipping... android-ndk-r28c/READ
+2026-12-14T17:55:51.5044420Z [=============                          ] 33% Unzipping... android-ndk-r28c/READ
+2026-12-14T17:55:51.5044870Z [=============                          ] 33% Unzipping... android-ndk-r28c/meta
+2026-12-14T17:55:51.5983929Z [=============                          ] 33% Unzipping... android-ndk-r28c/shad
+2026-12-14T17:55:51.5985032Z [=============                          ] 33% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T17:55:51.5985733Z [=============                          ] 33% Unzipping... android-ndk-r28c/wrap
+2026-12-14T17:55:51.5986420Z [=============                          ] 33% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T17:55:51.9989832Z [=============                          ] 33% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:52.4979804Z [=============                          ] 34% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:52.6980987Z [=============                          ] 35% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:52.8979553Z [==============                         ] 35% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:53.2979379Z [==============                         ] 36% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:53.7978922Z [==============                         ] 37% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:54.0978049Z [===============                        ] 38% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:54.4978205Z [===============                        ] 39% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:54.6977271Z [===============                        ] 40% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:54.9978878Z [================                       ] 40% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:55.4978570Z [================                       ] 41% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:55.8979212Z [================                       ] 42% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:56.5978791Z [=================                      ] 43% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:57.0977369Z [=================                      ] 44% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:57.3979447Z [=================                      ] 45% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:57.7981188Z [==================                     ] 45% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:58.1981761Z [==================                     ] 46% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:58.5979193Z [==================                     ] 47% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:58.9979148Z [===================                    ] 48% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:59.3980791Z [===================                    ] 49% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:59.5977598Z [===================                    ] 50% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:55:59.7989732Z [====================                   ] 50% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:56:00.1978233Z [====================                   ] 51% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:56:00.5978878Z [====================                   ] 52% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:56:00.9978243Z [=====================                  ] 53% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:56:01.1979789Z [=====================                  ] 54% Unzipping... android-ndk-r28c/tool
+2026-12-14T17:56:01.1980434Z [=====================                  ] 54% Unzipping... android-ndk-r28c/buil
+2026-12-14T17:56:01.3982476Z [=====================                  ] 54% Unzipping... android-ndk-r28c/sour
+2026-12-14T17:56:01.3983050Z [=====================                  ] 54% Unzipping... android-ndk-r28c/NOTI
+2026-12-14T17:56:01.3983499Z [=====================                  ] 54% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T17:56:01.3983945Z [=====================                  ] 54% Unzipping... android-ndk-r28c/NOTI
+2026-12-14T17:56:01.3984434Z [=====================                  ] 54% Unzipping... android-ndk-r28c/pyth
+2026-12-14T17:56:01.3986703Z [=====================                  ] 54% Unzipping... android-ndk-r28c/preb
+2026-12-14T17:56:01.3991810Z [=====================                  ] 54% Unzipping... android-ndk-r28c/ndk-
+2026-12-14T17:56:01.3992257Z [=====================                  ] 54% Unzipping... android-ndk-r28c/sour
+2026-12-14T17:56:01.4979130Z [=====================                  ] 54% Unzipping... android-ndk-r28c/simp
+2026-12-14T17:56:01.5978735Z [=====================                  ] 55% Unzipping... android-ndk-r28c/simp
+2026-12-14T17:56:01.6981479Z [=====================                  ] 55% Unzipping... android-ndk-r28c/CHAN
+2026-12-14T17:56:01.6981909Z [=======================================] 100% Unzipping... android-ndk-r28c/CHA
+2026-12-14T17:56:01.8979612Z 
+2026-12-14T17:56:05.7013562Z WARNING: Your Android app project: app located at: /home/runner/work/live_translate/live_translate/android/app/build.gradle.kts
+2026-12-14T17:56:05.7018936Z applies the Kotlin Gradle Plugin, which will cause build failures in future versions of Flutter.
+2026-12-14T17:56:05.7020202Z Please migrate your app to Built-in Kotlin using this guide: https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-app-developers
+2026-12-14T17:56:05.7020943Z 
+2026-12-14T17:56:05.7021448Z WARNING: Your app uses the following plugins that apply Kotlin Gradle Plugin (KGP): quick_settings_with_flutter_plugins
+2026-12-14T17:56:05.7022322Z Future versions of Flutter will fail to build if your app uses plugins that apply KGP.
+2026-12-14T17:56:05.7022794Z 
+2026-12-14T17:56:05.7023203Z Please check the changelogs of these plugins and upgrade to a version that supports Built-in Kotlin.
+2026-12-14T17:56:05.7024040Z If no such version exists, report the issue to the plugin. If necessary, here is a guide on filing
+2026-12-14T17:56:05.7025321Z an issue against a plugin: https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-app-developers#report-incompatible-kotlin-gradle-plugin-usage-to-plugin-authors
+2026-12-14T17:56:05.7026439Z 
+2026-12-14T17:56:05.7027555Z If you are a plugin author, please migrate your plugin to Built-in Kotlin using this guide: https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-plugin-authors
+2026-12-14T17:56:13.6989067Z 
+2026-12-14T17:56:13.7021866Z FAILURE: Build failed with an exception.
+2026-12-14T17:56:13.7035805Z 
+2026-12-14T17:56:13.7044938Z * What went wrong:
+2026-12-14T17:56:13.7059867Z Execution failed for task ':app:processDebugNavigationResources' (registered by plugin 'com.android.internal.application').
+2026-12-14T17:56:13.7065246Z > Could not resolve all files for configuration ':app:debugRuntimeClasspath'.
+2026-12-14T17:56:13.7066056Z    > Could not resolve io.flutter:arm64_v8a_debug:1.0.0-95122026668d749d712dbdb069255e7385e5029f.
+2026-12-14T17:56:13.7066787Z      Required by:
+2026-12-14T17:56:13.7067136Z          project ':app'
+2026-12-14T17:56:13.7067584Z       > Repository MavenRepo is disabled due to earlier error below:
+2026-12-14T17:56:13.7068826Z          > Could not download org.jetbrains.kotlin.android.gradle.plugin-2.4.20.jar (org.jetbrains.kotlin.android:org.jetbrains.kotlin.android.gradle.plugin:2.4.20)
+2026-12-14T17:56:13.7070423Z             > Could not get resource 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/2.4.20/org.jetbrains.kotlin.android.gradle.plugin-2.4.20.jar'.
+2026-12-14T17:56:13.7072575Z                > Could not HEAD 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/2.4.20/org.jetbrains.kotlin.android.gradle.plugin-2.4.20.jar'. Received status code 429 from server: Too Many Requests
+2026-12-14T17:56:13.7073873Z > There is 1 more failure with an identical cause.
+2026-12-14T17:56:13.7074228Z 
+2026-12-14T17:56:13.7074412Z * Try:
+2026-12-14T17:56:13.7074790Z > Run with --stacktrace option to get the stack trace.
+2026-12-14T17:56:13.7075322Z > Run with --info or --debug option to get more log output.
+2026-12-14T17:56:13.7075923Z > Run with --scan to get full insights from a Build Scan (powered by Develocity).
+2026-12-14T17:56:13.7076494Z > Get more help at https://help.gradle.org.
+2026-12-14T17:56:13.7076819Z 
+2026-12-14T17:56:13.7077024Z BUILD FAILED in 48s
+2026-12-14T17:56:14.1162421Z Running Gradle task 'assembleDebug'...                             48.9s
+2026-12-14T17:56:14.1169061Z [!] Gradle threw an error while downloading artifacts from the network.
+2026-12-14T17:56:14.1170814Z Retrying Gradle Build: #1, wait time: 100ms
+2026-12-14T17:56:18.7457363Z Running Gradle task 'assembleDebug'...                          
+2026-12-14T17:56:18.7457922Z Loading package information...                                                  
+2026-12-14T17:56:18.8473116Z Loading local repository...                                                     
+2026-12-14T17:56:18.8480117Z [                                       ] 3% Loading local repository...        
+2026-12-14T17:56:18.8480815Z [                                       ] 3% Fetch remote repository...         
+2026-12-14T17:56:18.9465498Z [=                                      ] 3% Fetch remote repository...         
+2026-12-14T17:56:19.0465409Z [=                                      ] 4% Fetch remote repository...         
+2026-12-14T17:56:19.0473503Z [=                                      ] 5% Fetch remote repository...         
+2026-12-14T17:56:19.0474109Z [==                                     ] 5% Fetch remote repository...         
+2026-12-14T17:56:19.1446271Z [==                                     ] 6% Fetch remote repository...         
+2026-12-14T17:56:19.1449298Z [==                                     ] 7% Fetch remote repository...         
+2026-12-14T17:56:19.1449772Z [==                                     ] 7% Computing updates...               
+2026-12-14T17:56:19.1450129Z [===                                    ] 8% Computing updates...               
+2026-12-14T17:56:19.1450475Z [===                                    ] 10% Computing updates...              
+2026-12-14T17:56:19.1451196Z [=======================================] 100% Computing updates...             
+2026-12-14T17:56:19.1451443Z 
+2026-12-14T17:56:20.2455829Z WARNING: Your Android app project: app located at: /home/runner/work/live_translate/live_translate/android/app/build.gradle.kts
+2026-12-14T17:56:20.2457196Z applies the Kotlin Gradle Plugin, which will cause build failures in future versions of Flutter.
+2026-12-14T17:56:20.2459058Z Please migrate your app to Built-in Kotlin using this guide: https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-app-developers
+2026-12-14T17:56:20.2460033Z 
+2026-12-14T17:56:20.2460707Z WARNING: Your app uses the following plugins that apply Kotlin Gradle Plugin (KGP): quick_settings_with_flutter_plugins
+2026-12-14T17:56:20.2462010Z Future versions of Flutter will fail to build if your app uses plugins that apply KGP.
+2026-12-14T17:56:20.2465215Z 
+2026-12-14T17:56:20.2465991Z Please check the changelogs of these plugins and upgrade to a version that supports Built-in Kotlin.
+2026-12-14T17:56:20.2471087Z If no such version exists, report the issue to the plugin. If necessary, here is a guide on filing
+2026-12-14T17:56:20.2472627Z an issue against a plugin: https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-app-developers#report-incompatible-kotlin-gradle-plugin-usage-to-plugin-authors
+2026-12-14T17:56:20.2474319Z 
+2026-12-14T17:56:20.2475327Z If you are a plugin author, please migrate your plugin to Built-in Kotlin using this guide: https://docs.flutter.dev/release/breaking-changes/migrate-to-built-in-kotlin/for-plugin-authors
+2026-12-14T17:56:20.6449116Z 
+2026-12-14T17:56:20.6483112Z FAILURE: Build failed with an exception.
+2026-12-14T17:56:20.6526771Z 
+2026-12-14T17:56:20.6571283Z * What went wrong:
+2026-12-14T17:56:20.6572237Z Execution failed for task ':app:processDebugNavigationResources' (registered by plugin 'com.android.internal.application').
+2026-12-14T17:56:20.6573286Z > Could not resolve all files for configuration ':app:debugRuntimeClasspath'.
+2026-12-14T17:56:20.6574032Z    > Could not resolve io.flutter:arm64_v8a_debug:1.0.0-95122026668d749d712dbdb069255e7385e5029f.
+2026-12-14T17:56:20.6574648Z      Required by:
+2026-12-14T17:56:20.6574976Z          project ':app'
+2026-12-14T17:56:20.6575466Z       > Repository MavenRepo is disabled due to earlier error below:
+2026-12-14T17:56:20.6576440Z          > Could not download org.jetbrains.kotlin.android.gradle.plugin-2.4.20.jar (org.jetbrains.kotlin.android:org.jetbrains.kotlin.android.gradle.plugin:2.4.20)
+2026-12-14T17:56:20.6577969Z             > Could not get resource 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/2.4.20/org.jetbrains.kotlin.android.gradle.plugin-2.4.20.jar'.
+2026-12-14T17:56:20.6579934Z                > Could not HEAD 'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/android/org.jetbrains.kotlin.android.gradle.plugin/2.4.20/org.jetbrains.kotlin.android.gradle.plugin-2.4.20.jar'. Received status code 429 from server: Too Many Requests
+2026-12-14T17:56:20.6581181Z > There is 1 more failure with an identical cause.
+2026-12-14T17:56:20.6581407Z 
+2026-12-14T17:56:20.6581590Z * Try:
+2026-12-14T17:56:20.6581944Z > Run with --stacktrace option to get the stack trace.
+2026-12-14T17:56:20.6582459Z > Run with --info or --debug option to get more log output.
+2026-12-14T17:56:20.6582973Z > Run with --scan to get full insights from a Build Scan (powered by Develocity).
+2026-12-14T17:56:20.6583527Z > Get more help at https://help.gradle.org.
+2026-12-14T17:56:20.6583801Z 
+2026-12-14T17:56:20.6583979Z BUILD FAILED in 6s
+2026-12-14T17:56:20.6980501Z [!] Gradle threw an error while downloading artifacts from the network.
+2026-12-14T17:56:20.6981334Z Running Gradle task 'assembleDebug'...                              6.5s
+2026-12-14T17:56:20.7358821Z Gradle task assembleDebug failed with exit code 1
+2026-12-14T17:56:20.7431448Z ##[error]Process completed with exit code 1.

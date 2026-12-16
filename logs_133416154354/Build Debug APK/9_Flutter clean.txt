@@ -1,0 +1,11 @@
+﻿2026-12-14T17:55:12.7060479Z ##[group]Run flutter clean
+2026-12-14T17:55:12.7060714Z [36;1mflutter clean[0m
+2026-12-14T17:55:12.7079036Z shell: /usr/bin/bash -e {0}
+2026-12-14T17:55:12.7079253Z env:
+2026-12-14T17:55:12.7079495Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:55:12.7079859Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-14T17:55:12.7080154Z   MAVEN_ARGS: -ntp
+2026-12-14T17:55:12.7080323Z ##[endgroup]
+2026-12-14T17:55:12.8369195Z Deleting ephemeral...                                                0ms
+2026-12-14T17:55:12.8373176Z Deleting Generated.xcconfig...                                       0ms
+2026-12-14T17:55:12.8375363Z Deleting flutter_export_environment.sh...                            0ms

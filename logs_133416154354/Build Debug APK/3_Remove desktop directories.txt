@@ -1,0 +1,4 @@
+﻿2026-12-14T17:53:54.8792238Z ##[group]Run rm -rf linux macos windows 2>/dev/null || true
+2026-12-14T17:53:54.8792764Z [36;1mrm -rf linux macos windows 2>/dev/null || true[0m
+2026-12-14T17:53:54.8814668Z shell: /usr/bin/bash -e {0}
+2026-12-14T17:53:54.8814969Z ##[endgroup]

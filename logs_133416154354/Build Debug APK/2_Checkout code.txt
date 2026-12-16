@@ -1,0 +1,101 @@
+﻿2026-12-14T17:53:51.4846530Z ##[group]Run actions/checkout@v7
+2026-12-14T17:53:51.4847648Z with:
+2026-12-14T17:53:51.4848637Z   ref: b7d3c7f2eaa7d8006320557083a61f064d47b886
+2026-12-14T17:53:51.4849711Z   fetch-depth: 1
+2026-12-14T17:53:51.4850490Z   repository: mingmengstar/live_translate
+2026-12-14T17:53:51.4857364Z   token: ***
+2026-12-14T17:53:51.4858066Z   ssh-strict: true
+2026-12-14T17:53:51.4858925Z   ssh-user: git
+2026-12-14T17:53:51.4859698Z   persist-credentials: true
+2026-12-14T17:53:51.4860478Z   clean: true
+2026-12-14T17:53:51.4861209Z   sparse-checkout-cone-mode: true
+2026-12-14T17:53:51.4862120Z   fetch-tags: false
+2026-12-14T17:53:51.4862843Z   show-progress: true
+2026-12-14T17:53:51.4863694Z   lfs: false
+2026-12-14T17:53:51.4864415Z   submodules: false
+2026-12-14T17:53:51.4865183Z   set-safe-directory: true
+2026-12-14T17:53:51.4866035Z   allow-unsafe-pr-checkout: false
+2026-12-14T17:53:51.4867111Z ##[endgroup]
+2026-12-14T17:53:53.5163759Z Syncing repository: mingmengstar/live_translate
+2026-12-14T17:53:53.5165113Z ##[group]Getting Git version info
+2026-12-14T17:53:53.5165727Z Working directory is '/home/runner/work/live_translate/live_translate'
+2026-12-14T17:53:53.5166357Z [command]/usr/bin/git version
+2026-12-14T17:53:53.5166802Z git version 2.56.1
+2026-12-14T17:53:53.5167907Z ##[endgroup]
+2026-12-14T17:53:53.5171768Z Temporarily overriding HOME='/home/runner/work/_temp/00fc2f39-1aa1-47fc-a764-f1b66b88da09' before making global git config changes
+2026-12-14T17:53:53.5172422Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T17:53:53.5173928Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/live_translate/live_translate
+2026-12-14T17:53:53.5522286Z Deleting the contents of '/home/runner/work/live_translate/live_translate'
+2026-12-14T17:53:53.5524613Z ##[group]Determining repository object format
+2026-12-14T17:53:53.5525935Z ##[endgroup]
+2026-12-14T17:53:53.5526932Z ##[group]Initializing the repository
+2026-12-14T17:53:53.5530071Z [command]/usr/bin/git init /home/runner/work/live_translate/live_translate
+2026-12-14T17:53:53.6002613Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-14T17:53:53.6003331Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-14T17:53:53.6004011Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-14T17:53:53.6004402Z hint: call:
+2026-12-14T17:53:53.6004651Z hint:
+2026-12-14T17:53:53.6004993Z hint: 	git config --global init.defaultBranch <name>
+2026-12-14T17:53:53.6005326Z hint:
+2026-12-14T17:53:53.6005683Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-14T17:53:53.6006199Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-14T17:53:53.6006562Z hint:
+2026-12-14T17:53:53.6006828Z hint: 	git branch -m <name>
+2026-12-14T17:53:53.6007098Z hint:
+2026-12-14T17:53:53.6007544Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-14T17:53:53.6018542Z Initialized empty Git repository in /home/runner/work/live_translate/live_translate/.git/
+2026-12-14T17:53:53.6027810Z [command]/usr/bin/git remote add origin https://github.com/mingmengstar/live_translate
+2026-12-14T17:53:53.6076951Z ##[endgroup]
+2026-12-14T17:53:53.6077488Z ##[group]Disabling automatic garbage collection
+2026-12-14T17:53:53.6079320Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-14T17:53:53.6102179Z ##[endgroup]
+2026-12-14T17:53:53.6103177Z ##[group]Setting up auth
+2026-12-14T17:53:53.6103675Z Removing SSH command configuration
+2026-12-14T17:53:53.6106886Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T17:53:53.6128785Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-14T17:53:53.9167723Z Removing HTTP extra header
+2026-12-14T17:53:53.9173324Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T17:53:53.9197426Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-14T17:53:53.9370211Z Removing includeIf entries pointing to credentials config files
+2026-12-14T17:53:53.9373579Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T17:53:53.9401929Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-14T17:53:53.9574846Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-a66dfa27-aa34-4d5d-ad73-d3324d6f276a.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-14T17:53:53.9600495Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/live_translate/live_translate/.git.path /home/runner/work/_temp/git-credentials-a66dfa27-aa34-4d5d-ad73-d3324d6f276a.config
+2026-12-14T17:53:53.9620478Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/live_translate/live_translate/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-a66dfa27-aa34-4d5d-ad73-d3324d6f276a.config
+2026-12-14T17:53:53.9646781Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-a66dfa27-aa34-4d5d-ad73-d3324d6f276a.config
+2026-12-14T17:53:53.9669145Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-a66dfa27-aa34-4d5d-ad73-d3324d6f276a.config
+2026-12-14T17:53:53.9688579Z ##[endgroup]
+2026-12-14T17:53:53.9689097Z ##[group]Fetching the repository
+2026-12-14T17:53:53.9694704Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin b7d3c7f2eaa7d8006320557083a61f064d47b886
+2026-12-14T17:53:54.6852775Z From https://github.com/mingmengstar/live_translate
+2026-12-14T17:53:54.6853615Z  * branch            b7d3c7f2eaa7d8006320557083a61f064d47b886 -> FETCH_HEAD
+2026-12-14T17:53:54.6860338Z [command]/usr/bin/git rev-parse --verify --quiet b7d3c7f2eaa7d8006320557083a61f064d47b886^{object}
+2026-12-14T17:53:54.6883604Z b7d3c7f2eaa7d8006320557083a61f064d47b886
+2026-12-14T17:53:54.6887516Z ##[endgroup]
+2026-12-14T17:53:54.6888034Z ##[group]Determining the checkout info
+2026-12-14T17:53:54.6888937Z ##[endgroup]
+2026-12-14T17:53:54.6890983Z [command]/usr/bin/git sparse-checkout disable
+2026-12-14T17:53:54.6936098Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-14T17:53:54.6957331Z ##[group]Checking out the ref
+2026-12-14T17:53:54.6959994Z [command]/usr/bin/git checkout --progress --force b7d3c7f2eaa7d8006320557083a61f064d47b886
+2026-12-14T17:53:54.8552823Z Note: switching to 'b7d3c7f2eaa7d8006320557083a61f064d47b886'.
+2026-12-14T17:53:54.8553188Z 
+2026-12-14T17:53:54.8553415Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-14T17:53:54.8554031Z changes and commit them, and you can discard any commits you make in this
+2026-12-14T17:53:54.8554458Z state without impacting any branches by switching back to a branch.
+2026-12-14T17:53:54.8554686Z 
+2026-12-14T17:53:54.8554883Z If you want to create a new branch to retain commits you create, you may
+2026-12-14T17:53:54.8555370Z do so (now or later) by using -c with the switch command. Example:
+2026-12-14T17:53:54.8555644Z 
+2026-12-14T17:53:54.8555802Z   git switch -c <new-branch-name>
+2026-12-14T17:53:54.8556117Z 
+2026-12-14T17:53:54.8556297Z Or undo this operation with:
+2026-12-14T17:53:54.8556559Z 
+2026-12-14T17:53:54.8556722Z   git switch -
+2026-12-14T17:53:54.8556910Z 
+2026-12-14T17:53:54.8557139Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-14T17:53:54.8557480Z 
+2026-12-14T17:53:54.8557787Z HEAD is now at b7d3c7f feat: enable Hexagon NPU (llama-cpp-dart-hexagon.aar) + nCtx 768 for faster prefill
+2026-12-14T17:53:54.8567104Z ##[endgroup]
+2026-12-14T17:53:54.8610048Z [command]/usr/bin/git log -1 --format=%H
+2026-12-14T17:53:54.8631448Z b7d3c7f2eaa7d8006320557083a61f064d47b886

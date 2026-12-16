@@ -1,0 +1,8 @@
+2026-12-14T17:53:46.6070000Z Requested labels: ubuntu-latest
+2026-12-14T17:53:46.6070000Z Job defined at: mingmengstar/live_translate/.github/workflows/build_debug.yml@refs/heads/master
+2026-12-14T17:53:46.6070000Z Waiting for a runner to pick up this job...
+2026-12-14T17:53:46.5980000Z Evaluating build-debug.if
+2026-12-14T17:53:46.5980000Z Evaluating: success()
+2026-12-14T17:53:46.5980000Z Result: true
+2026-12-14T17:53:46.8220000Z Job is waiting for a hosted runner to come online.
+2026-12-14T17:53:46.8230000Z Job is about to start running on the hosted runner: GitHub Actions 1000000142
