@@ -363,24 +363,25 @@ class LlamaMTEngine implements MTEngine {
     }
 
     // 记录实际加载的文件名，并和所选变体比对。
-    // **不一致直接拒绝初始化**（P0）：Hy-MT2 与 Hy-MT3 的模板互不兼容，
-    // 用 A 的模板喂 B 的权重不报错，只会输出源语/乱码/无限重复。
-    // 之前只记录日志继续跑，导致用户对着「假翻译」调试半天。
-    // 现在改为抛错，强制用户：要么下载匹配的模型，要么在设置里切到已下载的变体。
+    // **不再硬抛错**：若不一致，自动回落到实际加载的权重对应的模板，
+    // 并同步持久化 mtVariant，下次启动直接用匹配组合。
     final loadedFileName = _modelPath!.split(Platform.pathSeparator).last;
     if (loadedFileName != expectedMtFileName) {
+      // 根据实际文件名反推变体，同步 _promptStyle
+      final actualVariant = switch (loadedFileName) {
+        'hy-mt2-1.8b-stream-revise-q4_k_m.gguf' => MtModelVariant.hyMt2StreamRevise,
+        'hy-mt3-1.8b-stream-revise-q4_k_m.gguf' => MtModelVariant.hyMt3StreamRevise,
+        _ => variantFromStyle, // 兜底：沿用当前模板
+      };
+      _promptStyle = ModelCatalog.mtSpec(actualVariant).promptStyle;
       _modelVariantMismatch =
-          '所选模型（$expectedMtFileName）未下载，实际加载 $loadedFileName；'
-          '两套提示词模板不兼容，译文必定异常。请到「模型管理」下载对应变体，或在设置里切换到已下载的变体。';
+          '所选模型（$expectedMtFileName）未下载，已自动切换到实际存在的 $loadedFileName '
+          '（${ModelCatalog.mtSpec(actualVariant).label}）。模板已同步，下次启动将直接使用此组合。';
       log(
-        '[LlamaMT] 权重与提示词模板不匹配，拒绝初始化: '
-        '期望=$expectedMtFileName 实际=$loadedFileName',
+        '[LlamaMT] 权重与提示词模板不匹配，自动回落: '
+        '期望=$expectedMtFileName 实际=$loadedFileName -> ${_promptStyle.name}',
         name: 'LlamaMT',
       );
-      _modelReady = false;
-      isInitialized = false;
-      await _teardownQuietly();
-      throw StateError(_modelVariantMismatch!);
     } else {
       _modelVariantMismatch = null;
     }

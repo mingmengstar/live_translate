@@ -468,6 +468,18 @@ class TranslationService extends ChangeNotifier {
       if (!mtOk) {
         final reason = _summarizeReason(_engineManager.lastMTError);
         engineNote = '真实 MT 加载失败${reason == null ? '' : '（$reason）'}';
+      } else {
+        // MT 加载成功：同步实际使用的 variant 到持久化（修正权重与模板不匹配时的自动回落）
+        final mtEngine = _engineManager.currentMT;
+        if (mtEngine is LlamaMTEngine) {
+          final actualVariant = mtEngine.variantFromStyle;
+          if (actualVariant != _mtModelVariant) {
+            _mtModelVariant = actualVariant;
+            unawaited(AppSettingsStore.instance.saveModelChoice(mtVariant: actualVariant));
+            log('[TranslationService] 同步 MT variant 到持久化: ${actualVariant.name}',
+                name: 'TranslationService');
+          }
+        }
       }
     }
 
@@ -782,6 +794,18 @@ class TranslationService extends ChangeNotifier {
         final reason = _summarizeReason(_engineManager.lastMTError);
         engineNote = '真实 MT 加载失败'
             '${reason == null ? '' : '（$reason）'}';
+      } else {
+        // MT 加载成功：同步实际使用的 variant 到持久化（修正权重与模板不匹配时的自动回落）
+        final mtEngine = _engineManager.currentMT;
+        if (mtEngine is LlamaMTEngine) {
+          final actualVariant = mtEngine.variantFromStyle;
+          if (actualVariant != _mtModelVariant) {
+            _mtModelVariant = actualVariant;
+            unawaited(AppSettingsStore.instance.saveModelChoice(mtVariant: actualVariant));
+            log('[TranslationService] 同步 MT variant 到持久化: ${actualVariant.name}',
+                name: 'TranslationService');
+          }
+        }
       }
     }
 
