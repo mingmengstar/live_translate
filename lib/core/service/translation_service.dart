@@ -743,21 +743,29 @@ class TranslationService extends ChangeNotifier {
 
     // ---- 选择「用哪套引擎」----
     //
-    // 只有模型齐全才尝试加载真实引擎。缺任何一件都保持「未加载」状态，
-    // 由 UI 引导用户去「模型管理」下载，而不是偷偷跑假数据。
+    // 按「有什么就加载什么」：缺 ASR 只加 MT，缺 MT 只加 ASR，两个都缺则只刷 VAD。
+    // 这样按需下载才生效，避免「只装了 MT 却因 ASR 缺失而完全不加载」。
     String? engineNote;
-    var modelsReady = false;
+    var asrReady = false;
+    var mtReady = false;
 
     try {
       final status = await ModelStorage.instance.inspect();
       if (status.hasError) {
         engineNote = '模型检测失败：${status.error}';
-      } else if (status.isReady) {
-        modelsReady = true;
-        engineNote = '模型齐全，正在加载真实引擎';
       } else {
-        engineNote = '模型缺失（${status.presentCount}/${status.totalCount}），'
-            '请先到「模型管理」下载';
+        asrReady = status.asrReady;
+        mtReady = status.mtReady;
+        if (asrReady && mtReady) {
+          engineNote = '模型齐全，正在加载真实引擎';
+        } else if (asrReady || mtReady) {
+          engineNote = '模型部分就绪（'
+              '${asrReady ? 'ASR 已装' : 'ASR 缺失'} / '
+              '${mtReady ? 'MT 已装' : 'MT 缺失'}），按已装组件加载';
+        } else {
+          engineNote = '模型缺失（${status.presentCount}/${status.totalCount}），'
+              '请先到「模型管理」下载';
+        }
       }
     } catch (e) {
       engineNote = '模型检测异常：$e';
@@ -767,19 +775,18 @@ class TranslationService extends ChangeNotifier {
     var asrOk = false;
     var mtOk = false;
 
-    if (modelsReady) {
+    if (asrReady) {
       asrOk = await _engineManager.switchASREngine(
         engineId: SherpaASREngine.kEngineId,
         config: {'language': _asrLanguage},
       );
       if (!asrOk) {
-        // switchASREngine 失败时已把 _currentASR 置 null，
-        // 但失败原因由 EngineManager.lastASRError 保留了，能给出具体说明。
         final reason = _summarizeReason(_engineManager.lastASRError);
-        engineNote = '真实 ASR 加载失败'
-            '${reason == null ? '' : '（$reason）'}';
+        engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
       }
+    }
 
+    if (mtReady) {
       mtOk = await _engineManager.switchMTEngine(
         engineId: LlamaMTEngine.kEngineId,
         config: {
@@ -789,11 +796,8 @@ class TranslationService extends ChangeNotifier {
         },
       );
       if (!mtOk) {
-        // 这里最常见的原因就是「当前 ABI 的 APK 里没有 llama.cpp 原生库」，
-        // 旧文案只说「加载失败」，用户完全无从判断，必须带出具体原因。
         final reason = _summarizeReason(_engineManager.lastMTError);
-        engineNote = '真实 MT 加载失败'
-            '${reason == null ? '' : '（$reason）'}';
+        engineNote = '真实 MT 加载失败${reason == null ? '' : '（$reason）'}';
       } else {
         // MT 加载成功：同步实际使用的 variant 到持久化（修正权重与模板不匹配时的自动回落）
         final mtEngine = _engineManager.currentMT;
@@ -841,13 +845,12 @@ class TranslationService extends ChangeNotifier {
     if (asrOk && mtOk) {
       _updateStatus('引擎就绪（真实引擎）');
       _lastError = null;
-    } else if (!modelsReady) {
-      // 没模型：不是「失败」，是「还没准备好」。文案要能指导用户下一步，
-      // 而不是甩一句「初始化失败」让他去猜。
+    } else if (!asrReady && !mtReady) {
+      // 一个组件都没有：是「还没准备好」，不是「失败」
       _updateStatus('等待模型');
       _lastError = null;
     } else {
-      // 走到这里说明模型齐全但引擎加载失败，engineNote 已在上面被赋成
+      // 走到这里说明有模型但引擎加载失败，engineNote 已在上面被赋成
       // 具体原因（含「原生库缺失 / 加载超时」等），直接透传给用户。
       _lastError = engineNote;
       _updateStatus('初始化失败');
