@@ -415,12 +415,15 @@ class LlamaMTEngine implements MTEngine {
     );
 
     // 3) 起 worker isolate 并加载权重
+    //
+    // 暂时固定为 CPU 加载：最新 Debug 包在设备上两次都于
+    // llama_model_loader 构造阶段触发原生 SIGSEGV；模型头和文件长度
+    // 均正常。该版本同时启用了 99 层硬件卸载，因此先禁用这条路径，
+    // 用 CPU backend 隔离验证。此类原生段错误无法由 Dart 异常捕获；
+    // 硬件后端须在 CPU 路径确认稳定后另行真机验证，再考虑恢复。
     final modelParams = ModelParams(
       path: _modelPath!,
-      // 已接入 Hexagon NPU AAR（llama-cpp-dart-hexagon.aar），
-      // gpuLayers > 0 会把对应层 offload 到 NPU（QNN/HTP），
-      // 不支持的 op 自动回落 CPU；99 = 尽可能多层上 NPU
-      gpuLayers: 99,
+      gpuLayers: 0,
     );
 
     try {

@@ -281,6 +281,14 @@ void main() {
       // 新 API 必须真的被用上
       expect(content.contains('LlamaEngine.spawn'), isTrue);
       expect(content.contains('createSession'), isTrue);
+
+      // 当前设备上最新包于 llama_model_loader 阶段发生原生 SIGSEGV。
+      // 保持 CPU 加载，避免未经真机验证的 99 层硬件卸载再次导致闪退。
+      expect(
+        RegExp(r'gpuLayers:\s*0').hasMatch(content),
+        isTrue,
+        reason: 'MT 模型加载必须暂时使用 CPU，直到硬件后端单独验证稳定。',
+      );
     });
   });
 }
