@@ -211,6 +211,36 @@ void main() {
   });
 
   group('本项目的 pubspec 约束', () {
+    test('Hexagon AAR 的 vendor OpenCL 依赖在应用清单中声明为可选', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      expect(
+        pubspec.contains(
+          'android_aar: native/llama-cpp-dart-hexagon.aar',
+        ),
+        isTrue,
+        reason: '本测试针对 Hexagon AAR；若切换成 CPU-only AAR，应同步调整此依赖检查。',
+      );
+
+      final manifestFile =
+          File('android${Platform.pathSeparator}app${Platform.pathSeparator}'
+              'src${Platform.pathSeparator}main${Platform.pathSeparator}'
+              'AndroidManifest.xml');
+      expect(manifestFile.existsSync(), isTrue);
+      final manifest = manifestFile.readAsStringSync();
+      final declaresOptionalOpenCl = RegExp(
+        r'<uses-native-library\b'
+        r'(?=[^>]*\bandroid:name="libOpenCL\.so")'
+        r'(?=[^>]*\bandroid:required="false")[^>]*/>',
+      ).hasMatch(manifest);
+
+      expect(
+        declaresOptionalOpenCl,
+        isTrue,
+        reason: 'Android 12+ 默认禁止应用访问 vendor 原生库；'
+            '声明为 optional 可开放设备提供的 libOpenCL.so，且允许无此驱动的设备安装。',
+      );
+    });
+
     test('pubspec.yaml 未把 llama_cpp_dart 降回 0.2.x', () {
       final pubspec = File('pubspec.yaml');
       expect(pubspec.existsSync(), isTrue);

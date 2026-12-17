@@ -18,6 +18,12 @@
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:fullBackupContent="false">
+        <!-- Hexagon AAR 对可选的 Qualcomm OpenCL 后端有 libOpenCL.so 依赖。
+             Android 12+ 的应用链接命名空间要求显式声明供应商原生库；
+             optional 保证没有该驱动的设备仍可安装，且此处不打包系统驱动。 -->
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
