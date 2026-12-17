@@ -9,9 +9,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
+import 'package:live_translate/core/engine/mock_mt.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/translation_service.dart';
 import 'package:live_translate/ui/home_screen.dart';
+
+class _FailingMT extends MockMT {
+  @override
+  Future<void> initialize({
+    String? modelPath,
+    String sourceLang = 'en',
+    String targetLang = 'ja',
+    Map<String, dynamic> config = const {},
+  }) async {
+    throw StateError('TEST_FULL_MT_LOAD_ERROR_WITH_DETAILS');
+  }
+}
 
 void main() {
   group('ModelStorage', () {
@@ -73,6 +86,53 @@ void main() {
   });
 
   group('HomeScreen', () {
+    testWidgets('MT 加载失败时可展开并完整显示错误', (WidgetTester tester) async {
+      final service = TranslationService();
+      service.engineManager.registerMTEngine(
+        'test_failing_mt',
+        () => _FailingMT(),
+      );
+      await service.engineManager.switchMTEngine(
+        engineId: 'test_failing_mt',
+        config: const {},
+      );
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: service,
+          child: const MaterialApp(home: HomeScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.pumpAndSettle();
+
+      final detailsButton = find.byKey(const ValueKey('view_mt_load_error'));
+      await tester.scrollUntilVisible(
+        detailsButton,
+        180,
+        scrollable: find.descendant(
+          of: find.byType(HomeScreen),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      expect(detailsButton, findsOneWidget);
+      await tester.tap(detailsButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('MT 引擎完整加载错误'), findsOneWidget);
+      expect(
+        find.textContaining('TEST_FULL_MT_LOAD_ERROR_WITH_DETAILS'),
+        findsOneWidget,
+      );
+      expect(find.text('复制错误'), findsOneWidget);
+
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      await service.engineManager.switchMTEngine(engineId: null);
+      service.dispose();
+    });
+
     testWidgets('首页渲染基础元素', (WidgetTester tester) async {
       final service = TranslationService();
 

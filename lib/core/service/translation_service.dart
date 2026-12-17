@@ -352,8 +352,11 @@ class TranslationService extends ChangeNotifier {
   /// 用户是否主动收起了悬浮窗（服务仍在运行）
   bool get isOverlayDismissedByUser => _overlayDismissedByUser;
 
-  /// 引擎选择说明（为何当前是 Mock / 真实引擎，如「模型缺失（2/6），使用 Mock 引擎」）
+  /// 引擎选择说明（首页使用的短摘要）
   String? get engineNote => _engineNote;
+
+  /// 最近一次 MT 初始化失败的完整原始错误（供首页展开诊断）
+  String? get mtLoadError => _engineManager.lastMTError;
   
   /// 重新加载引擎（模型下载完成后热切换用）
   ///

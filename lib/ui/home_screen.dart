@@ -7,6 +7,7 @@
 library live_translate.ui.home_screen;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'package:live_translate/core/model/model_storage.dart';
@@ -517,6 +518,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final manager = service.engineManager;
     final asrId = manager.currentASRId;
     final mtId = manager.currentMTId;
+    final mtLoadError = service.mtLoadError;
     // 两个都加载成功才算「就绪」：任一为 null 都说明模型不完整。
     final bothLoaded = asrId != null && mtId != null;
 
@@ -544,6 +546,18 @@ class _HomeScreenState extends State<HomeScreen> {
           _buildInfoRow('ASR 引擎', manager.currentASR?.displayName ?? '未加载'),
           const SizedBox(height: 10),
           _buildInfoRow('MT 引擎', manager.currentMT?.displayName ?? '未加载'),
+          if (mtId == null && mtLoadError != null) ...[
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const ValueKey('view_mt_load_error'),
+                onPressed: () => _showMtLoadError(mtLoadError),
+                icon: const Icon(Icons.bug_report_outlined, size: 16),
+                label: const Text('查看完整加载错误'),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           // VAD 后端：Silero 模型缺失会静默降级为能量 VAD，
           // 这里显式暴露，避免用户困惑「为什么下载了模型切分还不准」。
@@ -555,6 +569,44 @@ class _HomeScreenState extends State<HomeScreen> {
           _buildInfoRow(
             '语言方向',
             '${service.mtSourceLang.toUpperCase()} → ${service.mtTargetLang.toUpperCase()}',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showMtLoadError(String error) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('MT 引擎完整加载错误'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              error,
+              key: const ValueKey('mt_load_error_text'),
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: error));
+              if (!dialogContext.mounted) return;
+              Navigator.of(dialogContext).pop();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('完整错误已复制')),
+              );
+            },
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('复制错误'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
           ),
         ],
       ),
