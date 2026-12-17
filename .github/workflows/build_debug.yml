@@ -170,7 +170,7 @@ jobs:
 
           MISSING=0
           for so in libllama.so libmtmd.so libggml.so libggml-base.so libggml-cpu.so libggml-hexagon.so libggml-opencl.so; do
-            if echo "$ENTRIES" | grep -q "lib/arm64-v8a/$so"; then
+            if grep -Fxq "lib/arm64-v8a/$so" <<< "$ENTRIES"; then
               echo "OK   lib/arm64-v8a/$so"
             else
               echo "::error::MISSING lib/arm64-v8a/$so in arm64 debug APK"
