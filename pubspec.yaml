@@ -53,10 +53,12 @@ dependencies:
   #   内含 jni/arm64-v8a/{libllama,libmtmd,libggml,libggml-base,libggml-cpu}.so。
   #   Flutter 3.47+ 的 nativeAssets 特性在 stable 默认开启，钩子会自动
   #   解包并作为 code asset 打进 APK，**不需要改 app 的 Gradle/CMake**。
-  # - 已知限制：该 AAR 只带 arm64-v8a。armeabi-v7a / x86_64 的 APK 里
-  #   没有 llama.cpp，这两个架构上 MT 会自动降级 Mock（不崩溃）。
-  # - 它仍是 prerelease，API 与 0.2.x 完全不兼容，故 llama_mt.dart 已重写。
-  llama_cpp_dart: 0.9.0-dev.12
+  # - 已知限制：该 AAR 只带 arm64-v8a，其他架构无法加载真实 MT。
+  # - 当前必须固定 dev.13：下方 Hexagon AAR 来自同名官方 release。
+  #   dev.12 的 llama_model_params 为 72 字节，dev.13 为 80 字节（arm64）；
+  #   混用会把旧布局的布尔字段当成 kv_overrides 指针，加载时原生崩溃。
+  #   升级时必须同时核对 AAR 来源、SHA-256 与 native_bundle_test.dart。
+  llama_cpp_dart: 0.9.0-dev.13
 
   # 状态管理与工具
   provider: ^6.1.1
@@ -87,6 +89,8 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  # 仅在测试中校验 35MB 原生 AAR 的官方 digest，不对手机模型做哈希。
+  crypto: ^3.0.8
 
 flutter:
   uses-material-design: true

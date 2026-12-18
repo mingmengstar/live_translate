@@ -1,31 +1,22 @@
-/// 翻译原生库防回归测试
-///
-/// ## 为什么需要这组测试
-///
-/// P0-4（`libmtmd.so` 缺失）之所以拖了很久，是因为它在 **CI 上永远成功**：
-/// 构建能过、APK 能出、单测全绿，只有真机运行到 `initialize()` 才炸。
-/// 也就是说「构建通过」完全不能证明「翻译能用」。
-///
-/// 这组测试把判断依据从「构建是否成功」换成「依赖里到底有没有 Android
-/// 动态库」，在 `flutter test` 阶段就把问题暴露出来，不需要真机，
-/// 也不需要下载 1GB 权重。
-///
-/// 具体校验三件事：
-/// 1. `llama_cpp_dart` 固定在带 AAR 的版本上（防止有人手滑降回 0.2.2）；
-/// 2. 该包自带的 AAR 真的存在，且内含 `libmtmd.so` + `libllama.so`；
-/// 3. `hook/build.dart`（native assets 入口）存在 —— 没有它，AAR 不会被
-///    Flutter 解包，APK 里照样没 `.so`。
+/// 翻译原生库防回归测试。
+/// 校验 Dart FFI 版本、项目使用的 Hexagon AAR、原生库及 native-assets 钩子。
 library live_translate.test.native_bundle_test;
 
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// 带 Android 预编译产物的最低版本
-///
-/// 0.2.x 全系没有 Android `.so`；0.9.x 起改走 native assets 钩子并自带 AAR。
-const String kMinLlamaCppVersion = '0.9.0';
+/// Dart FFI 与 Hexagon AAR 必须来自同一个 release，不能只检查 >= 0.9.0。
+/// dev.12 绑定 + dev.13 AAR 会把 0x10000 当作指针，加载时 SIGSEGV。
+const String kLlamaCppVersion = '0.9.0-dev.13';
+
+/// 官方 v0.9.0-dev.13 release 的 llama-cpp-dart-hexagon.aar。
+/// 来源：https://github.com/netdur/llama_cpp_dart/releases/tag/v0.9.0-dev.13
+/// llama.cpp pin: 7258196b (b13023)。升级版本时必须重新核对官方 digest。
+const String kHexagonAarSha256 =
+    '1c6d2d1c1848d19373bf294c33592799a32b29e89eb88f38866783a2b6c39351';
 
 /// 通过 `.dart_tool/package_config.json` 找到某个依赖在磁盘上的实际根目录
 ///
@@ -78,39 +69,26 @@ String? _lockedVersion(String packageName) {
   return null;
 }
 
-/// 把版本字符串切成可比较的数字段（忽略 -dev / +build 后缀）
-List<int> _versionParts(String version) {
-  final core = version.split('-').first.split('+').first;
-  return core.split('.').map((s) => int.tryParse(s) ?? 0).toList();
-}
-
-bool _versionAtLeast(String actual, String minimum) {
-  final a = _versionParts(actual);
-  final b = _versionParts(minimum);
-  final len = a.length > b.length ? a.length : b.length;
-  for (var i = 0; i < len; i++) {
-    final av = i < a.length ? a[i] : 0;
-    final bv = i < b.length ? b[i] : 0;
-    if (av != bv) return av > bv;
-  }
-  return true;
-}
-
 void main() {
   group('llama_cpp_dart Android 原生库', () {
-    test('锁定版本必须 >= $kMinLlamaCppVersion（否则没有 Android .so）', () {
-      final version = _lockedVersion('llama_cpp_dart');
+    test('Dart FFI 锁定版本与 Hexagon AAR release 一致', () {
       expect(
-        version,
-        isNotNull,
-        reason: 'pubspec.lock 里找不到 llama_cpp_dart，先跑 flutter pub get',
+        _lockedVersion('llama_cpp_dart'),
+        kLlamaCppVersion,
+        reason: 'Hexagon AAR 固定为 $kLlamaCppVersion；'
+            '旧版 FFI 的参数布局不同，不能与这个原生库混用。',
       );
+    });
 
+    test('实际使用的 Hexagon AAR 与官方 release SHA-256 一致', () async {
+      final aar = File('native/llama-cpp-dart-hexagon.aar');
+      expect(aar.existsSync(), isTrue);
+      final digest = await sha256.bind(aar.openRead()).first;
       expect(
-        _versionAtLeast(version!, kMinLlamaCppVersion),
-        isTrue,
-        reason: '锁在 $version，该版本不含 Android 动态库；'
-            '0.2.x 全系会让 LlamaMTEngine 在真机上必然降级 Mock（P0-4）。',
+        digest.toString(),
+        kHexagonAarSha256,
+        reason: 'android_aar 覆盖了依赖自带的 AAR，必须检查实际输入；'
+            '替换二进制时须同步升级 Dart 绑定并核对官方 release。',
       );
     });
 
@@ -247,10 +225,9 @@ void main() {
 
       final content = pubspec.readAsStringSync();
       expect(
-        content.contains('llama_cpp_dart: 0.9.0-dev.12'),
+        content.contains('llama_cpp_dart: $kLlamaCppVersion'),
         isTrue,
-        reason: 'pubspec.yaml 里的 llama_cpp_dart 版本被改动了。'
-            '若要升级，请同步确认新版本仍自带 Android AAR + hook/build.dart。',
+        reason: 'pubspec.yaml 必须精确锁定与当前 Hexagon AAR 配套的版本。',
       );
     });
 
@@ -282,8 +259,7 @@ void main() {
       expect(content.contains('LlamaEngine.spawn'), isTrue);
       expect(content.contains('createSession'), isTrue);
 
-      // 当前设备上最新包于 llama_model_loader 阶段发生原生 SIGSEGV。
-      // 保持 CPU 加载，避免未经真机验证的 99 层硬件卸载再次导致闪退。
+      // 硬件后端仍未真机验证；CPU 加载用于隔离验证修复后的原生 ABI。
       expect(
         RegExp(r'gpuLayers:\s*0').hasMatch(content),
         isTrue,

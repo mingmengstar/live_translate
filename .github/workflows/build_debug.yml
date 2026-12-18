@@ -129,12 +129,14 @@ jobs:
       # 10. 依赖
       - name: Get dependencies
         run: flutter pub get
-
       # 11. 静态分析（只挡 error，info 是材质库弃用提示，不管）
-      #     注意：debug 流水线刻意不跑 flutter test，
-      #     目的是把出包时间压到最短，测试已在 release 流水线里跑。
       - name: Analyze code
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      # 只跑原生依赖门禁；全量测试仍由 release 流水线执行。
+      # 仅有 .so 并不能保证 FFI 兼容：dev.12 绑定 + dev.13 AAR 曾直接 SIGSEGV。
+      - name: Verify llama.cpp binding and AAR release match
+        run: flutter test --no-pub test/native_bundle_test.dart
 
       # 12. 构建 Debug APK（仅 arm64-v8a），强制启用 native assets 以便提取 Hexagon AAR
       - name: Build Debug APK

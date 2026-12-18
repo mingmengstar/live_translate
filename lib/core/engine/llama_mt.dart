@@ -1,6 +1,6 @@
 /// Llama.cpp 本地翻译引擎（MT）—— **流式字幕专用**
 ///
-/// 基于 `llama_cpp_dart 0.9.0-dev.12` 的 [LlamaEngine]：
+/// 基于 `llama_cpp_dart 0.9.0-dev.13` 的 [LlamaEngine]：
 /// `LlamaEngine.spawn()` 起一个 worker isolate，模型权重与 KV cache 都活在
 /// 那个 isolate 里，主 isolate 只收发事件流。
 ///
@@ -416,11 +416,10 @@ class LlamaMTEngine implements MTEngine {
 
     // 3) 起 worker isolate 并加载权重
     //
-    // 暂时固定为 CPU 加载：最新 Debug 包在设备上两次都于
-    // llama_model_loader 构造阶段触发原生 SIGSEGV；模型头和文件长度
-    // 均正常。该版本同时启用了 99 层硬件卸载，因此先禁用这条路径，
-    // 用 CPU backend 隔离验证。此类原生段错误无法由 Dart 异常捕获；
-    // 硬件后端须在 CPU 路径确认稳定后另行真机验证，再考虑恢复。
+    // 继续使用 CPU 加载，先验证 FFI / AAR 同版后的稳定性。
+    // 原生崩溃已定位到 dev.12 绑定与 dev.13 Hexagon AAR 的结构体错位；
+    // 关闭 GPU 不能修复 ABI，必须同时升级绑定（见 pubspec 与原生依赖测试）。
+    // 硬件后端仍须单独真机验证后再启用，此处不混入第二个变量。
     final modelParams = ModelParams(
       path: _modelPath!,
       gpuLayers: 0,
