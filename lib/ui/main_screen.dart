@@ -1523,7 +1523,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           children: MtAccelerationBackend.values.map((backend) {
             final selected = service.mtAcceleration == backend;
             return FilterChip(
-              label: Text(backend.label),
+              label: Text(
+                backend.label,
+                style: TextStyle(
+                  color: selected ? Colors.white : Colors.grey[300],
+                ),
+              ),
               selected: selected,
               onSelected: service.isReloadingEngines
                   ? null

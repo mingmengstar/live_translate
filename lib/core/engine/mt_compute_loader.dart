@@ -24,13 +24,18 @@ class MtComputeLoadResult<T> {
 /// while allowing lifecycle/fallback tests without a model or Android device.
 Future<MtComputeLoadResult<T>> loadMtCompute<T>({
   required MtAccelerationBackend requested,
-  required Future<T> Function(MtAccelerationBackend backend) spawn,
-  required bool Function(T runtime) hasRequestedNpu,
+  required Future<List<MtComputeDevice>> Function() enumerateDevices,
+  required Future<T> Function(
+    MtAccelerationBackend backend,
+    List<String> devices,
+  )
+  spawn,
+  required bool Function(T runtime, String deviceName) hasRequestedNpu,
   required Future<void> Function(T runtime) prepare,
   required Future<void> Function(T runtime) dispose,
 }) async {
   Future<T> loadCpu() async {
-    final runtime = await spawn(MtAccelerationBackend.cpu);
+    final runtime = await spawn(MtAccelerationBackend.cpu, const <String>[]);
     try {
       await prepare(runtime);
       return runtime;
@@ -50,13 +55,22 @@ Future<MtComputeLoadResult<T>> loadMtCompute<T>({
   T? candidate;
   late final String reason;
   try {
-    final runtime = await spawn(requested);
-    candidate = runtime;
-    if (!hasRequestedNpu(runtime)) {
-      reason = '未枚举到 HTP0';
+    final devices = await enumerateDevices();
+    final hexagon = devices.where((device) => device.isHexagon).firstOrNull;
+    if (hexagon == null) {
+      final available = devices.isEmpty ? '无' : devices.join(', ');
+      reason =
+          '未枚举到 Hexagon HTP 设备（运行时设备：$available）；'
+          '请检查 FastRPC 驱动 libcdsprpc.so 的加载日志';
     } else {
-      await prepare(runtime);
-      return MtComputeLoadResult(runtime: runtime, backend: requested);
+      final runtime = await spawn(requested, [hexagon.name]);
+      candidate = runtime;
+      if (!hasRequestedNpu(runtime, hexagon.name)) {
+        reason = '模型运行时未枚举到所选设备 ${hexagon.name}';
+      } else {
+        await prepare(runtime);
+        return MtComputeLoadResult(runtime: runtime, backend: requested);
+      }
     }
   } catch (error) {
     reason = '加载或会话创建失败：$error';

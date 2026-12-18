@@ -180,6 +180,14 @@ void main() {
       expect(service.mtComputeBackendNote, contains('当前加载：CPU'));
       expect(tester.widget<FilterChip>(chip).selected, true);
       expect(
+        tester.widget<Text>(find.text('Hexagon NPU')).style?.color,
+        Colors.white,
+      );
+      expect(
+        tester.widget<Text>(find.text('CPU')).style?.color,
+        Colors.grey[300],
+      );
+      expect(
         find.byKey(const ValueKey('apply-mt-compute-backend')),
         findsOneWidget,
       );

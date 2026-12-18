@@ -60,6 +60,7 @@ import 'dart:io' show Platform;
 import 'package:llama_cpp_dart/llama_cpp_dart.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
+import 'package:live_translate/core/engine/mt_device_probe.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/model/model_catalog.dart'
     show ModelCatalog, MtModelVariant, MtPromptStyle;
@@ -472,7 +473,7 @@ class LlamaMTEngine implements MTEngine {
       repeatPenalty: (config['repeatPenalty'] as num?)?.toDouble() ?? 1.0,
     );
 
-    // NPU 仅在用户明确选择时请求 Hexagon HTP0；默认 CPU 路径不变。
+    // NPU 仅在用户明确选择时，先在 Isolate 枚举再选择精确的 HTP 设备。
     final requestedBackend = _mtAccelerationFromConfig(
       config['mtAcceleration'] ?? AppSettingsStore.instance.mtAcceleration.name,
     );
@@ -480,16 +481,19 @@ class LlamaMTEngine implements MTEngine {
     try {
       final loaded = await loadMtCompute<LlamaEngine>(
         requested: requestedBackend,
-        spawn: (backend) => _spawnEngine(
+        enumerateDevices: probeMtComputeDevices,
+        spawn: (backend, devices) => _spawnEngine(
           contextParams: contextParams,
           gpuLayers: backend.gpuLayers,
-          devices: backend.devices,
+          devices: devices,
         ),
-        hasRequestedNpu: (engine) => engine.devices.any(
-          (device) => requestedBackend.matchesHexagonDevice(
-            name: device.name,
-            registryName: device.registryName,
-          ),
+        hasRequestedNpu: (engine, deviceName) => engine.devices.any(
+          (device) =>
+              device.name == deviceName &&
+              requestedBackend.matchesHexagonDevice(
+                name: device.name,
+                registryName: device.registryName,
+              ),
         ),
         prepare: (engine) async {
           _engine = engine;

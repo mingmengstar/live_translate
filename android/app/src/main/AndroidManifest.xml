@@ -24,6 +24,11 @@
         <uses-native-library
             android:name="libOpenCL.so"
             android:required="false" />
+        <!-- Hexagon registers no HTP device if its FastRPC driver cannot load.
+             Android 12+ requires this vendor library in the app namespace. -->
+        <uses-native-library
+            android:name="libcdsprpc.so"
+            android:required="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
