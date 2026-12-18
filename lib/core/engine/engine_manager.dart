@@ -4,6 +4,7 @@
 library live_translate.core.engine.engine_manager;
 
 import 'dart:developer';
+import 'package:live_translate/core/service/app_settings.dart';
 import 'asr_engine.dart';
 import 'mt_engine.dart';
 
@@ -14,31 +15,31 @@ class EngineManager {
   EngineManager._internal();
   static final EngineManager _instance = EngineManager._internal();
   factory EngineManager() => _instance;
-  
+
   // 注册的引擎工厂
   final Map<String, ASREngine Function()> _asrFactories = {};
   final Map<String, MTEngine Function()> _mtFactories = {};
-  
+
   // 当前活跃的引擎实例
   ASREngine? _currentASR;
   MTEngine? _currentMT;
-  
+
   // 引擎状态变更监听器
   final List<void Function(EngineTypeEnum, String?)> _listeners = [];
-  
+
   /// 引擎类型枚举
   static const EngineTypeEnum asrType = EngineTypeEnum.asr;
   static const EngineTypeEnum mtType = EngineTypeEnum.mt;
-  
+
   /// 当前 ASR 引擎
   ASREngine? get currentASR => _currentASR;
-  
+
   /// 当前 MT 引擎
   MTEngine? get currentMT => _currentMT;
-  
+
   /// 当前 ASR 引擎ID
   String? get currentASRId => _currentASR?.engineId;
-  
+
   /// 当前 MT 引擎ID
   String? get currentMTId => _currentMT?.engineId;
 
@@ -54,41 +55,41 @@ class EngineManager {
   /// 最近一次 MT 切换失败的原因（成功后清空）
   String? get lastMTError => _lastMTError;
   String? _lastMTError;
-  
+
   /// 是否有活跃的 ASR 引擎
   bool get hasActiveASR => _currentASR?.isRunning == true;
-  
+
   /// 是否有活跃的 MT 引擎
   bool get hasActiveMT => _currentMT?.isRunning == true;
-  
+
   /// 注册 ASR 引擎工厂
   void registerASREngine(String engineId, ASREngine Function() factory) {
     _asrFactories[engineId] = factory;
   }
-  
+
   /// 注册 MT 引擎工厂
   void registerMTEngine(String engineId, MTEngine Function() factory) {
     _mtFactories[engineId] = factory;
   }
-  
+
   /// 获取已注册的 ASR 引擎列表
   List<String> getRegisteredASREngines() => _asrFactories.keys.toList();
-  
+
   /// 获取已注册的 MT 引擎列表
   List<String> getRegisteredMTEngines() => _mtFactories.keys.toList();
-  
+
   /// 创建 ASR 引擎实例
   ASREngine? createASREngine(String engineId) {
     final factory = _asrFactories[engineId];
     return factory?.call();
   }
-  
+
   /// 创建 MT 引擎实例
   MTEngine? createMTEngine(String engineId) {
     final factory = _mtFactories[engineId];
     return factory?.call();
   }
-  
+
   /// 切换 ASR 引擎
   /// [engineId] 目标引擎ID，为 null 时停止当前引擎
   /// [config] 初始化配置
@@ -103,16 +104,19 @@ class EngineManager {
         await _currentASR!.dispose();
       } catch (e, stack) {
         // 记录错误但继续切换
-        log('Error disposing old ASR engine: $e\n$stack', name: 'EngineManager');
+        log(
+          'Error disposing old ASR engine: $e\n$stack',
+          name: 'EngineManager',
+        );
       }
       _currentASR = null;
     }
-    
+
     if (engineId == null) {
       _notifyListeners(EngineTypeEnum.asr, null);
       return true;
     }
-    
+
     // 创建新引擎
     final newEngine = createASREngine(engineId);
     if (newEngine == null) {
@@ -120,7 +124,7 @@ class EngineManager {
       _notifyListeners(asrType, null);
       return false;
     }
-    
+
     try {
       await newEngine.initialize(
         modelPath: config['modelPath'] as String?,
@@ -132,7 +136,10 @@ class EngineManager {
       _notifyListeners(EngineTypeEnum.asr, engineId);
       return true;
     } catch (e, stack) {
-      log('Failed to initialize ASR engine $engineId: $e\n$stack', name: 'EngineManager');
+      log(
+        'Failed to initialize ASR engine $engineId: $e\n$stack',
+        name: 'EngineManager',
+      );
       // 在 dispose 之前先把原因留下来：dispose 后实例状态可能被清空
       _lastASRError = _readEngineError(newEngine) ?? e.toString();
       await newEngine.dispose();
@@ -141,7 +148,7 @@ class EngineManager {
       return false;
     }
   }
-  
+
   /// 切换 MT 引擎
   Future<bool> switchMTEngine({
     String? engineId,
@@ -156,12 +163,12 @@ class EngineManager {
       }
       _currentMT = null;
     }
-    
+
     if (engineId == null) {
       _notifyListeners(EngineTypeEnum.mt, null);
       return true;
     }
-    
+
     // 创建新引擎
     final newEngine = createMTEngine(engineId);
     if (newEngine == null) {
@@ -169,20 +176,28 @@ class EngineManager {
       _notifyListeners(mtType, null);
       return false;
     }
-    
+
     try {
       await newEngine.initialize(
         modelPath: config['modelPath'] as String?,
         sourceLang: config['sourceLang'] as String? ?? 'en',
         targetLang: config['targetLang'] as String? ?? 'ja',
-        config: config,
+        config: {
+          ...config,
+          'mtAcceleration':
+              config['mtAcceleration'] ??
+              AppSettingsStore.instance.mtAcceleration.name,
+        },
       );
       _currentMT = newEngine;
       _lastMTError = null;
       _notifyListeners(EngineTypeEnum.mt, engineId);
       return true;
     } catch (e, stack) {
-      log('Failed to initialize MT engine $engineId: $e\n$stack', name: 'EngineManager');
+      log(
+        'Failed to initialize MT engine $engineId: $e\n$stack',
+        name: 'EngineManager',
+      );
       _lastMTError = _readEngineError(newEngine) ?? e.toString();
       await newEngine.dispose();
       _currentMT = null;
@@ -213,7 +228,7 @@ class EngineManager {
     }
     return null;
   }
-  
+
   /// 启动当前 ASR 引擎
   Future<void> startASR({
     required Function(ASRResult) onResult,
@@ -224,27 +239,27 @@ class EngineManager {
     }
     await _currentASR!.start(onResult: onResult, onError: onError);
   }
-  
+
   /// 停止当前 ASR 引擎
   Future<void> stopASR() async {
     if (_currentASR != null) {
       await _currentASR!.stop();
     }
   }
-  
+
   /// 推送音频到当前 ASR 引擎
   Future<void> pushAudioToASR(List<int> audioData) async {
     if (_currentASR != null && _currentASR!.isRunning) {
       await _currentASR!.pushAudio(audioData);
     }
   }
-  
+
   /// 使用当前 MT 引擎翻译
   Future<MTResult?> translateWithMT(String text) async {
     if (_currentMT == null) return null;
     return await _currentMT!.translate(text);
   }
-  
+
   /// 使用当前 MT 引擎流式翻译
   Future<void> translateStreamWithMT({
     required String text,
@@ -263,21 +278,24 @@ class EngineManager {
       onError: onError,
     );
   }
-  
+
   /// 切换 ASR 语言
   Future<void> switchASRLanguage(String language) async {
     if (_currentASR != null) {
       await _currentASR!.switchLanguage(language);
     }
   }
-  
+
   /// 切换 MT 语言对
-  Future<void> switchMTLanguagePair(String sourceLang, String targetLang) async {
+  Future<void> switchMTLanguagePair(
+    String sourceLang,
+    String targetLang,
+  ) async {
     if (_currentMT != null) {
       await _currentMT!.switchLanguagePair(sourceLang, targetLang);
     }
   }
-  
+
   /// 释放所有引擎资源
   Future<void> disposeAll() async {
     if (_currentASR != null) {
@@ -289,7 +307,7 @@ class EngineManager {
       }
       _currentASR = null;
     }
-    
+
     if (_currentMT != null) {
       try {
         await _currentMT!.dispose();
@@ -298,11 +316,11 @@ class EngineManager {
       }
       _currentMT = null;
     }
-    
+
     _notifyListeners(EngineTypeEnum.asr, null);
     _notifyListeners(EngineTypeEnum.mt, null);
   }
-  
+
   /// 获取所有引擎状态
   Map<String, dynamic> getAllStatus() {
     return {
@@ -322,17 +340,21 @@ class EngineManager {
       },
     };
   }
-  
+
   /// 添加状态变更监听器
-  void addListener(void Function(EngineTypeEnum engineType, String? engineId) listener) {
+  void addListener(
+    void Function(EngineTypeEnum engineType, String? engineId) listener,
+  ) {
     _listeners.add(listener);
   }
-  
+
   /// 移除状态变更监听器
-  void removeListener(void Function(EngineTypeEnum engineType, String? engineId) listener) {
+  void removeListener(
+    void Function(EngineTypeEnum engineType, String? engineId) listener,
+  ) {
     _listeners.remove(listener);
   }
-  
+
   void _notifyListeners(EngineTypeEnum engineType, String? engineId) {
     for (final listener in _listeners) {
       try {

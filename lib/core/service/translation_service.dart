@@ -8,6 +8,7 @@ import 'dart:developer';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_screen_overlay/flutter_screen_overlay.dart';
 import 'package:live_translate/core/engine/engine.dart';
+import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
 import 'package:live_translate/core/audio/audio_capture_service.dart';
 import 'package:live_translate/core/audio/vad/vad_types.dart' as vad;
 import 'package:live_translate/core/model/model_catalog.dart';
@@ -24,12 +25,12 @@ class TranslationService extends ChangeNotifier {
   final EngineManager _engineManager = EngineManager();
   final AudioCaptureService _audioCapture = AudioCaptureService();
   final OverlayController _overlay = OverlayController.instance;
-  
+
   // 状态
   bool _isServiceRunning = false;
   String _statusMessage = '就绪';
   String? _lastError;
-  
+
   // ---- 性能埋点（临时诊断设施，见 translation_perf_stats.dart）----
   final TranslationPerfStats _perf = TranslationPerfStats();
 
@@ -51,9 +52,10 @@ class TranslationService extends ChangeNotifier {
   /// 同时它也是 `_addSubtitleEntry` 合并逻辑的边界判据：不判序号的话，
   /// 上一轮最后一句如果和新一轮第一句原文相同，会被原地合并成一条。
   int _sessionSeq = 0;
-  
+
   // 防抖定时器（悬浮窗更新节流 100ms）
   Timer? _debounceTimer;
+
   /// 译文流式专用节流定时器（v0.17.1）：50ms 批量推送，避免逐 token 高频触发
   Timer? _mtDebounceTimer;
   String _pendingSourceText = '';
@@ -109,8 +111,7 @@ class TranslationService extends ChangeNotifier {
     _pairSourceText = '';
     _pairTranslatedText = '';
   }
-  
-  
+
   // 当前识别的临时文本（用于显示中间结果）
   String _currentPartialText = '';
   String _currentTranslatedPartial = '';
@@ -157,6 +158,7 @@ class TranslationService extends ChangeNotifier {
 
   /// 是否正在翻译（避免同一时刻堆积多个推理请求）
   bool _isTranslating = false;
+
   /// 是否正在翻译（诊断 / 测试用）
   bool get isTranslating => _isTranslating;
 
@@ -192,6 +194,29 @@ class TranslationService extends ChangeNotifier {
   /// 当前选用的翻译模型（决定提示词模板与内存需求）
   MtModelVariant _mtModelVariant = MtModelVariant.hyMt3StreamRevise;
 
+  MtAccelerationBackend _mtAcceleration =
+      AppSettingsStore.defaultMtAcceleration;
+
+  /// Selected backend and loaded runtime are intentionally reported separately.
+  String? get mtComputeBackendNote {
+    final status = _engineManager.currentMT?.getStatus();
+    final active = status?['computeBackend'];
+    if (active is! String) {
+      return '模型未加载（选择的后端：${_mtAcceleration.label}）';
+    }
+    final applied = status?['requestedComputeBackend'];
+    final pending = applied != _mtAcceleration.name
+        ? '已选择 ${_mtAcceleration.label}；尚未应用。'
+        : '';
+    final devices = status?['availableAccelerators'];
+    final deviceNote = devices is List && devices.isNotEmpty
+        ? devices.join(', ')
+        : '无';
+    return '$pending当前加载：$active；运行时设备：$deviceNote';
+  }
+
+  MtAccelerationBackend get mtAcceleration => _mtAcceleration;
+
   /// 当前选用的翻译模型
   MtModelVariant get mtModelVariant => _mtModelVariant;
 
@@ -204,6 +229,14 @@ class TranslationService extends ChangeNotifier {
 
   /// 用户选定的 VAD 后端
   vad.VadBackend get vadBackend => _vadBackend;
+
+  /// 选择 MT 计算后端并持久化；安全地保持当前 MT 引擎，直到用户显式应用。
+  Future<void> setMtAcceleration(MtAccelerationBackend backend) async {
+    if (_mtAcceleration == backend) return;
+    _mtAcceleration = backend;
+    await AppSettingsStore.instance.saveModelChoice(mtAcceleration: backend);
+    notifyListeners();
+  }
 
   /// 切换 VAD 后端并落盘（真正的重新加载由调用方决定）
   ///
@@ -229,15 +262,14 @@ class TranslationService extends ChangeNotifier {
       silero = await ModelStorage.instance.resolveSileroVadModelPath();
       ten = await ModelStorage.instance.resolveTenVadModelPath();
     } catch (e) {
-      log('[TranslationService] 解析 VAD 模型路径失败: $e',
-          name: 'TranslationService');
+      log('[TranslationService] 解析 VAD 模型路径失败: $e', name: 'TranslationService');
     }
     return (silero: silero, ten: ten);
   }
-  
+
   // VAD 后端说明（初始化时写入，UI 可展示「当前用的是 Silero 还是能量 VAD」）
   String? _vadBackendNote;
-  
+
   // 引擎选择说明（初始化时写入，说明为什么是 Mock / 真实引擎）
   String? _engineNote;
 
@@ -255,9 +287,7 @@ class TranslationService extends ChangeNotifier {
   /// 没有这个区别的话，用户点「收起」后只要有任何一次
   /// `_syncOverlayWithServiceState()` 就会被重新拉出来，等于收起按钮失效。
   bool _overlayDismissedByUser = false;
-  
-  
-  
+
   // 获取器
   bool get isServiceRunning => _isServiceRunning;
   String get statusMessage => _statusMessage;
@@ -316,8 +346,10 @@ class TranslationService extends ChangeNotifier {
   Future<OverlayDiagnostics?> refreshOverlayDiagnostics() async {
     final diag = await _overlay.refreshDiagnostics();
     // 同时打一行 logcat：真机取不到截图时，这一行就是排查依据。
-    log('[OverlayDiag] ${diag?.toString() ?? 'null(诊断不可用)'}',
-        name: 'TranslationService');
+    log(
+      '[OverlayDiag] ${diag?.toString() ?? 'null(诊断不可用)'}',
+      name: 'TranslationService',
+    );
     notifyListeners();
     return diag;
   }
@@ -357,7 +389,7 @@ class TranslationService extends ChangeNotifier {
 
   /// 最近一次 MT 初始化失败的完整原始错误（供首页展开诊断）
   String? get mtLoadError => _engineManager.lastMTError;
-  
+
   /// 重新加载引擎（模型下载完成后热切换用）
   ///
   /// ## 为什么需要它
@@ -378,7 +410,30 @@ class TranslationService extends ChangeNotifier {
   ///
   /// 若服务正在运行，会在重载前后自动「停 → 起」，否则旧引擎的 isolate
   /// 已被释放、新引擎还没 start，音频会直接丢进一个不存在的引擎。
-  Future<bool> reloadEngines() async {
+  Future<bool>? _engineReload;
+  bool get isReloadingEngines => _engineReload != null;
+
+  /// Reuse an in-flight reload instead of disposing its resources concurrently.
+  Future<bool> reloadEngines() {
+    final pending = _engineReload;
+    if (pending != null) return pending;
+    final completer = Completer<bool>();
+    _engineReload = completer.future;
+    notifyListeners();
+    unawaited(() async {
+      try {
+        completer.complete(await _reloadEngines());
+      } catch (error, stack) {
+        completer.completeError(error, stack);
+      } finally {
+        _engineReload = null;
+        if (!_disposing) notifyListeners();
+      }
+    }());
+    return completer.future;
+  }
+
+  Future<bool> _reloadEngines() async {
     final wasRunning = _isServiceRunning;
 
     _updateStatus('正在重新加载引擎...');
@@ -388,8 +443,7 @@ class TranslationService extends ChangeNotifier {
       try {
         await stopService();
       } catch (e) {
-        log('[TranslationService] 重载前停止服务失败: $e',
-            name: 'TranslationService');
+        log('[TranslationService] 重载前停止服务失败: $e', name: 'TranslationService');
       }
     }
 
@@ -431,18 +485,19 @@ class TranslationService extends ChangeNotifier {
           engineNote = '模型齐全，正在加载真实引擎';
         } else if (asrReady || mtReady) {
           // 部分就绪：说清楚缺什么，同时仍然把已有部分加载起来
-          engineNote = '模型部分就绪（'
+          engineNote =
+              '模型部分就绪（'
               '${asrReady ? 'ASR 已装' : 'ASR 缺失'} / '
               '${mtReady ? 'MT 已装' : 'MT 缺失'}），按已装组件加载';
         } else {
-          engineNote = '模型缺失（${status.presentCount}/${status.totalCount}），'
+          engineNote =
+              '模型缺失（${status.presentCount}/${status.totalCount}），'
               '请先到「模型管理」下载';
         }
       }
     } catch (e) {
       engineNote = '模型检测异常：$e';
-      log('[TranslationService] 重载时模型检测失败: $e',
-          name: 'TranslationService');
+      log('[TranslationService] 重载时模型检测失败: $e', name: 'TranslationService');
     }
 
     var asrOk = false;
@@ -466,6 +521,7 @@ class TranslationService extends ChangeNotifier {
           'sourceLang': _mtSourceLang,
           'targetLang': _mtTargetLang,
           'promptStyle': _currentMtPromptStyleName,
+          'mtAcceleration': _mtAcceleration.name,
         },
       );
       if (!mtOk) {
@@ -478,9 +534,15 @@ class TranslationService extends ChangeNotifier {
           final actualVariant = mtEngine.variantFromStyle;
           if (actualVariant != _mtModelVariant) {
             _mtModelVariant = actualVariant;
-            unawaited(AppSettingsStore.instance.saveModelChoice(mtVariant: actualVariant));
-            log('[TranslationService] 同步 MT variant 到持久化: ${actualVariant.name}',
-                name: 'TranslationService');
+            unawaited(
+              AppSettingsStore.instance.saveModelChoice(
+                mtVariant: actualVariant,
+              ),
+            );
+            log(
+              '[TranslationService] 同步 MT variant 到持久化: ${actualVariant.name}',
+              name: 'TranslationService',
+            );
           }
         }
       }
@@ -523,8 +585,7 @@ class TranslationService extends ChangeNotifier {
       try {
         await startService();
       } catch (e) {
-        log('[TranslationService] 重载后重启服务失败: $e',
-            name: 'TranslationService');
+        log('[TranslationService] 重载后重启服务失败: $e', name: 'TranslationService');
       }
     }
 
@@ -633,8 +694,7 @@ class TranslationService extends ChangeNotifier {
 
     if (_consecutiveHealthFailures >= healthFailureThreshold) {
       _consecutiveHealthFailures = 0;
-      log('[TranslationService] 连续失败达阈值，自动重载引擎',
-          name: 'TranslationService');
+      log('[TranslationService] 连续失败达阈值，自动重载引擎', name: 'TranslationService');
       unawaited(reloadEngines());
       return false;
     }
@@ -666,10 +726,7 @@ class TranslationService extends ChangeNotifier {
         notifyListeners();
       }
     } catch (e) {
-      log(
-        '[TranslationService] 悬浮窗对账异常: $e',
-        name: 'TranslationService',
-      );
+      log('[TranslationService] 悬浮窗对账异常: $e', name: 'TranslationService');
     }
   }
 
@@ -732,6 +789,7 @@ class TranslationService extends ChangeNotifier {
     _mtSourceLang = AppSettingsStore.instance.mtSourceLang;
     _mtTargetLang = AppSettingsStore.instance.mtTargetLang;
     _mtModelVariant = AppSettingsStore.instance.mtVariant;
+    _mtAcceleration = AppSettingsStore.instance.mtAcceleration;
     _vadBackend = AppSettingsStore.instance.vadBackend;
 
     // 注册真实引擎（需要模型文件；initialize 失败会被 EngineManager 捕获）
@@ -762,11 +820,13 @@ class TranslationService extends ChangeNotifier {
         if (asrReady && mtReady) {
           engineNote = '模型齐全，正在加载真实引擎';
         } else if (asrReady || mtReady) {
-          engineNote = '模型部分就绪（'
+          engineNote =
+              '模型部分就绪（'
               '${asrReady ? 'ASR 已装' : 'ASR 缺失'} / '
               '${mtReady ? 'MT 已装' : 'MT 缺失'}），按已装组件加载';
         } else {
-          engineNote = '模型缺失（${status.presentCount}/${status.totalCount}），'
+          engineNote =
+              '模型缺失（${status.presentCount}/${status.totalCount}），'
               '请先到「模型管理」下载';
         }
       }
@@ -796,6 +856,7 @@ class TranslationService extends ChangeNotifier {
           'sourceLang': _mtSourceLang,
           'targetLang': _mtTargetLang,
           'promptStyle': _currentMtPromptStyleName,
+          'mtAcceleration': _mtAcceleration.name,
         },
       );
       if (!mtOk) {
@@ -808,9 +869,15 @@ class TranslationService extends ChangeNotifier {
           final actualVariant = mtEngine.variantFromStyle;
           if (actualVariant != _mtModelVariant) {
             _mtModelVariant = actualVariant;
-            unawaited(AppSettingsStore.instance.saveModelChoice(mtVariant: actualVariant));
-            log('[TranslationService] 同步 MT variant 到持久化: ${actualVariant.name}',
-                name: 'TranslationService');
+            unawaited(
+              AppSettingsStore.instance.saveModelChoice(
+                mtVariant: actualVariant,
+              ),
+            );
+            log(
+              '[TranslationService] 同步 MT variant 到持久化: ${actualVariant.name}',
+              name: 'TranslationService',
+            );
           }
         }
       }
@@ -895,8 +962,9 @@ class TranslationService extends ChangeNotifier {
   void _subscribeOverlayCommands() {
     _overlayCommandSub?.cancel();
     try {
-      _overlayCommandSub =
-          FlutterScreenOverlay.overlayListener.listen((dynamic data) {
+      _overlayCommandSub = FlutterScreenOverlay.overlayListener.listen((
+        dynamic data,
+      ) {
         if (data is! Map) return;
         final command = readCommand(data);
         if (command == null) {
@@ -1138,24 +1206,26 @@ class TranslationService extends ChangeNotifier {
 
   void _onEngineChanged(EngineTypeEnum engineType, String? engineId) {
     final typeStr = engineType == EngineTypeEnum.asr ? 'ASR' : 'MT';
-    _updateStatus(engineId != null ? '$typeStr 引擎已切换: $engineId' : '$typeStr 引擎已停止');
+    _updateStatus(
+      engineId != null ? '$typeStr 引擎已切换: $engineId' : '$typeStr 引擎已停止',
+    );
     notifyListeners();
   }
-  
+
   /// 启动翻译服务
   Future<void> startService() async {
     if (_isServiceRunning) return;
-    
+
     _updateStatus('正在启动服务...');
     _clearError();
-    
+
     try {
       // 启动 ASR
       await _engineManager.startASR(
         onResult: _onASRResult,
         onError: _onASRError,
       );
-      
+
       // 启动音频捕获
       await _audioCapture.start();
 
@@ -1188,7 +1258,10 @@ class TranslationService extends ChangeNotifier {
     } catch (e, stack) {
       _lastError = '启动失败: $e';
       _updateStatus('启动失败');
-      log('TranslationService start error: $e\n$stack', name: 'TranslationService');
+      log(
+        'TranslationService start error: $e\n$stack',
+        name: 'TranslationService',
+      );
       // 启动失败时确保不会遗留一个假运行的悬浮窗
       await _overlay.hide();
       _clearOverlayIssue();
@@ -1259,7 +1332,7 @@ class TranslationService extends ChangeNotifier {
     notifyListeners();
     return result;
   }
-  
+
   /// 停止翻译服务（幂等：多次调用、状态不一致都安全）
   Future<void> stopService() async {
     // v0.18.4：去掉早退。无论 _isServiceRunning 如何，都要把窗口、引擎、音频、定时器全清干净。
@@ -1271,13 +1344,13 @@ class TranslationService extends ChangeNotifier {
       'dismissed=$_overlayDismissedByUser',
       name: 'TranslationService',
     );
-    
+
     _updateStatus('正在停止服务...');
-    
+
     // 先停体检：stop 过程中引擎会一个个置空，
     // 体检会把这些中间态判成「挂了」并触发一次多余的重载。
     stopHealthCheck();
-    
+
     try {
       // 先关悬浮窗：停止过程中引擎会清空字幕，
       // 若窗口还挂着会闪一下空的「等待语音输入...」再消失。
@@ -1288,10 +1361,10 @@ class TranslationService extends ChangeNotifier {
       _overlayDismissedByUser = false;
 
       await _engineManager.stopASR();
-      
+
       // 停止音频捕获
       await _audioCapture.stop();
-      
+
       _isServiceRunning = false;
       // 停止时也要清掉流式状态：本轮已定稿的句子不该出现在下一轮的
       // previousTranslation / 前文上下文里。
@@ -1307,7 +1380,7 @@ class TranslationService extends ChangeNotifier {
       notifyListeners();
     }
   }
-  
+
   /// 切换服务运行状态
   Future<void> toggleService() async {
     if (_isServiceRunning) {
@@ -1316,13 +1389,13 @@ class TranslationService extends ChangeNotifier {
       await startService();
     }
   }
-  
+
   /// 推送音频数据到 ASR
   Future<void> pushAudio(List<int> audioData) async {
     if (!_isServiceRunning) return;
     await _engineManager.pushAudioToASR(audioData);
   }
-  
+
   /// ASR 结果回调 —— **实时字幕的核心链路**
   ///
   /// ## v0.8.0：中间结果也翻译
@@ -1626,8 +1699,9 @@ class TranslationService extends ChangeNotifier {
       text: text,
       previousTranslation: previous,
       previousSource: previousSource,
-      recentSources:
-          isFinal ? List<String>.from(_recentSources) : const <String>[],
+      recentSources: isFinal
+          ? List<String>.from(_recentSources)
+          : const <String>[],
       isFinal: isFinal,
       quickPass: !isFinal,
       tokenBudget: isFinal ? null : _quickPassTokenBudget(text),
@@ -1743,8 +1817,7 @@ class TranslationService extends ChangeNotifier {
       // 性能埋点：无论成功 / 失败都记一次整体耗时，便于对比
       if (runId == _perfRunId) {
         _perf.recordMtCompleted(
-          totalMs:
-              DateTime.now().millisecondsSinceEpoch - _perfRunStartMs,
+          totalMs: DateTime.now().millisecondsSinceEpoch - _perfRunStartMs,
           firstTokenMs: _perfFirstTokenMs,
           textLength: text.length,
           isFinal: isFinal,
@@ -1969,10 +2042,13 @@ class TranslationService extends ChangeNotifier {
   void _onASRError(Object error, StackTrace stack) {
     _lastError = 'ASR 错误: $error';
     _updateStatus('ASR 出错');
-    log('[TranslationService] ASR Error: $error\n$stack', name: 'TranslationService');
+    log(
+      '[TranslationService] ASR Error: $error\n$stack',
+      name: 'TranslationService',
+    );
     notifyListeners();
   }
-  
+
   /// 调度节流更新（**100ms 节流，不是防抖**）
   ///
   /// ## v0.9.2：从「防抖」改成真正的「节流」
@@ -2075,7 +2151,7 @@ class TranslationService extends ChangeNotifier {
     // 主界面的预览会比悬浮窗慢一整拍（甚至整句才更新）。
     notifyListeners();
   }
-  
+
   /// 添加字幕条目到缓冲区
   void _addSubtitleEntry({
     required String sourceText,
@@ -2091,7 +2167,7 @@ class TranslationService extends ChangeNotifier {
       targetLang: _mtTargetLang,
       sessionSeq: _sessionSeq,
     );
-    
+
     // ## 为什么要区分「插入」与「原地更新」
     //
     // v0.8.0 之前这里只会 `insert(0, entry)`。字幕只在**整句定稿**时才写一次，
@@ -2111,7 +2187,8 @@ class TranslationService extends ChangeNotifier {
     final top = _subtitleBuffer.isEmpty ? null : _subtitleBuffer.first;
     // v0.14.0：跨会话不得合并。上一轮最后一句和新一轮第一句原文相同时，
     // 只判 sourceText 相等会把它们合成一条，历史里就少了一次「新会话」。
-    final replaceTop = top != null &&
+    final replaceTop =
+        top != null &&
         top.sessionSeq == _sessionSeq &&
         (!top.isFinal || top.sourceText == sourceText);
 
@@ -2140,7 +2217,7 @@ class TranslationService extends ChangeNotifier {
 
     notifyListeners();
   }
-  
+
   /// 发送数据到悬浮窗（通过 FlutterScreenOverlay.shareData）
   ///
   /// ## 绝不向外抛异常（v0.16.6）
@@ -2178,7 +2255,10 @@ class TranslationService extends ChangeNotifier {
         debugPrint('[Overlay] Send failed (async): $e');
         return null;
       });
-      log('[Overlay] Sent: source="$_pendingSourceText", translated="$_pendingTranslatedText"', name: 'TranslationService');
+      log(
+        '[Overlay] Sent: source="$_pendingSourceText", translated="$_pendingTranslatedText"',
+        name: 'TranslationService',
+      );
     } catch (e) {
       // 这里不能再让 log() 抛出去（见函数注释）
       try {
@@ -2188,7 +2268,7 @@ class TranslationService extends ChangeNotifier {
       }
     }
   }
-  
+
   /// 切换 ASR 语言
   ///
   /// v0.6.0 起会持久化：App 重启后仍是上次选的语言。
@@ -2224,9 +2304,12 @@ class TranslationService extends ChangeNotifier {
     await AppSettingsStore.instance.saveModelChoice(mtVariant: variant);
     notifyListeners();
   }
-  
+
   /// 切换引擎（用于后续接入真实引擎）
-  Future<bool> switchASREngine(String engineId, {Map<String, dynamic> config = const {}}) async {
+  Future<bool> switchASREngine(
+    String engineId, {
+    Map<String, dynamic> config = const {},
+  }) async {
     _updateStatus('正在切换 ASR 引擎...');
     final ok = await _engineManager.switchASREngine(
       engineId: engineId,
@@ -2235,30 +2318,35 @@ class TranslationService extends ChangeNotifier {
     if (ok) _updateStatus('ASR 引擎已切换: $engineId');
     return ok;
   }
-  
-  Future<bool> switchMTEngine(String engineId, {Map<String, dynamic> config = const {}}) async {
+
+  Future<bool> switchMTEngine(
+    String engineId, {
+    Map<String, dynamic> config = const {},
+  }) async {
     _updateStatus('正在切换 MT 引擎...');
     final ok = await _engineManager.switchMTEngine(
       engineId: engineId,
       config: {
         'sourceLang': _mtSourceLang,
         'targetLang': _mtTargetLang,
+        'promptStyle': _currentMtPromptStyleName,
+        'mtAcceleration': _mtAcceleration.name,
         ...config,
       },
     );
     if (ok) _updateStatus('MT 引擎已切换: $engineId');
     return ok;
   }
-  
+
   void _updateStatus(String message) {
     _statusMessage = message;
     if (!_disposing) notifyListeners();
   }
-  
+
   void _clearError() {
     _lastError = null;
   }
-  
+
   // ---------------------------------------------------------------------------
   // 仅测试钩子（`@visibleForTesting` 在这里不适用：需要从 test 目录直接调）
   //
@@ -2304,7 +2392,7 @@ class TranslationService extends ChangeNotifier {
     _subtitleBuffer.clear();
     notifyListeners();
   }
-  
+
   @override
   void dispose() {
     _disposing = true;
@@ -2352,7 +2440,7 @@ class SubtitleEntry {
     required this.targetLang,
     this.sessionSeq = 0,
   });
-  
+
   @override
   String toString() =>
       'SubtitleEntry($sourceLang->$targetLang: "$sourceText" -> "$translatedText", final: $isFinal, session: $sessionSeq)';

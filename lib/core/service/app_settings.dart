@@ -28,6 +28,7 @@ import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:live_translate/core/audio/vad/vad_types.dart';
+import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/persistence/sync_snapshot.dart';
@@ -48,6 +49,7 @@ class AppSettingsStore {
   static const String _kMtVariant = 'app.mt_variant';
   static const String _kWithVad = 'app.with_vad';
   static const String _kVadBackend = 'app.vad_backend';
+  static const String _kMtAcceleration = 'app.mt_acceleration';
 
   /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
   static const String kFileName = 'app_settings.json';
@@ -73,6 +75,10 @@ class AppSettingsStore {
   /// 更容易误触发，「边看视频边看字幕」是本项目的主场景，所以默认用更稳的。
   static const VadBackend defaultVadBackend = VadBackend.silero;
 
+  /// 首次启动继续使用 CPU，保持已验证的正常翻译路径。
+  static const MtAccelerationBackend defaultMtAcceleration =
+      MtAccelerationBackend.cpu;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -81,6 +87,7 @@ class AppSettingsStore {
   MtModelVariant _mtVariant = defaultMtVariant;
   bool _withVad = defaultWithVad;
   VadBackend _vadBackend = defaultVadBackend;
+  MtAccelerationBackend _mtAcceleration = defaultMtAcceleration;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -92,6 +99,9 @@ class AppSettingsStore {
 
   /// 用户选定的 VAD 后端（只可能是 [kVadSelectableBackends] 里的值）
   VadBackend get vadBackend => _vadBackend;
+
+  /// Requested local MT compute backend.
+  MtAccelerationBackend get mtAcceleration => _mtAcceleration;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -151,6 +161,9 @@ class AppSettingsStore {
       _mtVariant = _mtVariantFromWire(prefs.getString(_kMtVariant));
       _withVad = prefs.getBool(_kWithVad) ?? defaultWithVad;
       _vadBackend = _vadBackendFromWire(prefs.getString(_kVadBackend));
+      _mtAcceleration = _mtAccelerationFromWire(
+        prefs.getString(_kMtAcceleration),
+      );
       _loaded = true;
     } catch (_) {
       // 保持默认值，但**不**置 _loaded，下次还能再试一次
@@ -208,6 +221,7 @@ class AppSettingsStore {
     MtModelVariant? mtVariant,
     bool? withVad,
     VadBackend? vadBackend,
+    MtAccelerationBackend? mtAcceleration,
   }) async {
     if (asrVariant != null) _asrVariant = asrVariant;
     if (mtVariant != null) _mtVariant = mtVariant;
@@ -216,6 +230,7 @@ class AppSettingsStore {
     if (vadBackend != null && kVadSelectableBackends.contains(vadBackend)) {
       _vadBackend = vadBackend;
     }
+    if (mtAcceleration != null) _mtAcceleration = mtAcceleration;
     _loaded = true;
     // 同上：先同步落盘，再走 prefs 兼容写。
     //
@@ -229,6 +244,7 @@ class AppSettingsStore {
       await prefs.setString(_kMtVariant, _mtVariant.name);
       await prefs.setBool(_kWithVad, _withVad);
       await prefs.setString(_kVadBackend, _vadBackend.name);
+      await prefs.setString(_kMtAcceleration, _mtAcceleration.name);
     } catch (_) {
       // 同上
     }
@@ -245,14 +261,15 @@ class AppSettingsStore {
   /// 字段名沿用 prefs 的短名（不带 `app.` 前缀）：快照文件自己就属于这个 Store，
   /// 加前缀只是噪音。枚举一律写 `name`，与 prefs 里的 wire 值完全一致。
   Map<String, Object?> toMap() => {
-        'asrLanguage': _asrLanguage,
-        'mtSourceLang': _mtSourceLang,
-        'mtTargetLang': _mtTargetLang,
-        'asrVariant': _asrVariant.name,
-        'mtVariant': _mtVariant.name,
-        'withVad': _withVad,
-        'vadBackend': _vadBackend.name,
-      };
+    'asrLanguage': _asrLanguage,
+    'mtSourceLang': _mtSourceLang,
+    'mtTargetLang': _mtTargetLang,
+    'asrVariant': _asrVariant.name,
+    'mtVariant': _mtVariant.name,
+    'withVad': _withVad,
+    'vadBackend': _vadBackend.name,
+    'mtAcceleration': _mtAcceleration.name,
+  };
 
   /// 从快照恢复
   ///
@@ -288,6 +305,7 @@ class AppSettingsStore {
     final rawVad = raw('withVad');
     _withVad = rawVad is bool ? rawVad : defaultWithVad;
     _vadBackend = _vadBackendFromWire(asString(raw('vadBackend')));
+    _mtAcceleration = _mtAccelerationFromWire(asString(raw('mtAcceleration')));
   }
 
   /// 启动时调用一次，解析快照目录
@@ -313,6 +331,7 @@ class AppSettingsStore {
     _mtVariant = defaultMtVariant;
     _withVad = defaultWithVad;
     _vadBackend = defaultVadBackend;
+    _mtAcceleration = defaultMtAcceleration;
     _loaded = false;
     // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
     // 「重置」等于没做（测试之间互相污染更难查）。
@@ -360,5 +379,12 @@ class AppSettingsStore {
       if (b.name == wire) return b;
     }
     return defaultVadBackend;
+  }
+
+  static MtAccelerationBackend _mtAccelerationFromWire(String? wire) {
+    for (final backend in MtAccelerationBackend.values) {
+      if (backend.name == wire) return backend;
+    }
+    return defaultMtAcceleration;
   }
 }

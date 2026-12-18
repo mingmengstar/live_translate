@@ -7,6 +7,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
+import 'package:live_translate/core/service/app_settings.dart';
 
 /// Dart FFI 与 Hexagon AAR 必须来自同一个 release，不能只检查 >= 0.9.0。
 /// dev.12 绑定 + dev.13 AAR 会把 0x10000 当作指针，加载时 SIGSEGV。
@@ -75,7 +77,8 @@ void main() {
       expect(
         _lockedVersion('llama_cpp_dart'),
         kLlamaCppVersion,
-        reason: 'Hexagon AAR 固定为 $kLlamaCppVersion；'
+        reason:
+            'Hexagon AAR 固定为 $kLlamaCppVersion；'
             '旧版 FFI 的参数布局不同，不能与这个原生库混用。',
       );
     });
@@ -87,7 +90,8 @@ void main() {
       expect(
         digest.toString(),
         kHexagonAarSha256,
-        reason: 'android_aar 覆盖了依赖自带的 AAR，必须检查实际输入；'
+        reason:
+            'android_aar 覆盖了依赖自带的 AAR，必须检查实际输入；'
             '替换二进制时须同步升级 Dart 绑定并核对官方 release。',
       );
     });
@@ -117,7 +121,8 @@ void main() {
       expect(
         aar.existsSync(),
         isTrue,
-        reason: '${aar.path} 不存在。没有这个 AAR，native assets 钩子就无从'
+        reason:
+            '${aar.path} 不存在。没有这个 AAR，native assets 钩子就无从'
             '解包，APK 里不会有 libmtmd.so。',
       );
 
@@ -152,7 +157,8 @@ void main() {
       expect(
         hook.existsSync(),
         isTrue,
-        reason: '没有 hook/build.dart，Flutter 不会把 AAR 解成 code asset，'
+        reason:
+            '没有 hook/build.dart，Flutter 不会把 AAR 解成 code asset，'
             '即使 pubspec 依赖了带 .so 的版本也没用。',
       );
 
@@ -175,11 +181,7 @@ void main() {
         '${Platform.pathSeparator}src${Platform.pathSeparator}hook'
         '${Platform.pathSeparator}android_native_assets.dart',
       );
-      expect(
-        helper.existsSync(),
-        isTrue,
-        reason: '缺少 ABI/解包实现，钩子即使调用也跑不起来',
-      );
+      expect(helper.existsSync(), isTrue, reason: '缺少 ABI/解包实现，钩子即使调用也跑不起来');
       expect(
         helper.readAsStringSync().contains('arm64-v8a'),
         isTrue,
@@ -192,17 +194,16 @@ void main() {
     test('Hexagon AAR 的 vendor OpenCL 依赖在应用清单中声明为可选', () {
       final pubspec = File('pubspec.yaml').readAsStringSync();
       expect(
-        pubspec.contains(
-          'android_aar: native/llama-cpp-dart-hexagon.aar',
-        ),
+        pubspec.contains('android_aar: native/llama-cpp-dart-hexagon.aar'),
         isTrue,
         reason: '本测试针对 Hexagon AAR；若切换成 CPU-only AAR，应同步调整此依赖检查。',
       );
 
-      final manifestFile =
-          File('android${Platform.pathSeparator}app${Platform.pathSeparator}'
-              'src${Platform.pathSeparator}main${Platform.pathSeparator}'
-              'AndroidManifest.xml');
+      final manifestFile = File(
+        'android${Platform.pathSeparator}app${Platform.pathSeparator}'
+        'src${Platform.pathSeparator}main${Platform.pathSeparator}'
+        'AndroidManifest.xml',
+      );
       expect(manifestFile.existsSync(), isTrue);
       final manifest = manifestFile.readAsStringSync();
       final declaresOptionalOpenCl = RegExp(
@@ -214,7 +215,8 @@ void main() {
       expect(
         declaresOptionalOpenCl,
         isTrue,
-        reason: 'Android 12+ 默认禁止应用访问 vendor 原生库；'
+        reason:
+            'Android 12+ 默认禁止应用访问 vendor 原生库；'
             '声明为 optional 可开放设备提供的 libOpenCL.so，且允许无此驱动的设备安装。',
       );
     });
@@ -250,7 +252,8 @@ void main() {
         expect(
           content.contains(removed),
           isFalse,
-          reason: 'llama_mt.dart 仍引用 0.2.x 的 `$removed`，'
+          reason:
+              'llama_mt.dart 仍引用 0.2.x 的 `$removed`，'
               '在 0.9.x 上无法编译/行为不符',
         );
       }
@@ -259,11 +262,40 @@ void main() {
       expect(content.contains('LlamaEngine.spawn'), isTrue);
       expect(content.contains('createSession'), isTrue);
 
-      // 硬件后端仍未真机验证；CPU 加载用于隔离验证修复后的原生 ABI。
+      // 默认后端仍为 CPU；只有显式选择 Hexagon NPU 才请求 HTP0。
+      expect(AppSettingsStore.defaultMtAcceleration, MtAccelerationBackend.cpu);
+      expect(MtAccelerationBackend.hexagonNpu.gpuLayers, -1);
+      expect(MtAccelerationBackend.hexagonNpu.devices, [kHexagonNpuDeviceName]);
+      expect(content.contains('MtAccelerationBackend.cpu'), isTrue);
+      expect(content.contains('config[\'mtAcceleration\']'), isTrue);
+      expect(content.contains('devices: devices'), isTrue);
+      expect(content.contains('availableAccelerators'), isTrue);
+      expect(content.contains('loadMtCompute<LlamaEngine>'), isTrue);
       expect(
-        RegExp(r'gpuLayers:\s*0').hasMatch(content),
+        content.contains("_requestedComputeBackend = requestedBackend"),
         isTrue,
-        reason: 'MT 模型加载必须暂时使用 CPU，直到硬件后端单独验证稳定。',
+      );
+      expect(
+        content.contains("'computeFallbackReason': _fallbackReason"),
+        isTrue,
+      );
+      expect(
+        content.contains('expired = true;') &&
+            content.contains('await engine.dispose();'),
+        isTrue,
+        reason: '超时后若 spawn 迟到完成，必须释放 isolate，而不能遗留 worker',
+      );
+
+      final configPaths = File(
+        'lib${Platform.pathSeparator}core${Platform.pathSeparator}service'
+        '${Platform.pathSeparator}translation_service.dart',
+      ).readAsStringSync();
+      expect(
+        RegExp(
+          "'mtAcceleration': _mtAcceleration.name",
+        ).allMatches(configPaths),
+        hasLength(3),
+        reason: '冷启动、热重载和手动切换都必须显式传所选加速后端',
       );
     });
   });

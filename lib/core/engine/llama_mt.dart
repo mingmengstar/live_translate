@@ -59,11 +59,14 @@ import 'dart:io' show Platform;
 
 import 'package:llama_cpp_dart/llama_cpp_dart.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
+import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
+import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/model/model_catalog.dart'
     show ModelCatalog, MtModelVariant, MtPromptStyle;
 import 'package:live_translate/core/model/model_storage.dart';
 
 import 'mt_engine.dart';
+import 'mt_compute_loader.dart';
 
 /// 流式翻译请求（比 [MTEngine.translateStream] 多带「修订上下文」）
 ///
@@ -240,6 +243,17 @@ class LlamaMTEngine implements MTEngine {
   /// 最近一次错误说明（UI 可展示）
   String? _lastError;
 
+  /// 实际加载所用的计算设备（NPU、CPU 或尚未加载）。
+  String? _activeComputeBackend;
+  MtAccelerationBackend? _requestedComputeBackend;
+  String? _fallbackReason;
+
+  /// 已加载的加速设备列表，仅表示 runtime 可用，不代表每个算子都由其执行。
+  List<String> _availableAccelerators = const <String>[];
+
+  String? get activeComputeBackend => _activeComputeBackend;
+  List<String> get availableAccelerators => _availableAccelerators;
+
   /// 模型是否真的加载成功
   bool _modelReady = false;
 
@@ -288,9 +302,9 @@ class LlamaMTEngine implements MTEngine {
   /// 再取该变体的确切文件名。这样即使调用方只传了 `promptStyle`，
   /// 也能保证「加载的权重」与「使用的模板」属于同一个模型。
   MtModelVariant get variantFromStyle => switch (_promptStyle) {
-        MtPromptStyle.hyMt2Stream => MtModelVariant.hyMt2StreamRevise,
-        MtPromptStyle.hyMt3Stream => MtModelVariant.hyMt3StreamRevise,
-      };
+    MtPromptStyle.hyMt2Stream => MtModelVariant.hyMt2StreamRevise,
+    MtPromptStyle.hyMt3Stream => MtModelVariant.hyMt3StreamRevise,
+  };
 
   /// 仅测试注入用：直接指定模板风格
   ///
@@ -299,6 +313,48 @@ class LlamaMTEngine implements MTEngine {
   /// （它会真的去加载 1GB 权重），所以留这个入口来验证「两套模板不能混用」。
   void debugSetPromptStyle(MtPromptStyle style) {
     _promptStyle = style;
+  }
+
+  static MtAccelerationBackend _mtAccelerationFromConfig(Object? value) {
+    if (value is MtAccelerationBackend) return value;
+    if (value is String) {
+      for (final backend in MtAccelerationBackend.values) {
+        if (backend.name == value) return backend;
+      }
+    }
+    return MtAccelerationBackend.cpu;
+  }
+
+  Future<LlamaEngine> _spawnEngine({
+    required ContextParams contextParams,
+    required int gpuLayers,
+    List<String> devices = const <String>[],
+  }) async {
+    // Future.timeout does not cancel spawn. Dispose a late result so it cannot
+    // leak an isolate or overwrite a CPU fallback that has already loaded.
+    var expired = false;
+    final pending =
+        LlamaEngine.spawn(
+          modelParams: ModelParams(
+            path: _modelPath!,
+            gpuLayers: gpuLayers,
+            devices: devices,
+          ),
+          contextParams: contextParams,
+        ).then((engine) async {
+          if (expired) {
+            await engine.dispose();
+            throw TimeoutException('翻译模型加载已超时，迟到资源已释放');
+          }
+          return engine;
+        });
+    return pending.timeout(
+      const Duration(seconds: 90),
+      onTimeout: () {
+        expired = true;
+        throw TimeoutException('翻译模型加载超时（90s）');
+      },
+    );
   }
 
   // 获取器
@@ -347,7 +403,7 @@ class LlamaMTEngine implements MTEngine {
     // 并在加载后校验一次，把不匹配状态明确记录下来。
     final expectedMtFileName =
         (config['mtFileName'] as String?) ??
-            ModelCatalog.mtFileFor(variantFromStyle).fileName;
+        ModelCatalog.mtFileFor(variantFromStyle).fileName;
 
     _modelPath =
         (config['modelPath'] as String?) ??
@@ -369,8 +425,10 @@ class LlamaMTEngine implements MTEngine {
     if (loadedFileName != expectedMtFileName) {
       // 根据实际文件名反推变体，同步 _promptStyle
       final actualVariant = switch (loadedFileName) {
-        'hy-mt2-1.8b-stream-revise-q4_k_m.gguf' => MtModelVariant.hyMt2StreamRevise,
-        'hy-mt3-1.8b-stream-revise-q4_k_m.gguf' => MtModelVariant.hyMt3StreamRevise,
+        'hy-mt2-1.8b-stream-revise-q4_k_m.gguf' =>
+          MtModelVariant.hyMt2StreamRevise,
+        'hy-mt3-1.8b-stream-revise-q4_k_m.gguf' =>
+          MtModelVariant.hyMt3StreamRevise,
         _ => variantFromStyle, // 兜底：沿用当前模板
       };
       _promptStyle = ModelCatalog.mtSpec(actualVariant).promptStyle;
@@ -414,36 +472,57 @@ class LlamaMTEngine implements MTEngine {
       repeatPenalty: (config['repeatPenalty'] as num?)?.toDouble() ?? 1.0,
     );
 
-    // 3) 起 worker isolate 并加载权重
-    //
-    // 继续使用 CPU 加载，先验证 FFI / AAR 同版后的稳定性。
-    // 原生崩溃已定位到 dev.12 绑定与 dev.13 Hexagon AAR 的结构体错位；
-    // 关闭 GPU 不能修复 ABI，必须同时升级绑定（见 pubspec 与原生依赖测试）。
-    // 硬件后端仍须单独真机验证后再启用，此处不混入第二个变量。
-    final modelParams = ModelParams(
-      path: _modelPath!,
-      gpuLayers: 0,
+    // NPU 仅在用户明确选择时请求 Hexagon HTP0；默认 CPU 路径不变。
+    final requestedBackend = _mtAccelerationFromConfig(
+      config['mtAcceleration'] ?? AppSettingsStore.instance.mtAcceleration.name,
     );
 
     try {
-      _engine =
-          await LlamaEngine.spawn(
-            modelParams: modelParams,
-            contextParams: contextParams,
-          ).timeout(
-            const Duration(seconds: 90),
-            onTimeout: () => throw TimeoutException('翻译模型加载超时（90s）'),
-          );
-
-      _session = await _engine!.createSession();
+      final loaded = await loadMtCompute<LlamaEngine>(
+        requested: requestedBackend,
+        spawn: (backend) => _spawnEngine(
+          contextParams: contextParams,
+          gpuLayers: backend.gpuLayers,
+          devices: backend.devices,
+        ),
+        hasRequestedNpu: (engine) => engine.devices.any(
+          (device) => requestedBackend.matchesHexagonDevice(
+            name: device.name,
+            registryName: device.registryName,
+          ),
+        ),
+        prepare: (engine) async {
+          _engine = engine;
+          _session = await engine.createSession();
+        },
+        dispose: (engine) async {
+          // Includes session cleanup if creation succeeded partially.
+          _engine = engine;
+          await _teardownQuietly();
+        },
+      );
+      _engine = loaded.runtime;
+      _activeComputeBackend = loaded.description;
+      _requestedComputeBackend = requestedBackend;
+      _fallbackReason = loaded.fallbackReason;
+      _availableAccelerators = _engine!.devices
+          .where((device) => device.type != BackendDeviceType.cpu)
+          .map((device) => '${device.name}/${device.registryName}')
+          .toList(growable: false);
+      _lastError = null;
+      log(
+        '[LlamaMT] 计算设备: requested=${requestedBackend.label} '
+        'loaded=$_activeComputeBackend available=$_availableAccelerators',
+        name: 'LlamaMT',
+      );
 
       _modelReady = true;
       isInitialized = true;
       log(
         '[LlamaMT] 模型已加载: $_modelPath '
-        '(nCtx=${contextParams.nCtx}, threads=${contextParams.nThreads}, '
-        'maxTokens=$_maxTokens, temp=$temperature, topK=$topK, '
-        'style=${_promptStyle.name})',
+        '(backend=$_activeComputeBackend, nCtx=${contextParams.nCtx}, '
+        'threads=${contextParams.nThreads}, maxTokens=$_maxTokens, '
+        'temp=$temperature, topK=$topK, style=${_promptStyle.name})',
         name: 'LlamaMT',
       );
     } catch (e, s) {
@@ -525,8 +604,10 @@ class LlamaMTEngine implements MTEngine {
       quick
         ..writeln('状态：进行中')
         ..writeln()
-        ..writeln('请将以下文本翻译为$targetName，'
-            '注意只需要输出翻译后的结果，不要额外解释。')
+        ..writeln(
+          '请将以下文本翻译为$targetName，'
+          '注意只需要输出翻译后的结果，不要额外解释。',
+        )
         ..writeln()
         ..writeln('【待翻译文本】')
         ..write(request.text.trim());
@@ -534,9 +615,11 @@ class LlamaMTEngine implements MTEngine {
     }
     final buffer = StringBuffer()
       ..writeln('【背景信息】')
-      ..writeln('这是实时语音字幕翻译：结合上下文与上一版译文，'
-          '尽量沿用仍然正确的前缀；进行中可输出半句且不猜后文，'
-          '本句结束时补全结尾。');
+      ..writeln(
+        '这是实时语音字幕翻译：结合上下文与上一版译文，'
+        '尽量沿用仍然正确的前缀；进行中可输出半句且不猜后文，'
+        '本句结束时补全结尾。',
+      );
 
     if (request.recentSources.isNotEmpty) {
       buffer
@@ -558,8 +641,10 @@ class LlamaMTEngine implements MTEngine {
       ..writeln()
       ..writeln('状态：${request.isFinal ? '本句结束' : '进行中'}')
       ..writeln()
-      ..writeln('请结合背景信息将以下文本翻译为$targetName，'
-          '注意只需要输出翻译后的结果，不要额外解释。')
+      ..writeln(
+        '请结合背景信息将以下文本翻译为$targetName，'
+        '注意只需要输出翻译后的结果，不要额外解释。',
+      )
       ..writeln()
       ..writeln('【待翻译文本】')
       ..write(request.text.trim());
@@ -646,9 +731,7 @@ class LlamaMTEngine implements MTEngine {
     }
 
     if (previousSource.isNotEmpty) {
-      blocks.add(
-        'Previous version of the current source:\n$previousSource',
-      );
+      blocks.add('Previous version of the current source:\n$previousSource');
     }
 
     if (previousTranslation.isNotEmpty) {
@@ -709,7 +792,8 @@ class LlamaMTEngine implements MTEngine {
   /// 这两个字符打错不会报错，只会让模型收到一段无法识别的裸文本，
   /// 表现仍然是「输出原文 / 乱码」—— 与本 bug 的原症状完全一样，
   /// 极难二次排查。所以集中在下面这两个常量里，只此一处。
-  static const String _hyWrapperBegin = '<\uFF5Chy_begin\u2581of\u2581sentence\uFF5C>';
+  static const String _hyWrapperBegin =
+      '<\uFF5Chy_begin\u2581of\u2581sentence\uFF5C>';
 
   static const String _hyWrapperUserOpen = '<\uFF5Chy_User\uFF5C>';
 
@@ -730,14 +814,14 @@ class LlamaMTEngine implements MTEngine {
     final body = switch (_promptStyle) {
       // Hy-MT3 要求中文语言名
       MtPromptStyle.hyMt3Stream => _buildHyMt3Prompt(
-          request,
-          LanguageRegistry.mtPromptNameZh(targetLanguage),
-        ),
+        request,
+        LanguageRegistry.mtPromptNameZh(targetLanguage),
+      ),
       // Hy-MT2 要求英文全称
       MtPromptStyle.hyMt2Stream => _buildHyMt2Prompt(
-          request,
-          LanguageRegistry.mtPromptName(targetLanguage),
-        ),
+        request,
+        LanguageRegistry.mtPromptName(targetLanguage),
+      ),
     };
     return wrapAsHyChat(body);
   }
@@ -968,7 +1052,11 @@ class LlamaMTEngine implements MTEngine {
   }) {
     // 接口兼容路径：单个整句翻译，等价于「已是定稿、无前文、无上一版译文」
     return translateStreamRevise(
-      request: StreamTranslateRequest(text: text, isFinal: true, quickPass: false),
+      request: StreamTranslateRequest(
+        text: text,
+        isFinal: true,
+        quickPass: false,
+      ),
       onChunk: onChunk,
       onComplete: onComplete,
       onError: onError,
@@ -999,8 +1087,7 @@ class LlamaMTEngine implements MTEngine {
     );
     sourceLanguage = pair.source;
     targetLanguage = pair.target;
-    log('[LlamaMT] 语言对切换为 $sourceLanguage -> $targetLanguage',
-        name: 'LlamaMT');
+    log('[LlamaMT] 语言对切换为 $sourceLanguage -> $targetLanguage', name: 'LlamaMT');
   }
 
   /// 中断当前生成（新请求进来时先调，避免串台）
@@ -1071,6 +1158,10 @@ class LlamaMTEngine implements MTEngine {
     isInitialized = false;
     _modelReady = false;
     _buffer.clear();
+    _activeComputeBackend = null;
+    _requestedComputeBackend = null;
+    _fallbackReason = null;
+    _availableAccelerators = const [];
     await _teardownQuietly();
     log('[LlamaMT] 已释放', name: 'LlamaMT');
   }
@@ -1139,6 +1230,12 @@ class LlamaMTEngine implements MTEngine {
       'modelPath': _modelPath,
       'error': _lastError,
       'promptStyle': _promptStyle.name,
+      'computeBackend': _activeComputeBackend,
+      'requestedComputeBackend': _requestedComputeBackend?.name,
+      'computeFallbackReason': _fallbackReason,
+      'availableAccelerators': List<String>.unmodifiable(
+        _availableAccelerators,
+      ),
       'nativeLibraryExpected': isNativeLibraryExpected,
     };
   }

@@ -5,6 +5,7 @@ library live_translate.ui.main_screen;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:live_translate/core/engine/engine.dart';
+import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
@@ -649,11 +650,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               ),
             ),
             const SizedBox(width: 6),
-            Text(
-              '调整',
-              style: TextStyle(color: Colors.blue[300], fontSize: 12),
+            Text('调整', style: TextStyle(color: Colors.blue[300], fontSize: 12)),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: Colors.blue[300],
             ),
-            Icon(Icons.chevron_right_rounded, size: 18, color: Colors.blue[300]),
           ],
         ),
       ),
@@ -662,9 +664,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
   /// 打开悬浮窗独立设置页
   Future<void> _openOverlaySettings(BuildContext context) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const OverlaySettingsScreen()),
-    );
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const OverlaySettingsScreen()));
     // 设置页里可以「去授权」并补挂窗口，回来必须刷新权限显示，
     // 否则主界面还停在「未授权」而窗口其实已经在屏幕上。
     if (mounted) await _refreshOverlayPermission();
@@ -775,9 +777,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       );
     } else {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('权限已授予，点开始即可显示悬浮窗')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('权限已授予，点开始即可显示悬浮窗')));
     }
   }
 
@@ -815,9 +817,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     // 历史教训（v0.12.0 / v0.12.1 各栽一次）：每当我们以为「到这个判据就够了」，
     // 真机就会给出一个该判据全过、屏幕依然空的组合。所以这里取最严格合取。
     final painted = diag?.contentActuallyPainted;
-    final ok = diag?.viewAttached == true &&
-        geometry != false &&
-        painted != false;
+    final ok =
+        diag?.viewAttached == true && geometry != false && painted != false;
 
     return _buildCard(
       title: '悬浮窗诊断',
@@ -856,8 +857,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               _buildDiagPill('引擎缓存', diag?.engineCached),
               if (diag?.sdkInt != null)
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(6),
@@ -883,7 +886,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 child: Text(
                   conclusion,
                   style: TextStyle(
-                    color: ok ? Colors.greenAccent[200] : Colors.orangeAccent[200],
+                    color: ok
+                        ? Colors.greenAccent[200]
+                        : Colors.orangeAccent[200],
                     fontSize: 11,
                     height: 1.6,
                   ),
@@ -895,7 +900,11 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             const SizedBox(height: 4),
             Text(
               '提示：诊断通道不可用只代表「读不到」，不是「没显示」。',
-              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+              style: TextStyle(
+                color: Colors.grey[600],
+                fontSize: 10,
+                height: 1.5,
+              ),
             ),
           ],
           // ---- 几何实测（v0.12.1）----
@@ -908,16 +917,16 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               width: double.infinity,
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color: (geometry == false
-                        ? Colors.redAccent
-                        : Colors.greenAccent)
-                    .withValues(alpha: 0.06),
+                color:
+                    (geometry == false ? Colors.redAccent : Colors.greenAccent)
+                        .withValues(alpha: 0.06),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
-                  color: (geometry == false
-                          ? Colors.redAccent
-                          : Colors.greenAccent)
-                      .withValues(alpha: 0.25),
+                  color:
+                      (geometry == false
+                              ? Colors.redAccent
+                              : Colors.greenAccent)
+                          .withValues(alpha: 0.25),
                 ),
               ),
               child: Column(
@@ -1028,10 +1037,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            label,
-            style: TextStyle(color: Colors.grey[400], fontSize: 10),
-          ),
+          Text(label, style: TextStyle(color: Colors.grey[400], fontSize: 10)),
           const SizedBox(width: 4),
           Text(
             text,
@@ -1150,7 +1156,11 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             const SizedBox(height: 4),
             Text(
               '还没有数据：点「开始」说几句话，这里会实时刷新。',
-              style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+              style: TextStyle(
+                color: Colors.grey[600],
+                fontSize: 10,
+                height: 1.5,
+              ),
             ),
           ],
           const SizedBox(height: 8),
@@ -1479,9 +1489,99 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           //
           // 重建 VAD isolate 有 8s 超时兜底，在点按钮的瞬间做会让界面卡住。
           // 选择会落盘，下次 initialize / 下载完成后 reloadEngines 时生效。
+          _buildMtAccelerationSelector(service),
+          const SizedBox(height: 18),
           _buildVadBackendSelector(service),
         ],
       ),
+    );
+  }
+
+  /// MT 计算后端选择器：NPU 模式通过运行时设备探测确认，不作虚假性能承诺。
+  Widget _buildMtAccelerationSelector(TranslationService service) {
+    final note = service.mtComputeBackendNote;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '翻译计算后端',
+          style: TextStyle(
+            color: Colors.grey[400],
+            fontSize: 13,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '默认 CPU 保持现有运行方式；选择 Hexagon NPU 后需重新加载翻译引擎。',
+          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: MtAccelerationBackend.values.map((backend) {
+            final selected = service.mtAcceleration == backend;
+            return FilterChip(
+              label: Text(backend.label),
+              selected: selected,
+              onSelected: service.isReloadingEngines
+                  ? null
+                  : (_) => service.setMtAcceleration(backend),
+              selectedColor: Colors.deepPurple.withValues(alpha: 0.35),
+              checkmarkColor: Colors.deepPurpleAccent,
+              backgroundColor: const Color(0xFF2A2A2A),
+              side: BorderSide(
+                color: selected ? Colors.deepPurpleAccent : Colors.white10,
+                width: 1.5,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+            );
+          }).toList(),
+        ),
+        if (note != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            note,
+            key: const ValueKey<String>('mt-compute-backend-status'),
+            style: TextStyle(
+              color: Colors.deepPurpleAccent.withValues(alpha: 0.85),
+              fontSize: 10,
+              height: 1.5,
+            ),
+          ),
+        ],
+        const SizedBox(height: 4),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const ValueKey<String>('apply-mt-compute-backend'),
+            onPressed:
+                service.isReloadingEngines ||
+                    service.engineManager.getRegisteredMTEngines().isEmpty
+                ? null
+                : () async {
+                    await service.reloadEngines();
+                    final ok =
+                        service.engineManager.currentMT?.isInitialized == true;
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? (service.mtComputeBackendNote ?? '翻译引擎已重新加载')
+                              : (service.mtLoadError ?? '翻译引擎重新加载失败'),
+                        ),
+                      ),
+                    );
+                  },
+            icon: const Icon(Icons.restart_alt_rounded, size: 16),
+            label: const Text('应用并重新加载翻译引擎'),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1510,11 +1610,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         const SizedBox(height: 4),
         Text(
           '判断「现在有没有人在说话」的模型。不参与喂给识别引擎的音频路径。',
-          style: TextStyle(
-            color: Colors.grey[600],
-            fontSize: 11,
-            height: 1.5,
-          ),
+          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -1705,7 +1801,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         children: [
                           Expanded(
                             child: Divider(
-                              color: Colors.orangeAccent.withValues(alpha: 0.35),
+                              color: Colors.orangeAccent.withValues(
+                                alpha: 0.35,
+                              ),
                               height: 1,
                             ),
                           ),
@@ -1714,7 +1812,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                             child: Text(
                               '新会话',
                               style: TextStyle(
-                                color: Colors.orangeAccent.withValues(alpha: 0.8),
+                                color: Colors.orangeAccent.withValues(
+                                  alpha: 0.8,
+                                ),
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -1722,7 +1822,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                           ),
                           Expanded(
                             child: Divider(
-                              color: Colors.orangeAccent.withValues(alpha: 0.35),
+                              color: Colors.orangeAccent.withValues(
+                                alpha: 0.35,
+                              ),
                               height: 1,
                             ),
                           ),

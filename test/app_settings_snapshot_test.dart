@@ -8,7 +8,7 @@
 ///
 /// 但这条路只要有一个环节错，就会**静默**退回旧行为 ——
 /// 表现和没改一模一样，线上又没人能立刻发现。所以三个点必须钉死：
-/// 1. `toMap()` / `restoreFromSnapshot()` 必须无损往返（含全部 7 个字段）；
+/// 1. `toMap()` / `restoreFromSnapshot()` 必须无损往返（含全部业务设置）；
 /// 2. 快照里的脏数据（旧语种 / 旧枚举名 / 错误类型）必须退回默认，不能抛；
 /// 3. 快照坏了（半截 JSON）不能锁死设置，必须还能从 prefs 读。
 library live_translate.test.app_settings_snapshot_test;
@@ -16,6 +16,7 @@ library live_translate.test.app_settings_snapshot_test;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:live_translate/core/audio/vad/vad_types.dart';
+import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 
@@ -24,7 +25,7 @@ void main() {
   tearDown(() => AppSettingsStore.instance.debugReset());
 
   group('快照往返（toMap → restoreFromSnapshot）', () {
-    test('7 个字段全部无损往返', () async {
+    test('8 个字段全部无损往返', () async {
       final store = AppSettingsStore.instance;
       await store.saveLanguages(
         asrLanguage: 'ja',
@@ -37,6 +38,7 @@ void main() {
         mtVariant: MtModelVariant.hyMt2StreamRevise,
         withVad: false,
         vadBackend: VadBackend.ten,
+        mtAcceleration: MtAccelerationBackend.hexagonNpu,
       );
 
       final snapshot = store.toMap();
@@ -54,25 +56,23 @@ void main() {
       expect(store.mtVariant, MtModelVariant.hyMt2StreamRevise);
       expect(store.withVad, isFalse);
       expect(store.vadBackend, VadBackend.ten);
+      expect(store.mtAcceleration, MtAccelerationBackend.hexagonNpu);
     });
 
     test('快照里的键名稳定（改名会让老用户的配置静默丢失）', () async {
       final store = AppSettingsStore.instance;
       await store.saveLanguages(asrLanguage: 'ja');
 
-      expect(
-        store.toMap().keys.toSet(),
-        {
-          'asrLanguage',
-          'mtSourceLang',
-          'mtTargetLang',
-          'asrVariant',
-          'mtVariant',
-          'withVad',
-          'vadBackend',
-        },
-        reason: '键名是磁盘格式的一部分，改动必须配迁移逻辑',
-      );
+      expect(store.toMap().keys.toSet(), {
+        'asrLanguage',
+        'mtSourceLang',
+        'mtTargetLang',
+        'asrVariant',
+        'mtVariant',
+        'withVad',
+        'vadBackend',
+        'mtAcceleration',
+      }, reason: '键名是磁盘格式的一部分，改动必须配迁移逻辑');
     });
   });
 
@@ -106,12 +106,14 @@ void main() {
         'asrVariant': 'deletedVariant',
         'mtVariant': 'deletedVariant',
         'vadBackend': 'deletedBackend',
+        'mtAcceleration': 'deletedBackend',
       });
 
       final store = AppSettingsStore.instance;
       expect(store.asrVariant, AppSettingsStore.defaultAsrVariant);
       expect(store.mtVariant, AppSettingsStore.defaultMtVariant);
       expect(store.vadBackend, AppSettingsStore.defaultVadBackend);
+      expect(store.mtAcceleration, AppSettingsStore.defaultMtAcceleration);
     });
 
     test('energy 后端不能被恢复成用户选择（它不是可选方案）', () {
@@ -146,6 +148,7 @@ void main() {
       expect(store.mtVariant, AppSettingsStore.defaultMtVariant);
       expect(store.withVad, AppSettingsStore.defaultWithVad);
       expect(store.vadBackend, AppSettingsStore.defaultVadBackend);
+      expect(store.mtAcceleration, AppSettingsStore.defaultMtAcceleration);
     });
   });
 
