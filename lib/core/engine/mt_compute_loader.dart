@@ -39,9 +39,19 @@ Future<MtComputeLoadResult<T>> loadMtCompute<T>({
     try {
       await prepare(runtime);
       return runtime;
-    } catch (_) {
-      await dispose(runtime);
-      rethrow;
+    } catch (error, stack) {
+      try {
+        await dispose(runtime);
+      } catch (disposeError, disposeStack) {
+        Error.throwWithStackTrace(
+          StateError(
+            'CPU 加载失败: $error\n$stack\n'
+            'CPU 资源释放也失败: $disposeError\n$disposeStack',
+          ),
+          stack,
+        );
+      }
+      Error.throwWithStackTrace(StateError('CPU 加载失败: $error\n$stack'), stack);
     }
   }
 
@@ -72,13 +82,23 @@ Future<MtComputeLoadResult<T>> loadMtCompute<T>({
         return MtComputeLoadResult(runtime: runtime, backend: requested);
       }
     }
-  } catch (error) {
-    reason = '加载或会话创建失败：$error';
+  } catch (error, stack) {
+    reason = 'NPU 加载或会话创建失败: $error\n$stack';
   }
   if (candidate != null) await dispose(candidate);
-  return MtComputeLoadResult(
-    runtime: await loadCpu(),
-    backend: MtAccelerationBackend.cpu,
-    fallbackReason: reason,
-  );
+  try {
+    return MtComputeLoadResult(
+      runtime: await loadCpu(),
+      backend: MtAccelerationBackend.cpu,
+      fallbackReason: reason,
+    );
+  } catch (cpuError, cpuStack) {
+    Error.throwWithStackTrace(
+      StateError(
+        'CPU 回退失败: $cpuError\n$cpuStack\n'
+        'NPU 尝试失败（回退前已释放）: $reason',
+      ),
+      cpuStack,
+    );
+  }
 }

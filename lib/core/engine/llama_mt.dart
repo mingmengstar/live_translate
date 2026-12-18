@@ -55,12 +55,13 @@ library live_translate.core.engine.llama_mt;
 
 import 'dart:async';
 import 'dart:developer';
-import 'dart:io' show Platform;
+import 'dart:io';
 
 import 'package:llama_cpp_dart/llama_cpp_dart.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
 import 'package:live_translate/core/engine/mt_device_probe.dart';
+import 'package:live_translate/core/engine/mt_model_params.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/model/model_catalog.dart'
     show ModelCatalog, MtModelVariant, MtPromptStyle;
@@ -328,19 +329,28 @@ class LlamaMTEngine implements MTEngine {
 
   Future<LlamaEngine> _spawnEngine({
     required ContextParams contextParams,
-    required int gpuLayers,
+    required MtAccelerationBackend backend,
     List<String> devices = const <String>[],
   }) async {
+    final modelParams = buildMtModelParams(
+      path: _modelPath!,
+      backend: backend,
+      devices: devices,
+    );
+    log(
+      '[LlamaMT] 准备加载: backend=${backend.name} '
+      'gpuLayers=${modelParams.gpuLayers} '
+      'splitMode=${modelParams.splitMode.name} '
+      'mainGpu=${modelParams.mainGpu} devices=${modelParams.devices}',
+      name: 'LlamaMT',
+    );
+
     // Future.timeout does not cancel spawn. Dispose a late result so it cannot
     // leak an isolate or overwrite a CPU fallback that has already loaded.
     var expired = false;
     final pending =
         LlamaEngine.spawn(
-          modelParams: ModelParams(
-            path: _modelPath!,
-            gpuLayers: gpuLayers,
-            devices: devices,
-          ),
+          modelParams: modelParams,
           contextParams: contextParams,
         ).then((engine) async {
           if (expired) {
@@ -349,13 +359,20 @@ class LlamaMTEngine implements MTEngine {
           }
           return engine;
         });
-    return pending.timeout(
-      const Duration(seconds: 90),
-      onTimeout: () {
-        expired = true;
-        throw TimeoutException('翻译模型加载超时（90s）');
-      },
-    );
+    try {
+      return await pending.timeout(
+        const Duration(seconds: 90),
+        onTimeout: () {
+          expired = true;
+          throw TimeoutException('翻译模型加载超时（90s）');
+        },
+      );
+    } catch (error, stack) {
+      Error.throwWithStackTrace(
+        StateError('${backend.name} 引擎加载失败: $error'),
+        stack,
+      );
+    }
   }
 
   // 获取器
@@ -477,16 +494,47 @@ class LlamaMTEngine implements MTEngine {
     final requestedBackend = _mtAccelerationFromConfig(
       config['mtAcceleration'] ?? AppSettingsStore.instance.mtAcceleration.name,
     );
-
+    String? nativeLogPath;
     try {
+      // stderr capture and native device enumeration both run off the UI
+      // isolate; capture first so even the initial backend logs are preserved.
+      if (Platform.isAndroid) {
+        try {
+          nativeLogPath = '${Directory.systemTemp.path}/llama_mt_native.log';
+          await File(nativeLogPath).writeAsString(
+            'MT native load diagnostics: '
+            'UTC ${DateTime.now().toUtc().toIso8601String()}\n',
+          );
+          await captureMtNativeLogFile(nativeLogPath);
+          log('[LlamaMT] 原生错误日志路径: $nativeLogPath', name: 'LlamaMT');
+        } catch (error) {
+          // Preserve model initialization even when filesystem diagnostics
+          // cannot be enabled. The caught native load error remains visible.
+          log('[LlamaMT] 无法启用原生日志文件: $error', name: 'LlamaMT');
+        }
+      }
+
       final loaded = await loadMtCompute<LlamaEngine>(
         requested: requestedBackend,
         enumerateDevices: probeMtComputeDevices,
-        spawn: (backend, devices) => _spawnEngine(
-          contextParams: contextParams,
-          gpuLayers: backend.gpuLayers,
-          devices: devices,
-        ),
+        spawn: (backend, devices) async {
+          final nativeLogTarget = nativeLogPath;
+          if (nativeLogTarget != null) {
+            try {
+              await File(nativeLogTarget).writeAsString(
+                '\n--- ${backend.name} loader ---\n',
+                mode: FileMode.append,
+              );
+            } catch (error) {
+              log('[LlamaMT] 无法记录原生加载阶段: $error', name: 'LlamaMT');
+            }
+          }
+          return _spawnEngine(
+            contextParams: contextParams,
+            backend: backend,
+            devices: devices,
+          );
+        },
         hasRequestedNpu: (engine, deviceName) => engine.devices.any(
           (device) =>
               device.name == deviceName &&
@@ -506,9 +554,24 @@ class LlamaMTEngine implements MTEngine {
         },
       );
       _engine = loaded.runtime;
+      if (nativeLogPath != null) {
+        try {
+          await redirectMtNativeStderrToNull();
+          if (loaded.fallbackReason == null) {
+            final nativeLogFile = File(nativeLogPath);
+            if (await nativeLogFile.exists()) await nativeLogFile.delete();
+          }
+        } catch (diagnosticError) {
+          log('[LlamaMT] 无法结束原生诊断捕获: $diagnosticError', name: 'LlamaMT');
+        }
+      }
       _activeComputeBackend = loaded.description;
       _requestedComputeBackend = requestedBackend;
       _fallbackReason = loaded.fallbackReason;
+      if (loaded.fallbackReason != null && nativeLogPath != null) {
+        _fallbackReason =
+            '${loaded.fallbackReason}；原生 loader 日志保留于 $nativeLogPath';
+      }
       _availableAccelerators = _engine!.devices
           .where((device) => device.type != BackendDeviceType.cpu)
           .map((device) => '${device.name}/${device.registryName}')
@@ -530,8 +593,22 @@ class LlamaMTEngine implements MTEngine {
         name: 'LlamaMT',
       );
     } catch (e, s) {
-      _lastError = _describeLoadFailure(e);
+      _lastError = _describeLoadFailure(e, nativeLogPath: nativeLogPath);
       log('[LlamaMT] 初始化失败: $e\n$s', name: 'LlamaMT');
+      if (nativeLogPath != null) {
+        try {
+          await redirectMtNativeStderrToNull();
+          final nativeLogFile = File(nativeLogPath);
+          if (await nativeLogFile.exists()) {
+            final nativeLog = await nativeLogFile.readAsString();
+            if (nativeLog.isNotEmpty) {
+              _lastError = '$_lastError\n原生加载日志:\n$nativeLog';
+            }
+          }
+        } catch (diagnosticError) {
+          log('[LlamaMT] 无法读取原生加载日志: $diagnosticError', name: 'LlamaMT');
+        }
+      }
       _modelReady = false;
       isInitialized = false;
       await _teardownQuietly();
@@ -540,7 +617,7 @@ class LlamaMTEngine implements MTEngine {
   }
 
   /// 把底层异常翻译成用户能看懂的一句话
-  String _describeLoadFailure(Object e) {
+  String _describeLoadFailure(Object e, {String? nativeLogPath}) {
     final text = e.toString();
     final looksLikeMissingNative =
         text.contains('libllama.so') ||
@@ -549,10 +626,19 @@ class LlamaMTEngine implements MTEngine {
         text.contains('DynamicLibrary');
 
     if (looksLikeMissingNative) {
-      return '翻译原生库加载失败（libllama.so / libmtmd.so）。'
-          '当前 APK 架构可能不含 llama.cpp（官方产物仅 arm64-v8a）：$e';
+      return '翻译原生库加载失败（libllama.so / libmtmd.so；APK 需包含 arm64-v8a 原生库）：$e';
     }
-    return '翻译模型加载失败: $e';
+    final phase = text.contains('CPU 加载失败')
+        ? 'CPU 原生模型加载失败'
+        : text.contains('NPU 加载或会话创建失败')
+        ? 'Hexagon NPU 原生模型加载失败'
+        : text.contains('probe failed')
+        ? '加速设备探测失败'
+        : '翻译模型加载失败';
+    final diagnosticHint = nativeLogPath == null
+        ? ''
+        : '；原生 loader 日志位于应用私有缓存文件: $nativeLogPath';
+    return '$phase: $e$diagnosticHint';
   }
 
   // ---------------------------------------------------------------------------

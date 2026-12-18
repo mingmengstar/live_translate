@@ -8,6 +8,12 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
+import 'package:live_translate/core/engine/mt_compute_loader.dart';
+import 'package:live_translate/core/engine/mt_device_probe.dart';
+
+import 'package:live_translate/core/engine/mt_model_params.dart';
+import 'package:llama_cpp_dart/llama_cpp_dart.dart';
+
 import 'package:live_translate/core/service/app_settings.dart';
 
 /// Dart FFI 与 Hexagon AAR 必须来自同一个 release，不能只检查 >= 0.9.0。
@@ -83,18 +89,89 @@ void main() {
       );
     });
 
-    test('实际使用的 Hexagon AAR 与官方 release SHA-256 一致', () async {
-      final aar = File('native/llama-cpp-dart-hexagon.aar');
-      expect(aar.existsSync(), isTrue);
-      final digest = await sha256.bind(aar.openRead()).first;
-      expect(
-        digest.toString(),
-        kHexagonAarSha256,
-        reason:
-            'android_aar 覆盖了依赖自带的 AAR，必须检查实际输入；'
-            '替换二进制时须同步升级 Dart 绑定并核对官方 release。',
+    test('CPU loader parameters explicitly exclude all native devices', () {
+      final params = buildMtModelParams(
+        path: '/model.gguf',
+        backend: MtAccelerationBackend.cpu,
       );
+      expect(params.gpuLayers, 0);
+      expect(params.devices, isEmpty);
+      expect(params.splitMode, SplitMode.none);
+      expect(params.mainGpu, -1);
     });
+
+    test('NPU loader parameters retain the enumerated HTP device', () {
+      final params = buildMtModelParams(
+        path: '/model.gguf',
+        backend: MtAccelerationBackend.hexagonNpu,
+        devices: const ['HTP0'],
+      );
+      expect(params.gpuLayers, -1);
+      expect(params.devices, ['HTP0']);
+      expect(params.splitMode, SplitMode.layer);
+      expect(params.mainGpu, 0);
+    });
+
+    test('native diagnostic capture has an Isolate-based loader hook', () {
+      final probe = File(
+        'lib/core/engine/mt_device_probe.dart',
+      ).readAsStringSync();
+      expect(probe, contains('LlamaLog.captureToFile(path)'));
+      expect(probe, contains('Future<void> captureMtNativeLogFile'));
+      expect(probe, contains('Isolate.run'));
+      expect(probe, contains('redirectMtNativeStderrToNull'));
+      expect(captureMtNativeLogFile, isA<Function>());
+    });
+
+    test(
+      'CPU loader diagnostics keep the failing backend and full native error',
+      () async {
+        final calls = <String>[];
+        await expectLater(
+          loadMtCompute<String>(
+            requested: MtAccelerationBackend.cpu,
+            enumerateDevices: () async => throw StateError('must not probe'),
+            spawn: (backend, devices) async {
+              calls.add('spawn:${backend.name}:${devices.join(",")}');
+              return 'cpu-runtime';
+            },
+            hasRequestedNpu: (_, _) => throw StateError('must not check NPU'),
+            prepare: (_) async => throw StateError(
+              'cpu native loader returned null for /model.gguf',
+            ),
+            dispose: (runtime) async => calls.add('dispose:$runtime'),
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              allOf(
+                contains('CPU 加载失败'),
+                contains('cpu native loader returned null'),
+                contains('model.gguf'),
+              ),
+            ),
+          ),
+        );
+        expect(calls, ['spawn:cpu:', 'dispose:cpu-runtime']);
+      },
+    );
+
+    test(
+      'actual Hexagon AAR checksum matches the official release SHA-256',
+      () async {
+        final aar = File('native/llama-cpp-dart-hexagon.aar');
+        expect(aar.existsSync(), isTrue);
+        final digest = await sha256.bind(aar.openRead()).first;
+        expect(
+          digest.toString(),
+          kHexagonAarSha256,
+          reason:
+              'android_aar 覆盖了依赖自带的 AAR，必须检查实际输入；'
+              '替换二进制时须同步升级 Dart 绑定并核对官方 release。',
+        );
+      },
+    );
 
     test('包根目录可定位（package_config.json 正常）', () {
       final root = _packageRoot('llama_cpp_dart');
