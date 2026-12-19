@@ -92,6 +92,15 @@ enum OverlayCommand {
   /// 只管每行左侧的麦克风 / 翻译符号，不影响文字本身。
   toggleRowIcons,
 
+  /// 循环切换字幕**文字颜色**（v0.23.0）
+  ///
+  /// 歌词态下没有背景板，白字压在白底直播上会消失，
+  /// 用户需要能直接换文字颜色，而不是被背景预设绑死。
+  cycleTextColor,
+
+  /// 切换「文字阴影（描边）」开关（v0.23.0）
+  toggleTextShadow,
+
   /// overlay 刚起来，请求主 App 把当前设置和状态推过来
   ///
   /// 这条不发，overlay 引擎被系统回收后再重建时，界面会停在默认值
@@ -127,6 +136,10 @@ extension OverlayCommandWire on OverlayCommand {
         return 'toggleTargetVisible';
       case OverlayCommand.toggleRowIcons:
         return 'toggleRowIcons';
+      case OverlayCommand.cycleTextColor:
+        return 'cycleTextColor';
+      case OverlayCommand.toggleTextShadow:
+        return 'toggleTextShadow';
       case OverlayCommand.requestSync:
         return 'requestSync';
     }

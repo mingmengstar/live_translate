@@ -128,6 +128,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 const SizedBox(height: 12),
                 _buildBackgroundCard(service, s),
                 const SizedBox(height: 12),
+                _buildTextColorCard(service, s),
+                const SizedBox(height: 12),
                 _buildVisibilityCard(service, s),
                 const SizedBox(height: 12),
                 _buildOrderCard(service, s),
@@ -173,13 +175,22 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
   /// 根本没显示。没有预览，用户就是在「盲调」，改完不知道效果对不对。
   Widget _buildPreview(OverlaySettings s) {
     final bg = s.backgroundColor.background.withValues(alpha: s.opacity);
-    final fg = s.backgroundColor.foreground;
+    // v0.23.0：预览必须跟着「文字颜色 + 阴影」走，否则用户改完看不到效果。
+    final fg = s.textColor.color ?? s.backgroundColor.foreground;
+    final shadows = s.textShadow
+        ? const [Shadow(color: Color(0xE6000000), blurRadius: 6, offset: Offset(0, 1))]
+        : null;
 
     Widget line(String text, double size, Color color) => Text(
       text,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
-      style: TextStyle(color: color, fontSize: size, height: 1.35),
+      style: TextStyle(
+        color: color,
+        fontSize: size,
+        height: 1.35,
+        shadows: shadows,
+      ),
     );
 
     final source = line(
@@ -424,6 +435,93 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 文字颜色 + 阴影（v0.23.0）
+  // ---------------------------------------------------------------------------
+
+  /// 字幕文字颜色与描边阴影
+  ///
+  /// 真机诉求：「悬浮窗字幕只有默认白色，看直播时背景是白色就不好看清」+
+  /// 「顺便给字幕加上阴影」。这两个都是**纯文字层**的视觉参数，
+  /// 与背景板无关（歌词态根本没有背景板）。
+  Widget _buildTextColorCard(TranslationService service, OverlaySettings s) {
+    final effective = s.textColor.color ?? s.backgroundColor.foreground;
+    return _card(
+      title: '字幕文字颜色',
+      icon: Icons.format_color_text_rounded,
+      subtitle: '白底直播建议选「纯黑」；阴影开着更容易在花背景上辨认',
+      trailing: Text(
+        s.textColor.label,
+        style: const TextStyle(color: Colors.white, fontSize: 12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in SubtitleTextColor.values)
+                _segment(
+                  label: preset.label,
+                  selected: s.textColor == preset,
+                  swatch: preset.color ?? s.backgroundColor.foreground,
+                  onTap: () => service.updateOverlaySettings(
+                    OverlaySettingsStore.instance.current.copyWith(
+                      textColor: preset,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '文字阴影（描边）',
+                  style: TextStyle(
+                    color: Colors.white.withValues(
+                      alpha: s.textShadow ? 0.9 : 0.45,
+                    ),
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+              Switch(
+                value: s.textShadow,
+                onChanged: (v) => service.updateOverlaySettings(
+                  OverlaySettingsStore.instance.current.copyWith(textShadow: v),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Container(
+                width: 14,
+                height: 14,
+                decoration: BoxDecoration(
+                  color: effective,
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.25),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '当前生效的文字颜色',
+                style: TextStyle(color: Colors.grey[500], fontSize: 11),
+              ),
+            ],
+          ),
         ],
       ),
     );

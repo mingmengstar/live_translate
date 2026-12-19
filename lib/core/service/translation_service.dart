@@ -1197,6 +1197,20 @@ class TranslationService extends ChangeNotifier {
           curIcon.copyWith(showRowIcons: !curIcon.showRowIcons),
         );
 
+      case OverlayCommand.cycleTextColor:
+        // 文字颜色循环切换（v0.23.0）：overlay 已先本地生效，这里持久化 + 广播。
+        final curText = OverlaySettingsStore.instance.current;
+        await _updateOverlaySettings(
+          curText.copyWith(textColor: curText.textColor.next),
+        );
+
+      case OverlayCommand.toggleTextShadow:
+        // 文字阴影开关（v0.23.0）：同上。
+        final curShadow = OverlaySettingsStore.instance.current;
+        await _updateOverlaySettings(
+          curShadow.copyWith(textShadow: !curShadow.textShadow),
+        );
+
       case OverlayCommand.hideOverlay:
         // 用户主动收起：只关窗口，服务继续跑
         _overlayDismissedByUser = true;
@@ -1928,8 +1942,20 @@ class TranslationService extends ChangeNotifier {
       // v0.17.0：定稿也必须成对下发。原文那一半用本次推理实际吃的 `text`
       // 覆盖掉基准 —— 它比 `_pairSourceText` 更权威（推理就是拿它跑的），
       // 定稿这一刻屏幕上的原文与译文因此必然是「同一句」。
+      //
+      // ## v0.23.0：绝不能把基准原文写回旧值（真机「第 1 行卡住」根因）
+      //
+      // `text` 是**发起这次推理时**的原文快照。推理要跑一两秒，期间 ASR
+      // 已经往前跑了好几版，`_pairSourceText` 是最新那一版。
+      // 旧实现无条件 `_pairSourceText = text`，等于把原文基准倒退回旧值，
+      // 之后每次推送（含 MT 的流式 chunk）都带着这份旧原文上屏 ——
+      // 用户看到的就是「第 1 行永远停在那一句，只有第 2 行在流式更新」。
+      //
+// 定稿（isFinal）例外：那时 `text` 就是 ASR final 的权威原文。
       _pairBindSession();
-      _pairSourceText = text;
+      if (isFinal || _pairSourceText.isEmpty || _pairSourceText == text) {
+        _pairSourceText = text;
+      }
       _pairTranslatedText = translated;
       _scheduleDebouncedUpdate(isFinal: isFinal, scope: 'mt');
 

@@ -193,7 +193,7 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 窗口高度夹取范围（dp）。下限很小是因为歌词态可能只剩一行；
   /// 上限留足多句 × 六行 × 字号 24 的极端情况。
   static const double _minWindowHeightDp = 12.0;
-  static const double _maxWindowHeightDp = 800.0; // 增加上限以容纳长对话
+  static const double _maxWindowHeightDp = 620.0; // 与 overlay_controller 的 620 对齐
 
   /// 单段文字最多显示几行（v0.19.0：6 → 2，用户要求原文/译文各占两行）
   ///
@@ -233,7 +233,17 @@ class _OverlayScreenState extends State<OverlayScreen>
   static const int _kPlaceholderLines = 1;
 
   /// 卡片数量硬上限（超出后从最旧的开始丢）
-  static const int _kMaxCards = 12;
+  ///
+  /// ## v0.23.0：12 → 1（真机「第一行卡住、只有第二行在动」根因）
+  ///
+  /// 旧实现把每句话都留一张卡，最多 12 张，纵向堆叠。窗口高度有
+  /// `_maxWindowHeightDp = 620` 的硬顶 —— 长对话里前面的卡片就把 620dp
+  /// 填满了，最新的流式卡片被挤到视口外，由 `Clip.hardEdge` 直接裁掉。
+  /// 用户看到的就是「屏幕上那段话永远不变，只有某一行在流式更新」。
+  ///
+  /// 字幕条不是聊天记录：它只需要**当前这一句**。保留 1 张卡片后，
+  /// 卡片高度永远 <= 2 段 × 2 行，620dp 天花板再也不会被触到。
+  static const int _kMaxCards = 1;
 
   /// 句子卡片数据结构
   /// 每张卡片 = 一句对话（原文+译文），译文为空时渲染等高占位
@@ -460,6 +470,18 @@ class _OverlayScreenState extends State<OverlayScreen>
       // `stale` 不单独开新句：它只用于放行「上一句漏了 final」的自愈，
       // 那种情况下文本必然也不是续写，上面的分支已经覆盖。
       isNewSentence = isFinal && lastCard.isFinal && !isContinuation;
+      // ## v0.23.0：新句的部分结果先到，也必须开新卡
+      //
+      // 长对话真机实测：「第 1 行永远停在那一段话不动，第 2 行才是新的流式翻译」。
+      // 根因就在这里：上一句已定稿，新句的**部分结果**（isFinal=false）先到，
+      // 上面那条规则要求 isFinal 才开新卡 → 落到 else 分支去更新上一张卡片，
+      // 而 `copyWith` 里 `translated.isEmpty ? card.translatedText : translated`
+      // 把上一句的译文原样留着 → 那一行再也动不了。
+      //
+      // 上一张已定稿 + 文本不是续写 ⇒ 一定是新句，不管这次来的是不是 final。
+      if (!isNewSentence && lastCard.isFinal && !isContinuation) {
+        isNewSentence = true;
+      }
       if (stale && !isContinuation) {
         // 长时间静默后又来了非续写内容：即使两侧都是部分结果，
         // 也一定已经换了话题（主侧漏发 final 的唯一自愈路径）。
@@ -991,7 +1013,9 @@ class _OverlayScreenState extends State<OverlayScreen>
     final bgColor = _chromeVisible
         ? bg.background.withValues(alpha: _settings.opacity)
         : Colors.transparent;
-    final fg = bg.foreground;
+    // 文字颜色：用户选了具体颜色就用它（白底直播选「纯黑」），
+    // 选 auto 时回退到背景预设自带的前景色（旧行为不变）。
+    final fg = _settings.textColor.color ?? bg.foreground;
 
     return Material(
       color: Colors.transparent,
@@ -1438,15 +1462,19 @@ class _OverlayScreenState extends State<OverlayScreen>
       fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
       // v0.13.1：歌词态没有背景板，白字直接压在视频画面上。
       // 没有阴影时，白字落到浅色场景（雪、白墙、亮窗外）会彻底消失，
-      // 用户又会判成「悬浮窗没了」。有背景板时阴影藏在板子后面，
-      // 看不出来，所以无条件开着。
-      shadows: const [
-        Shadow(
-          color: Color(0xE6000000),
-          blurRadius: 6,
-          offset: Offset(0, 1),
-        ),
-      ],
+      // 用户又会判成「悬浮窗没了」。
+      //
+      // v0.23.0：阴影改由 [OverlaySettings.textShadow] 控制（默认开）。
+      // 用户明确要求「把字幕加上阴影」，同时要能在个别场景关掉。
+      shadows: _settings.textShadow
+          ? const [
+              Shadow(
+                color: Color(0xE6000000),
+                blurRadius: 6,
+                offset: Offset(0, 1),
+              ),
+            ]
+          : null,
     );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,

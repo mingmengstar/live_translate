@@ -197,6 +197,76 @@ enum SubtitleBgColor {
   }
 }
 
+/// 字幕**文字**颜色的独立预设（v0.23.0）
+///
+/// ## 为什么背景色自带前景色还不够
+///
+/// 真机反馈：「看直播时背景是白色，字幕就不好看清」。
+/// 原有 [SubtitleBgColor] 的 foreground 是跟着背景走的（深底配白字、
+/// 白底配黑字），歌词态下没有背景板，文字直接压在视频画面上 ——
+/// 这时用户需要的是**自己指定文字颜色**，而不是被背景预设绑死。
+///
+/// 与背景色一样用固定枚举而不是取色器：
+/// 1. 悬浮窗控制栏只有 34dp，放不下取色器；
+/// 2. 枚举的 `wire` 稳定，两个引擎（主 App / overlay）各跑一份代码，
+///    裸 ARGB 整数一旦解析不一致就画出一个看不懂的颜色且**不报错**。
+enum SubtitleTextColor {
+  /// 跟随背景预设（保持旧行为，默认）
+  auto('跟随背景', null),
+
+  /// 纯白：深色视频/黑底最稳
+  white('纯白', 0xFFFFFFFF),
+
+  /// 亮黄：字幕经典色，暗背景上最抓眼
+  yellow('亮黄', 0xFFFFF35C),
+
+  /// 亮青
+  cyan('亮青', 0xFF64F5FF),
+
+  /// 亮绿
+  green('亮绿', 0xFF7CFF9B),
+
+  /// 橙色
+  orange('橙色', 0xFFFFB74D),
+
+  /// 品红
+  pink('品红', 0xFFFF7AD9),
+
+  /// 纯黑：**白底直播**场景的答案（白字在白背景上会彻底消失）
+  black('纯黑', 0xFF000000);
+
+  const SubtitleTextColor(this.label, this._argb);
+
+  /// 给用户看的中文名
+  final String label;
+
+  final int? _argb;
+
+  /// 是否跟随背景预设（没有独立颜色）
+  bool get isAuto => _argb == null;
+
+  /// 独立文字颜色；auto 时返回 null（调用方回退到背景预设的前景色）
+  Color? get color {
+    final argb = _argb;
+    return argb == null ? null : Color(argb);
+  }
+
+  String get wire => name;
+
+  /// 下一档（循环）
+  SubtitleTextColor get next {
+    final all = SubtitleTextColor.values;
+    return all[(index + 1) % all.length];
+  }
+
+  static SubtitleTextColor fromWire(String? wire) {
+    for (final c in SubtitleTextColor.values) {
+      if (c.wire == wire) return c;
+    }
+    return SubtitleTextColor.auto;
+  }
+}
+
 /// 悬浮窗显示设置
 class OverlaySettings {
   const OverlaySettings({
@@ -209,6 +279,8 @@ class OverlaySettings {
     this.showTarget = true,
     this.showRowIcons = true,
     this.autoHideSeconds = defaultAutoHideSeconds,
+    this.textColor = SubtitleTextColor.auto,
+    this.textShadow = true,
   });
 
   // ---- 取值范围 ----
@@ -285,6 +357,18 @@ class OverlaySettings {
   /// 可选档位（秒）。0 = 不自动隐藏。
   static const List<int> autoHideChoices = [3, 6, 10, 20, 0];
 
+  /// 字幕**文字**颜色（v0.23.0）
+  ///
+  /// 默认 [SubtitleTextColor.auto] = 跟随背景预设的前景色，与旧行为一致。
+  /// 用户看白底直播时可以选「纯黑」，此时 foreground 不再绑死背景。
+  final SubtitleTextColor textColor;
+
+  /// 是否给字幕文字加描边阴影（v0.23.0，默认开启）
+  ///
+  /// 歌词态下文字直接压在视频画面上。浅色画面（雪、白墙、白底直播）里
+  /// 纯白字几乎看不见，加阴影后边缘有暗边，任何背景都能读。
+  final bool textShadow;
+
   OverlaySettings copyWith({
     double? fontSize,
     double? opacity,
@@ -295,6 +379,8 @@ class OverlaySettings {
     bool? showTarget,
     bool? showRowIcons,
     int? autoHideSeconds,
+    SubtitleTextColor? textColor,
+    bool? textShadow,
   }) {
     return OverlaySettings(
       fontSize: fontSize ?? this.fontSize,
@@ -306,6 +392,8 @@ class OverlaySettings {
       showTarget: showTarget ?? this.showTarget,
       showRowIcons: showRowIcons ?? this.showRowIcons,
       autoHideSeconds: autoHideSeconds ?? this.autoHideSeconds,
+      textColor: textColor ?? this.textColor,
+      textShadow: textShadow ?? this.textShadow,
     );
   }
 
@@ -359,6 +447,8 @@ class OverlaySettings {
     'showTarget': showTarget,
     'showRowIcons': showRowIcons,
     'autoHideSeconds': autoHideSeconds,
+    'textColor': textColor.wire,
+    'textShadow': textShadow,
   };
 
   /// 从不可信来源解析
@@ -393,6 +483,9 @@ class OverlaySettings {
       showRowIcons: map['showRowIcons'] as bool? ?? true,
       // 老版本载荷没有这个键：按默认停留 6 秒处理（用户要的自动消失）
       autoHideSeconds: _clampAutoHide(map['autoHideSeconds']),
+      // 老版本载荷没有这两个键：跟随背景 / 开阴影 = 旧观感不变
+      textColor: SubtitleTextColor.fromWire(map['textColor'] as String?),
+      textShadow: map['textShadow'] as bool? ?? true,
     );
   }
 
@@ -417,7 +510,9 @@ class OverlaySettings {
       other.showSource == showSource &&
       other.showTarget == showTarget &&
       other.showRowIcons == showRowIcons &&
-      other.autoHideSeconds == autoHideSeconds;
+      other.autoHideSeconds == autoHideSeconds &&
+      other.textColor == textColor &&
+      other.textShadow == textShadow;
 
   @override
   int get hashCode => Object.hash(
@@ -430,6 +525,8 @@ class OverlaySettings {
     showTarget,
     showRowIcons,
     autoHideSeconds,
+    textColor,
+    textShadow,
   );
 
   @override
@@ -438,7 +535,8 @@ class OverlaySettings {
       'pos=${position.wire}, order=${order.wire}, '
       'bg=${backgroundColor.wire}, '
       'showSrc=$showSource, showDst=$showTarget, icons=$showRowIcons, '
-      'autoHide=${autoHideSeconds}s)';
+      'autoHide=${autoHideSeconds}s, textColor=${textColor.wire}, '
+      'shadow=$textShadow)';
 }
 
 /// 设置的读写（单例，带内存缓存）
@@ -459,6 +557,8 @@ class OverlaySettingsStore {
   static const String _kShowTarget = 'overlay.show_target';
   static const String _kShowRowIcons = 'overlay.show_row_icons';
   static const String _kAutoHideSeconds = 'overlay.auto_hide_seconds';
+  static const String _kTextColor = 'overlay.text_color';
+  static const String _kTextShadow = 'overlay.text_shadow';
 
   /// 最后一次保存的时间戳（毫秒）
   ///
@@ -593,6 +693,8 @@ class OverlaySettingsStore {
         prefs.getInt(_kAutoHideSeconds) ??
             OverlaySettings.defaultAutoHideSeconds,
       ),
+      textColor: SubtitleTextColor.fromWire(prefs.getString(_kTextColor)),
+      textShadow: prefs.getBool(_kTextShadow) ?? true,
     );
   }
 
@@ -610,7 +712,9 @@ class OverlaySettingsStore {
         !map.containsKey('showSource') &&
         !map.containsKey('showTarget') &&
         !map.containsKey('showRowIcons') &&
-        !map.containsKey('autoHideSeconds')) {
+        !map.containsKey('autoHideSeconds') &&
+        !map.containsKey('textColor') &&
+        !map.containsKey('textShadow')) {
       return null;
     }
     return OverlaySettings.fromMap(map);
@@ -672,6 +776,8 @@ class OverlaySettingsStore {
       _kShowTarget: settings.showTarget,
       _kShowRowIcons: settings.showRowIcons,
       _kAutoHideSeconds: settings.autoHideSeconds,
+      _kTextColor: settings.textColor.wire,
+      _kTextShadow: settings.textShadow,
       _kSavedAt: stamp,
     };
     final snapshotMap = <String, Object?>{
@@ -806,6 +912,8 @@ class OverlaySettingsStore {
             _kShowTarget,
             _kShowRowIcons,
             _kAutoHideSeconds,
+            _kTextColor,
+            _kTextShadow,
             _kSavedAt,
           ].where(_prefs!.containsKey).length.toString();
     final prefsAt = _prefs?.getInt(_kSavedAt);
@@ -856,6 +964,8 @@ class OverlaySettingsStore {
         _kShowTarget,
         _kShowRowIcons,
         _kAutoHideSeconds,
+        _kTextColor,
+        _kTextShadow,
         _kSavedAt,
       ]) {
         await prefs.remove(key);
