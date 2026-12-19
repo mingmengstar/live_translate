@@ -31,6 +31,7 @@ import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
+import 'package:live_translate/core/model/model_mirror.dart';
 import 'package:live_translate/core/persistence/sync_snapshot.dart';
 
 /// 语言与引擎选择的持久化（单例，带内存缓存）
@@ -56,6 +57,12 @@ class AppSettingsStore {
   /// 与 [_kAsrVariant]（下载哪套流式语种权重）是两件事：
   /// 一个是「用哪个引擎」，一个是「那套引擎用哪份权重」。
   static const String _kAsrEngine = 'app.asr_engine';
+
+  /// 模型下载源策略（v0.21.0）
+  ///
+  /// 真机事实：部分网络把 `huggingface.co` 的 DNS 掐掉，
+  /// 用户必须能切到镜像源才能把模型下下来。
+  static const String _kDownloadMirror = 'app.download_mirror';
 
   /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
   static const String kFileName = 'app_settings.json';
@@ -91,6 +98,13 @@ class AppSettingsStore {
   /// 拿它当默认会让所有老用户升级后突然变慢。
   static const String defaultAsrEngine = ModelCatalog.streamingEngineId;
 
+  /// 默认下载源策略：先官方、失败自动换镜像
+  ///
+  /// 不默认「优先镜像」：官方能通时走官方更快更可信；
+  /// 但 auto 在官方 DNS 抽风时会自动兜底，不用用户手动救。
+  static const DownloadMirrorMode defaultDownloadMirror =
+      DownloadMirrorMode.auto;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -101,6 +115,7 @@ class AppSettingsStore {
   VadBackend _vadBackend = defaultVadBackend;
   MtAccelerationBackend _mtAcceleration = defaultMtAcceleration;
   String _asrEngine = defaultAsrEngine;
+  DownloadMirrorMode _downloadMirror = defaultDownloadMirror;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -118,6 +133,9 @@ class AppSettingsStore {
 
   /// 选中的 ASR 引擎 id（默认流式 zipformer）
   String get asrEngine => _asrEngine;
+
+  /// 模型下载源策略（默认「先官方，失败自动换镜像」）
+  DownloadMirrorMode get downloadMirror => _downloadMirror;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -181,6 +199,9 @@ class AppSettingsStore {
         prefs.getString(_kMtAcceleration),
       );
       _asrEngine = _asrEngineFromWire(prefs.getString(_kAsrEngine));
+      _downloadMirror = _downloadMirrorFromWire(
+        prefs.getString(_kDownloadMirror),
+      );
       _loaded = true;
     } catch (_) {
       // 保持默认值，但**不**置 _loaded，下次还能再试一次
@@ -279,6 +300,25 @@ class AppSettingsStore {
     }
   }
 
+  /// 保存模型下载源策略（v0.21.0）
+  ///
+  /// 强制用镜像的网络（校园网 / 运营商 DNS 拒解析 huggingface.co）必须
+  /// 能把「优先镜像」记住，否则每次下载都要重新切一次。
+  Future<void> saveDownloadMirror(DownloadMirrorMode mode) async {
+    _downloadMirror = mode;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kDownloadMirror, mode.name);
+    } catch (_) {
+      // 同 saveModelChoice：落盘失败只影响下次启动
+    }
+    if (!_snapshot.write(toMap())) {
+      await prepare();
+      _snapshot.write(toMap());
+    }
+  }
+
   /// 序列化为 JSON 快照
   ///
   /// 字段名沿用 prefs 的短名（不带 `app.` 前缀）：快照文件自己就属于这个 Store，
@@ -293,6 +333,7 @@ class AppSettingsStore {
     'vadBackend': _vadBackend.name,
     'mtAcceleration': _mtAcceleration.name,
     'asrEngine': _asrEngine,
+    'downloadMirror': _downloadMirror.name,
   };
 
   /// 从快照恢复
@@ -331,6 +372,7 @@ class AppSettingsStore {
     _vadBackend = _vadBackendFromWire(asString(raw('vadBackend')));
     _mtAcceleration = _mtAccelerationFromWire(asString(raw('mtAcceleration')));
     _asrEngine = _asrEngineFromWire(asString(raw('asrEngine')));
+    _downloadMirror = _downloadMirrorFromWire(asString(raw('downloadMirror')));
   }
 
   /// 启动时调用一次，解析快照目录
@@ -358,6 +400,7 @@ class AppSettingsStore {
     _vadBackend = defaultVadBackend;
     _mtAcceleration = defaultMtAcceleration;
     _asrEngine = defaultAsrEngine;
+    _downloadMirror = defaultDownloadMirror;
     _loaded = false;
     // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
     // 「重置」等于没做（测试之间互相污染更难查）。
@@ -431,5 +474,13 @@ class AppSettingsStore {
     final value = wire?.trim();
     if (value == null || value.isEmpty) return defaultAsrEngine;
     return _isKnownAsrEngine(value) ? value : defaultAsrEngine;
+  }
+
+  /// 下载源策略解析：未知 / 空值退回默认（先官方后镜像）
+  static DownloadMirrorMode _downloadMirrorFromWire(String? wire) {
+    for (final mode in DownloadMirrorMode.values) {
+      if (mode.name == wire) return mode;
+    }
+    return defaultDownloadMirror;
   }
 }

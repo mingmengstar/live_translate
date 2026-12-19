@@ -38,6 +38,12 @@ class MainActivity : FlutterActivity() {
     /// 由宿主 Activity 直接回给 Dart 侧，把 path_provider 从关键路径上摘掉。
     /// 返回的是 App 私有目录（`/data/user/0/<pkg>/files`），无需任何权限。
     private val STORAGE_CHANNEL = "live_translate/storage"
+    /// 模型下载保活通道（v0.21.0）
+    ///
+    /// 只有三件事：start / update / stop 前台服务。
+    /// 真正的下载逻辑在 Dart 侧（DownloadManager），原生侧不碰网络 ——
+    /// 两边职责分开才不会出现「Dart 取消了原生还在下」这种撕裂。
+    private val DOWNLOAD_CHANNEL = "live_translate/download"
     private val OVERLAY_PERMISSION_REQUEST_CODE = 1001
     private val AUDIO_PERMISSION_REQUEST_CODE = 1002
     private val NOTIFICATION_PERMISSION_REQUEST_CODE = 1003
@@ -109,6 +115,34 @@ class MainActivity : FlutterActivity() {
                         android.util.Log.w("MainActivity", "读取 cacheDir 失败: ${e.message}", e)
                         result.error("CACHE_DIR_UNAVAILABLE", e.message, null)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 模型下载保活通道（v0.21.0）
+        //
+        // Dart 侧 DownloadManager 在开始下载时调 start，进度变化时调 update，
+        // 全部结束时调 stop。原生侧只负责前台服务，不参与下载本身。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DOWNLOAD_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    val title = call.argument<String>("title") ?: "正在下载模型"
+                    result.success(DownloadForegroundService.start(applicationContext, title))
+                }
+                "update" -> {
+                    val title = call.argument<String>("title") ?: "正在下载模型"
+                    val progress = call.argument<Int>("progress") ?: 0
+                    val max = call.argument<Int>("max") ?: 0
+                    DownloadForegroundService.update(applicationContext, title, progress, max)
+                    result.success(true)
+                }
+                "stop" -> {
+                    DownloadForegroundService.stop(applicationContext)
+                    result.success(true)
+                }
+                "isRunning" -> {
+                    result.success(DownloadForegroundService.isRunning)
                 }
                 else -> result.notImplemented()
             }

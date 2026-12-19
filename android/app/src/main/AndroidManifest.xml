@@ -6,6 +6,10 @@
          展示字幕条。Android 14+ 要求 specialUse 类型必须显式声明本权限，
          否则 startForeground() 抛 SecurityException。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- 模型下载保活前台服务（v0.21.0）：Android 14+ 要求 dataSync 类型
+         必须显式声明本权限，否则 startForeground() 抛 SecurityException。
+         没有它，用户切后台/锁屏时下载会被系统冻结（1GB 权重白下）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -88,6 +92,16 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- 模型下载保活前台服务（v0.21.0）
+             用户切后台 / 锁屏时，进程会被 Android 降级成 cached 并冻结网络，
+             1GB 的翻译权重就会「下到一半不动」。挂前台服务把进程优先级提到
+             foreground，下载才能在后台继续跑完。 -->
+        <service
+            android:name=".DownloadForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         
         <!-- 快捷设置磁贴服务 -->
         <service

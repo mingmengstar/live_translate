@@ -17,11 +17,12 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'package:live_translate/core/audio/vad/vad_types.dart';
+import 'package:live_translate/core/model/download_manager.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
-import 'package:live_translate/core/model/model_loader.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/ui/download_manager_screen.dart';
 
 class ModelImportScreen extends StatefulWidget {
   const ModelImportScreen({super.key});
@@ -52,16 +53,13 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 下载哪个 VAD 后端（Silero / Ten）
   VadBackend _vadBackend = AppSettingsStore.defaultVadBackend;
 
-  /// 下载中
-  bool _downloading = false;
+  /// v0.21.0：下载状态全部来自全局 [DownloadManager]（单例）
+  ///
+  /// 页面不再自己持有 ModelLoader —— 那是「离开页面下载就断」的根因。
+  final DownloadManager _downloads = DownloadManager.instance;
 
-  /// 最近一次进度快照
-  ModelDownloadProgress? _progress;
-
-  /// 下载器（用于取消）
-  ModelLoader? _loader;
-
-  StreamSubscription<ModelDownloadProgress>? _downloadSub;
+  /// 是否有任何任务在跑 / 排队（用于禁用选择器，避免中途切参数误导）
+  bool get _downloading => _downloads.isDownloading;
 
   @override
   void initState() {
@@ -69,6 +67,32 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     // 恢复上次选择的模型组合（幂等，失败保持默认值）
     _restoreSelection();
     _refresh();
+    // 订阅队列状态：进度变化会重建本页
+    _downloads.addListener(_onDownloadsChanged);
+    unawaited(_downloads.load());
+    _downloads.setMirrorMode(AppSettingsStore.instance.downloadMirror);
+  }
+
+  void _onDownloadsChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _maybeReloadEngines();
+  }
+
+  /// 下载刚完成时热切换引擎（v0.21.0）
+  ///
+  /// ## 为什么不再在本页监听下载流
+  ///
+  /// 旧实现在下载流的 `onDone` 里调 `reloadEngines()`，现在下载跑在
+  /// 全局队列里（页面销毁也不停），`onDone` 不再属于本页。
+  /// 改成读 `DownloadManager` 里的「待热切换」标记：谁看到谁做，
+  /// 做完 `consumeReloadPending()` 清标记，不会重复触发。
+  Future<void> _maybeReloadEngines() async {
+    if (!_downloads.consumeReloadPending()) return;
+    // 刷新文件清单（模型目录里刚多出新文件）
+    await _refresh();
+    if (!mounted) return;
+    await _reloadEnginesAfterDownload();
   }
 
   /// 从持久化恢复「上次选了哪个语种 / 哪个翻译模型 / 要不要 VAD」
@@ -86,12 +110,17 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       _withVad = store.withVad;
       _vadBackend = store.vadBackend;
     });
+    // 下载源必须等 load() 之后再同步给队列：在 initState 里同步读
+    // 拿到的是默认值（auto），用户上次选的「优先镜像」会被吞掉。
+    _downloads.setMirrorMode(store.downloadMirror);
   }
 
   @override
   void dispose() {
-    _downloadSub?.cancel();
-    _loader?.cancel();
+    // v0.21.0：**不能**在这里取消下载 —— 用户点完下载返回首页是常态，
+    // 旧实现在这里 `_loader?.cancel()` 直接把下载掐了，这才是
+    // 「1GB 下到一半就没了」的根因。现在只解除监听，下载继续跑。
+    _downloads.removeListener(_onDownloadsChanged);
     super.dispose();
   }
 
@@ -295,8 +324,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 三条通道共用这一个入口：确认弹窗、进度、取消、热重载全部一致，
   /// 避免三份几乎相同的代码在改一边时忘记另一边。
   Future<void> _startDownload(ModelPack pack) async {
-    if (_downloading) return;
-
+    // v0.21.0：不再「一次只能下一个」——交给全局下载队列，
+    // 想点几个点几个，队列自己排并发（最多 2 个同时在跑）。
+    // 页面销毁也不影响下载（下载器是单例，见 DownloadManager）。
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -351,63 +381,38 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       asrEngine: _asrEngineId,
     ));
 
-    final loader = ModelLoader();
-    _loader = loader;
-    setState(() {
-      _downloading = true;
-      _progress = null;
-    });
+    // v0.21.0：交给全局队列。页面不再自己持有下载器 ——
+    // 这样用户点完「下载」立刻返回首页 / 切到别的 App，下载照样继续
+    // （前台服务保活，见 DownloadForegroundService）。
+    final manager = DownloadManager.instance;
+    await manager.enqueue(pack);
 
-    _downloadSub = loader
-        .downloadPack(pack)
-        .listen(
-          (p) {
-            if (!mounted) return;
-            setState(() => _progress = p);
-          },
-          onError: (Object e) {
-            if (!mounted) return;
-            setState(() {
-              _downloading = false;
-            });
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('下载异常：$e')),
-            );
-          },
-          onDone: () async {
-            if (!mounted) return;
-            setState(() => _downloading = false);
-            await _refresh();
-            // 下载管线正常结束时 onDone 只代表「流关了」，还要看最后一张
-            // 快照是不是成功。失败/取消时也走 onDone，不能一律提示成功。
-            if (!mounted) return;
-            final last = _progress;
-            if (last != null && last.fatalError != null) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(last.fatalError!),
-                  action: SnackBarAction(
-                    label: '重试',
-                    onPressed: () => _startDownload(pack),
-                  ),
-                ),
-              );
-              return;
-            }
-
-            // ---- v0.6.0：真正执行「热切换到真实引擎」 ----
-            //
-            // 旧实现只弹一句「已切换到真实引擎」，实际什么也没做 ——
-            // 用户必须杀进程重开才能用上刚下的模型。
-            // 现在调 TranslationService.reloadEngines()：内部
-            // disposeAll → 重新注册 → 重新 switch，全程不重启 App。
-            await _reloadEnginesAfterDownload();
-          },
-        );
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('已加入下载队列：${pack.label}'),
+        duration: const Duration(seconds: 3),
+        action: SnackBarAction(
+          label: '查看',
+          onPressed: () => _openDownloadManager(),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
-  void _cancelDownload() {
-    _loader?.cancel();
+  /// 打开下载管理页
+  Future<void> _openDownloadManager() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const DownloadManagerScreen()),
+    );
+    if (mounted) await _refresh();
+  }
+
+  /// 取消某个包的下载（从卡片上点「取消」时用）
+  void _cancelDownload(ModelPack pack) {
+    DownloadManager.instance.cancel(pack.id);
+    if (mounted) setState(() {});
   }
 
   /// 下载完成后把引擎热切换成刚下好的真实引擎
@@ -466,8 +471,18 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         elevation: 0,
         title: const Text('模型管理'),
         actions: [
+          // 下载管理入口（v0.21.0）：队列 / 并发 / 后台 / 下载源都在这页
           IconButton(
-            onPressed: _loading || _downloading ? null : _refresh,
+            onPressed: _openDownloadManager,
+            icon: Badge(
+              isLabelVisible: _downloads.activeCount > 0,
+              label: Text('${_downloads.activeCount}'),
+              child: const Icon(Icons.downloading_rounded),
+            ),
+            tooltip: '下载管理',
+          ),
+          IconButton(
+            onPressed: _loading ? null : _refresh,
             icon: const Icon(Icons.refresh_rounded),
             tooltip: '重新检测',
           ),
@@ -982,79 +997,110 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 靠 packId 判断归属。不判断的话，下 ASR 时 VAD 卡片也会跳出进度条，
   /// 用户会以为两个在同时下。
   Widget _buildDownloadButton(ModelPack pack, {required Color accent}) {
-    final progress = _progress;
-    final isThisPack = progress != null && progress.packId == pack.id;
-    final running = _downloading && isThisPack;
+    // v0.21.0：改成「每个包各自一条队列任务」——
+    // 三张卡片可以同时点，不再互相阻塞（旧的 `_downloading` 是全局单例锁）。
+    final task = _downloads.taskOf(pack.id);
+    final running =
+        task != null && task.state == DownloadTaskState.running;
+    final queued = task != null && task.state == DownloadTaskState.queued;
+    final done = task != null && task.state == DownloadTaskState.completed;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (isThisPack && (_downloading || progress.isFinished)) ...[
-          _buildProgress(progress),
+        if (task != null) ...[
+          _buildTaskProgress(task),
           const SizedBox(height: 12),
         ],
         SizedBox(
           width: double.infinity,
           height: 46,
-          child: _downloading
-              ? OutlinedButton.icon(
-                  onPressed: _cancelDownload,
-                  icon: const Icon(Icons.stop_rounded, size: 18),
-                  label: Text(running ? '取消下载' : '先取消当前下载'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.orangeAccent,
-                    side: BorderSide(
-                      color: Colors.orangeAccent.withValues(alpha: 0.5),
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                )
-              : FilledButton.icon(
-                  onPressed: () => _startDownload(pack),
-                  icon: const Icon(Icons.download_rounded, size: 18),
-                  label: Text(
-                    isThisPack && progress.isCancelled
-                        ? '继续下载'
-                        : '下载并安装',
-                  ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: accent,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
+          child: _buildActionButton(
+            pack: pack,
+            accent: accent,
+            task: task,
+            running: running,
+            queued: queued,
+            done: done,
+          ),
         ),
       ],
     );
   }
 
-  /// 真实进度展示
-  ///
-  /// 三层信息，从「发生了什么」到「还要多久」逐级递进：
-  /// 1. 状态文本（正在下载 xxx / 已取消 / 完成）
-  /// 2. 字节数 + 百分比 + 速度 + 剩余时间
-  /// 3. 文件级进度（第 3/5 个）
-  ///
-  /// 1.06GB 的翻译权重在普通网络下要下十几分钟，只给一个百分比
-  /// 用户体验很差 —— 「还要多久」才是他真正关心的。
-  Widget _buildProgress(ModelDownloadProgress p) {
-    final failed = p.fatalError != null && !p.isCancelled;
-    final color = p.isSuccess
-        ? Colors.greenAccent
-        : (failed ? Colors.redAccent : Colors.blue);
+  Widget _buildActionButton({
+    required ModelPack pack,
+    required Color accent,
+    required DownloadTask? task,
+    required bool running,
+    required bool queued,
+    required bool done,
+  }) {
+    if (running || queued) {
+      return OutlinedButton.icon(
+        onPressed: () => _cancelDownload(pack),
+        icon: const Icon(Icons.pause_rounded, size: 18),
+        label: Text(queued ? '取消（排队中）' : '暂停下载'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: Colors.orangeAccent,
+          side: BorderSide(color: Colors.orangeAccent.withValues(alpha: 0.5)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    }
+    if (task != null && task.canResume) {
+      return OutlinedButton.icon(
+        onPressed: () => _downloads.resume(pack.id),
+        icon: const Icon(Icons.play_arrow_rounded, size: 18),
+        label: const Text('继续下载'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: accent,
+          side: BorderSide(color: accent.withValues(alpha: 0.5)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    }
+    return FilledButton.icon(
+      onPressed: () => _startDownload(pack),
+      icon: Icon(
+        done ? Icons.refresh_rounded : Icons.download_rounded,
+        size: 18,
+      ),
+      label: Text(done ? '重新下载' : '下载并安装'),
+      style: FilledButton.styleFrom(
+        backgroundColor: accent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
+  }
 
-    final speed = p.speedLabel;
-    final remaining = p.remainingLabel;
-    // 右下角那一行：`已下载 / 总计 · 3.4MB/s · 约 4 分 12 秒`
-    final metaParts = <String>[
-      '${p.downloadedLabel} / ${p.totalLabel}',
-      if (speed.isNotEmpty) speed,
-      if (remaining.isNotEmpty) remaining,
+  /// 队列任务进度（替代旧的 ModelDownloadProgress 渲染）
+  Widget _buildTaskProgress(DownloadTask task) {
+    final accent = switch (task.state) {
+      DownloadTaskState.completed => Colors.greenAccent,
+      DownloadTaskState.failed => Colors.redAccent,
+      DownloadTaskState.cancelled => Colors.orangeAccent,
+      DownloadTaskState.running => Colors.blue,
+      DownloadTaskState.queued => Colors.grey,
+    };
+    final statusText = switch (task.state) {
+      DownloadTaskState.queued => '排队中…',
+      DownloadTaskState.running => '正在下载 ${task.currentFileName ?? ''}'.trim(),
+      DownloadTaskState.completed => '全部完成并通过校验',
+      DownloadTaskState.failed => '下载失败',
+      DownloadTaskState.cancelled => '已暂停（已下载部分会保留）',
+    };
+    final meta = <String>[
+      task.sizeLine,
+      if (task.speedLabel.isNotEmpty) task.speedLabel,
+      if (task.remainingLabel.isNotEmpty) task.remainingLabel,
     ];
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1062,13 +1108,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           children: [
             Expanded(
               child: Text(
-                p.isCancelled
-                    ? '已取消（已下载部分会保留）'
-                    : (p.isFinished
-                        ? (p.isSuccess ? '全部完成并通过校验' : '下载未完成')
-                        : '正在下载 ${p.currentFileName ?? ''}'),
+                statusText,
                 style: TextStyle(
-                  color: color,
+                  color: accent,
                   fontSize: 11,
                   fontWeight: FontWeight.w500,
                 ),
@@ -1076,12 +1118,10 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            // 百分比放最右：进度条动的时候这个数字一起跳，
-            // 视觉上确认「真的在下载」而不是卡住了
             Text(
-              '${p.percent}%',
+              '${task.percent}%',
               style: TextStyle(
-                color: color,
+                color: accent,
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
                 fontFeatures: const [FontFeature.tabularFigures()],
@@ -1093,43 +1133,40 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         ClipRRect(
           borderRadius: BorderRadius.circular(4),
           child: LinearProgressIndicator(
-            // 已结束但没有成功时（取消 / 失败），value 停在原地会让人以为
-            // 还在跑。这里用 min(1.0) 保持原样更好 —— 停在哪就是哪，
-            // 配合上面的「已取消」文案，语义是清楚的。
-            value: p.fraction,
+            value: task.fraction,
             minHeight: 6,
             backgroundColor: const Color(0xFF2A2A2A),
-            valueColor: AlwaysStoppedAnimation<Color>(color),
+            valueColor: AlwaysStoppedAnimation<Color>(accent),
           ),
         ),
         const SizedBox(height: 6),
-        // 速度 / 剩余时间 / 文件序号，一行放不下就换行
         Wrap(
           spacing: 10,
           runSpacing: 2,
-          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              metaParts.join(' · '),
+              meta.join(' · '),
               style: TextStyle(
                 color: Colors.grey[500],
                 fontSize: 10,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
-            if (p.fileCount > 0)
+            if (task.fileCount > 0 && task.state == DownloadTaskState.running)
               Text(
-                '文件 ${p.fileIndex}/${p.fileCount}',
+                '文件 ${task.fileIndex}/${task.fileCount}',
                 style: TextStyle(color: Colors.grey[700], fontSize: 10),
               ),
           ],
         ),
-        if (p.fatalError != null) ...[
+        if (task.error != null) ...[
           const SizedBox(height: 6),
           Text(
-            p.fatalError!,
+            task.error!,
             style: TextStyle(
-              color: failed ? Colors.redAccent : Colors.grey[500],
+              color: task.state == DownloadTaskState.failed
+                  ? Colors.redAccent
+                  : Colors.grey[500],
               fontSize: 10,
               height: 1.5,
             ),

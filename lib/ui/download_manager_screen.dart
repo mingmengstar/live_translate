@@ -1,0 +1,420 @@
+/// 下载管理页（v0.21.0）
+///
+/// 用户诉求原文：「做一个下载管理，就是想要什么，它可以同时下载，然后后台下载」。
+///
+/// 这一页就是那个「下载管理」：
+/// - **队列**：每个包一行，带真实字节进度、速度、剩余时间；
+/// - **并发**：最多 2 个包同时下（其余排队），不再「一次只能下一个」；
+/// - **后台**：页面只是订阅者，返回 / 切 App / 锁屏都不影响下载
+///   （前台服务保活，见 `DownloadForegroundService`）；
+/// - **断点续传**：取消 / 失败的任务保留 `.part`，点「继续」接着下；
+/// - **下载源**：官方 / 自动 / 优先镜像 三档，专门解决
+///   `Failed host lookup: 'huggingface.co'` 这类 DNS 被掐的网络。
+library live_translate.ui.download_manager_screen;
+
+import 'package:flutter/material.dart';
+
+import 'package:live_translate/core/model/download_manager.dart';
+import 'package:live_translate/core/model/model_mirror.dart';
+import 'package:live_translate/core/service/app_settings.dart';
+
+class DownloadManagerScreen extends StatefulWidget {
+  const DownloadManagerScreen({super.key});
+
+  @override
+  State<DownloadManagerScreen> createState() => _DownloadManagerScreenState();
+}
+
+class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
+  DownloadMirrorMode _mirror = AppSettingsStore.instance.downloadMirror;
+
+  @override
+  void initState() {
+    super.initState();
+    DownloadManager.instance.load();
+    _restoreMirror();
+  }
+
+  /// 冷启动直接进本页时，AppSettingsStore 可能还没 load 过 ——
+  /// 那样读到的是默认值，用户上次选的「优先镜像」会被吞掉。
+  Future<void> _restoreMirror() async {
+    await AppSettingsStore.instance.load();
+    if (!mounted) return;
+    setState(() => _mirror = AppSettingsStore.instance.downloadMirror);
+    DownloadManager.instance.setMirrorMode(_mirror);
+  }
+
+  Future<void> _setMirror(DownloadMirrorMode mode) async {
+    setState(() => _mirror = mode);
+    await AppSettingsStore.instance.saveDownloadMirror(mode);
+    DownloadManager.instance.setMirrorMode(mode);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF1E1E1E),
+        elevation: 0,
+        title: const Text('下载管理'),
+        actions: [
+          ListenableBuilder(
+            listenable: DownloadManager.instance,
+            builder: (context, _) {
+              final manager = DownloadManager.instance;
+              if (manager.tasks.isEmpty) return const SizedBox.shrink();
+              return TextButton(
+                onPressed: () => manager.clearFinished(),
+                child: Text(
+                  '清理已完成',
+                  style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: ListenableBuilder(
+          listenable: DownloadManager.instance,
+          builder: (context, _) {
+            final manager = DownloadManager.instance;
+            final tasks = manager.tasks;
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _buildSummaryCard(manager),
+                const SizedBox(height: 14),
+                _buildMirrorCard(),
+                const SizedBox(height: 14),
+                if (tasks.isEmpty)
+                  _buildEmptyCard()
+                else
+                  ...tasks.map(_buildTaskCard),
+                const SizedBox(height: 20),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 顶部概览：一句话说清「现在在干什么」
+  Widget _buildSummaryCard(DownloadManager manager) {
+    final running = manager.tasks
+        .where((t) => t.state == DownloadTaskState.running)
+        .length;
+    final queued =
+        manager.tasks.where((t) => t.state == DownloadTaskState.queued).length;
+    final String title;
+    final String subtitle;
+    final Color accent;
+    if (running > 0) {
+      accent = Colors.blue;
+      title = '正在下载 $running 个任务';
+      subtitle = queued > 0
+          ? '另有 $queued 个排队中。可以切到别的 App 或锁屏，下载会在后台继续。'
+          : '可以切到别的 App 或锁屏，下载会在后台继续。';
+    } else if (queued > 0) {
+      accent = Colors.blue;
+      title = '$queued 个任务排队中';
+      subtitle = '马上开始';
+    } else if (manager.tasks.any((t) => t.state == DownloadTaskState.completed)) {
+      accent = Colors.greenAccent;
+      title = '下载已完成';
+      subtitle = '模型文件已就位，可以回到「模型管理」切换引擎。';
+    } else {
+      accent = Colors.grey;
+      title = '当前没有下载任务';
+      subtitle = '去「模型管理」选择要下载的模型，下载会出现在这里。';
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.3)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.download_rounded, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subtitle,
+            style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 下载源选择（解决 huggingface.co DNS 被掐）
+  Widget _buildMirrorCard() {
+    const modes = [
+      (DownloadMirrorMode.auto, '自动', '先用官方源，失败自动换镜像'),
+      (DownloadMirrorMode.mirrorFirst, '优先镜像', '直接走 hf-mirror.com，适合官方源打不开'),
+      (DownloadMirrorMode.officialOnly, '只用官方', '不换镜像，排查问题时用'),
+    ];
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.public_rounded, size: 18, color: Colors.tealAccent),
+              const SizedBox(width: 8),
+              const Text(
+                '下载源',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '模型都托管在 huggingface.co。如果你的网络解析不了这个域名，'
+            '选「优先镜像」即可走 hf-mirror.com。',
+            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: modes.map((m) {
+              final selected = m.$1 == _mirror;
+              return ChoiceChip(
+                label: Text(
+                  m.$2,
+                  style: TextStyle(
+                    color: selected ? Colors.white : Colors.grey[300],
+                    fontSize: 12,
+                  ),
+                ),
+                selected: selected,
+                onSelected: (_) => _setMirror(m.$1),
+                selectedColor: Colors.teal.withValues(alpha: 0.35),
+                backgroundColor: const Color(0xFF2A2A2A),
+                side: BorderSide(
+                  color: selected ? Colors.tealAccent : Colors.white10,
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            modes.firstWhere((m) => m.$1 == _mirror).$3,
+            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyCard() {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        children: [
+          Icon(Icons.inbox_rounded, size: 36, color: Colors.grey[700]),
+          const SizedBox(height: 10),
+          Text(
+            '还没有下载任务',
+            style: TextStyle(color: Colors.grey[500], fontSize: 13),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '在「模型管理」点任意「下载并安装」后，任务会出现在这里，\n'
+            '并且支持同时下载、后台下载、断点续传。',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey[700], fontSize: 11, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTaskCard(DownloadTask task) {
+    final accent = switch (task.state) {
+      DownloadTaskState.completed => Colors.greenAccent,
+      DownloadTaskState.failed => Colors.redAccent,
+      DownloadTaskState.cancelled => Colors.orangeAccent,
+      DownloadTaskState.running => Colors.blue,
+      DownloadTaskState.queued => Colors.grey,
+    };
+    final manager = DownloadManager.instance;
+    final statusText = switch (task.state) {
+      DownloadTaskState.queued => '排队中',
+      DownloadTaskState.running =>
+        '正在下载 ${task.currentFileName ?? ''}'.trim(),
+      DownloadTaskState.completed => '已完成',
+      DownloadTaskState.failed => '下载失败',
+      DownloadTaskState.cancelled => '已暂停（已下载部分会保留）',
+    };
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: accent.withValues(alpha: 0.28)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  task.label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                '${task.percent}%',
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            statusText,
+            style: TextStyle(color: accent, fontSize: 11),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: task.fraction,
+              minHeight: 6,
+              backgroundColor: const Color(0xFF2A2A2A),
+              valueColor: AlwaysStoppedAnimation<Color>(accent),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 10,
+            runSpacing: 2,
+            children: [
+              Text(
+                task.sizeLine,
+                style: TextStyle(
+                  color: Colors.grey[500],
+                  fontSize: 10,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (task.speedLabel.isNotEmpty)
+                Text(
+                  task.speedLabel,
+                  style: TextStyle(color: Colors.grey[500], fontSize: 10),
+                ),
+              if (task.remainingLabel.isNotEmpty)
+                Text(
+                  task.remainingLabel,
+                  style: TextStyle(color: Colors.grey[500], fontSize: 10),
+                ),
+              if (task.fileCount > 0 && task.state == DownloadTaskState.running)
+                Text(
+                  '文件 ${task.fileIndex}/${task.fileCount}',
+                  style: TextStyle(color: Colors.grey[700], fontSize: 10),
+                ),
+            ],
+          ),
+          if (task.error != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              task.error!,
+              style: TextStyle(
+                color: task.state == DownloadTaskState.failed
+                    ? Colors.redAccent
+                    : Colors.grey[500],
+                fontSize: 10,
+                height: 1.5,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (task.state == DownloadTaskState.running ||
+                  task.state == DownloadTaskState.queued)
+                OutlinedButton.icon(
+                  onPressed: () => manager.cancel(task.packId),
+                  icon: const Icon(Icons.pause_rounded, size: 16),
+                  label: const Text('暂停', style: TextStyle(fontSize: 12)),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.orangeAccent,
+                    side: BorderSide(
+                      color: Colors.orangeAccent.withValues(alpha: 0.4),
+                    ),
+                  ),
+                ),
+              if (task.canResume)
+                FilledButton.icon(
+                  onPressed: () => manager.resume(task.packId),
+                  icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                  label: const Text('继续', style: TextStyle(fontSize: 12)),
+                  style: FilledButton.styleFrom(backgroundColor: Colors.blue),
+                ),
+              const SizedBox(width: 8),
+              if (task.state == DownloadTaskState.completed ||
+                  task.canResume)
+                TextButton(
+                  onPressed: () => manager.remove(task.packId),
+                  child: Text(
+                    '移除',
+                    style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

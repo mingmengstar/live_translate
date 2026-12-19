@@ -5,13 +5,14 @@
 /// - 模型状态（缺失 / 已就绪）与「导入模型」入口
 /// - 「进入翻译控制台」主入口（MainScreen 作为二级页）
 library live_translate.ui.home_screen;
-
+import 'dart:async' show unawaited;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-
+import 'package:live_translate/core/model/download_manager.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/ui/download_manager_screen.dart';
 import 'package:live_translate/ui/main_screen.dart';
 import 'package:live_translate/ui/model_import_screen.dart';
 
@@ -30,6 +31,38 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _refreshModelStatus();
+    // v0.21.0：下载在后台跑完之后，用户可能正停在首页。
+    // 这里监听队列：一有「待热切换」标记就刷新模型状态并切换引擎，
+    // 不用等用户自己回到「模型管理」页。
+    _downloads.addListener(_onDownloadsChanged);
+    unawaited(_downloads.load());
+  }
+
+  final DownloadManager _downloads = DownloadManager.instance;
+
+  void _onDownloadsChanged() {
+    if (!mounted) return;
+    // 首屏要显示「下载中 N」入口，队列一变就得重建
+    setState(() {});
+    if (!_downloads.consumeReloadPending()) return;
+    unawaited(_handleDownloadFinished());
+  }
+
+  Future<void> _handleDownloadFinished() async {
+    await _refreshModelStatus();
+    if (!mounted) return;
+    final service = context.read<TranslationService>();
+    try {
+      await service.reloadEngines();
+    } catch (e) {
+      debugPrint('[HomeScreen] reloadEngines after download failed: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _downloads.removeListener(_onDownloadsChanged);
+    super.dispose();
   }
 
   Future<void> _refreshModelStatus() async {
@@ -52,6 +85,14 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openModelImport() async {
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const ModelImportScreen()),
+    );
+    if (mounted) await _refreshModelStatus();
+  }
+
+  /// 打开下载管理页（v0.21.0）
+  Future<void> _openDownloadManager() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const DownloadManagerScreen()),
     );
     if (mounted) await _refreshModelStatus();
   }
@@ -458,14 +499,35 @@ class _HomeScreenState extends State<HomeScreen> {
     return _buildCard(
       title: '模型状态',
       icon: Icons.inventory_2_rounded,
-      trailing: TextButton(
-        onPressed: _openModelImport,
-        style: TextButton.styleFrom(
-          foregroundColor: Colors.blue[300],
-          textStyle: const TextStyle(fontSize: 12),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-        ),
-        child: const Text('导入模型'),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // 有下载任务时才出现「下载管理」入口（v0.21.0）：
+          // 用户点完下载就返回首页，这里是回到进度最自然的路径。
+          if (_downloads.tasks.isNotEmpty)
+            TextButton(
+              onPressed: _openDownloadManager,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.tealAccent,
+                textStyle: const TextStyle(fontSize: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                _downloads.isDownloading
+                    ? '下载中 ${_downloads.activeCount}'
+                    : '下载管理',
+              ),
+            ),
+          TextButton(
+            onPressed: _openModelImport,
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.blue[300],
+              textStyle: const TextStyle(fontSize: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text('导入模型'),
+          ),
+        ],
       ),
       child: Row(
         children: [

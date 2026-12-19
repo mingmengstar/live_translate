@@ -39,6 +39,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'model_catalog.dart';
+import 'model_mirror.dart';
 import 'model_storage.dart';
 
 /// 单个文件下载状态
@@ -228,9 +229,16 @@ class ModelLoader {
     ModelStorage? storage,
     HttpClient? httpClient,
     this.maxRetries = 2,
+    this.mirrorMode = DownloadMirrorMode.auto,
   })  : _storage = storage ?? ModelStorage.instance,
         _ownsHttpClient = httpClient == null,
         _httpClient = httpClient ?? _createClient();
+
+  /// 下载源策略（v0.21.0）
+  ///
+  /// 默认为 [DownloadMirrorMode.auto]：先官方源、失败自动换镜像。
+  /// 用户可在「下载管理 → 下载源」里切到「优先镜像」。
+  final DownloadMirrorMode mirrorMode;
 
   /// 连接超时：移动网络切换 / 弱网时，不设超时会一直挂着，
   /// 用户看到的就是「进度条永远停在同一个数」。
@@ -537,6 +545,43 @@ class ModelLoader {
     required File target,
     required void Function(int bytes) onProgress,
   }) async {
+    // v0.21.0：按候选源依次尝试（官方源 → 镜像源）
+    //
+    // 真机事实：部分网络把 huggingface.co 的 DNS 直接掐掉，
+    // 旧实现只会把 SocketException 原样抛给界面，用户下不了任何模型。
+    // 这里在「同一个文件」上换源，不重复写盘：换源失败不影响 .part，
+    // 因为只有真的收到 200/206 才会动文件。
+    final candidates = ModelMirror.candidatesFor(
+      file.url,
+      mode: mirrorMode,
+    );
+    Object? lastError;
+    for (var i = 0; i < candidates.length; i++) {
+      try {
+        await _downloadOneFrom(
+          file: file,
+          target: target,
+          onProgress: onProgress,
+          url: candidates[i],
+        );
+        return;
+      } catch (e) {
+        lastError = e;
+        // 取消不是「源坏了」，换源没有意义，直接把取消抛出去
+        if (_cancelled) rethrow;
+      }
+    }
+    throw ModelDownloadException(
+      ModelMirror.explain(lastError),
+    );
+  }
+
+  Future<void> _downloadOneFrom({
+    required RemoteModelFile file,
+    required File target,
+    required void Function(int bytes) onProgress,
+    required String url,
+  }) async {
     final part = File('${target.path}.part');
     var existing = 0;
     if (await part.exists()) {
@@ -557,7 +602,7 @@ class ModelLoader {
 
     onProgress(existing);
 
-    final request = await _httpClient.getUrl(Uri.parse(file.url));
+    final request = await _httpClient.getUrl(Uri.parse(url));
     request.headers.set(HttpHeaders.userAgentHeader, 'live-translate/1.0');
     // 显式声明不压缩：Range 请求必须按「文件字节」算偏移，
     // 中间套一层 gzip 会让 Content-Range 与实际字节错位。
@@ -577,14 +622,24 @@ class ModelLoader {
         // 偏移对不上：宁可整份重下，也不要写出一段错位的垃圾。
         await response.drain<void>();
         await _safeDelete(part);
-        await _downloadOne(file: file, target: target, onProgress: onProgress);
+        await _downloadOneFrom(
+          file: file,
+          target: target,
+          onProgress: onProgress,
+          url: url,
+        );
         return;
       }
     } else if (response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
       // 416：`.part` 已经不可用（服务端文件换了 / 大小声明过期）
       await response.drain<void>();
       await _safeDelete(part);
-      await _downloadOne(file: file, target: target, onProgress: onProgress);
+      await _downloadOneFrom(
+        file: file,
+        target: target,
+        onProgress: onProgress,
+        url: url,
+      );
       return;
     } else if (response.statusCode == HttpStatus.ok) {
       // 服务端不支持 Range（或本来就没请求），只能从头写

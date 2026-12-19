@@ -74,6 +74,9 @@ void main() {
         'mtAcceleration',
         // v0.20.0：多 ASR 引擎可切换，选中的引擎 id 必须落盘
         'asrEngine',
+        // v0.21.0：下载源策略（官方 / 自动 / 优先镜像）也要记住，
+        // 否则 DNS 不通的网络每次都要重新切一次
+        'downloadMirror',
       }, reason: '键名是磁盘格式的一部分，改动必须配迁移逻辑');
     });
   });
