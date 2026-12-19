@@ -11,6 +11,7 @@ export 'engine_manager.dart';
 
 // 真实引擎（需要模型文件）
 export 'sherpa_asr.dart';
+export 'sherpa_offline_asr.dart';
 export 'llama_mt.dart';
 
 // 注意：Mock 实现（mock_asr.dart / mock_mt.dart）**不在这里导出**。

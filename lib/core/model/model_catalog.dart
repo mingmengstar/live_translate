@@ -91,11 +91,114 @@ enum ModelFileRole {
   /// 识别词表
   asrTokens,
 
+  /// 单文件识别模型（SenseVoice / Paraformer / WeNet CTC 都是一个大 onnx）
+  asrModel,
+
   /// 语音活动检测
   vad,
 
   /// 机器翻译权重
   mt,
+}
+
+/// ASR 引擎家族 —— 决定 sherpa-onnx 内部用哪个 recognizer 实现
+///
+/// ## 为什么「引擎」要落到「家族」而不是名字
+///
+/// 用户截图里列的是 Sherpa-ONNX / Vosk / whisper.cpp / FunASR / WeNet 五个
+/// 名字，但真正决定行为的是 sherpa-onnx 里的模型家族：
+///
+/// | 家族 | recognizer | 是否流式 | 说明 |
+/// |---|---|---|---|
+/// | [streamingZipformer] | `OnlineRecognizer` | 是 | 逐帧出字，现网在用 |
+/// | [senseVoice] | `OfflineRecognizer` | 否 | FunASR 系，中英日韩粤 |
+/// | [whisper] | `OfflineRecognizer` | 否 | OpenAI Whisper，多语种 |
+/// | [paraformer] | `OfflineRecognizer` | 否 | FunASR 系，中文最强 |
+/// | [wenetCtc] | `OfflineRecognizer` | 否 | WeNet CTC，中英粤 |
+///
+/// 离线家族的共同代价：**必须先攒够一段音频再解码**，做不到逐帧出字，
+/// 所以由 `SherpaOfflineASREngine` 用「能量静音切句 + 定时半句解码」模拟
+/// 流式（见 `lib/core/engine/sherpa_offline_asr_worker.dart`）。
+enum AsrEngineFamily {
+  /// 流式 zipformer2 transducer（逐帧出字，现网默认）
+  streamingZipformer,
+
+  /// SenseVoice（FunASR 系，离线）
+  senseVoice,
+
+  /// Whisper（离线）
+  whisper,
+
+  /// Paraformer（FunASR 系，离线）
+  paraformer,
+
+  /// WeNet CTC（离线）
+  wenetCtc,
+}
+
+/// 一个可下载、可切换的 ASR 引擎规格
+///
+/// `engineId` 必须与 `EngineManager` 注册的工厂 id 一致 —— 下载页选的是它，
+/// 切换时传的也是它，两边不一致就会出现「选了但切不过去」。
+class AsrEngineSpec {
+  const AsrEngineSpec({
+    required this.engineId,
+    required this.label,
+    required this.description,
+    required this.family,
+    required this.files,
+    required this.modelType,
+    this.languages = const ['zh', 'en', 'ja'],
+    this.numThreads = 2,
+    this.unavailableReason,
+  });
+
+  /// 稳定标识（持久化 / EngineManager 注册用）
+  final String engineId;
+
+  /// 界面显示名
+  final String label;
+
+  /// 一句话说明（语种覆盖 / 体积 / 取舍）
+  final String description;
+
+  /// 用 sherpa-onnx 的哪个 recognizer 家族
+  ///
+  /// 为 null 表示「还没接入」（需要额外原生库），此时 [unavailableReason]
+  /// 必须给出原因，界面会把它灰掉而不是假装能下。
+  final AsrEngineFamily? family;
+
+  /// 该引擎需要的模型文件（离线家族是 2~3 个，流式是四件套）
+  final List<RemoteModelFile> files;
+
+  /// 传给 sherpa-onnx 的 `modelType`
+  ///
+  /// 取值必须是原生库真正认识的字符串，写错不会报错只会加载失败：
+  /// `zipformer2` / `sense_voice` / `whisper` / `paraformer` / `wenet_ctc`。
+  final String modelType;
+
+  /// 覆盖语种代码
+  final List<String> languages;
+
+  /// 推理线程数
+  final int numThreads;
+
+  /// 不可用原因（仅当 [family] 为 null）
+  final String? unavailableReason;
+
+  bool get isAvailable => family != null && unavailableReason == null;
+
+  int get totalBytes => files.fold(0, (sum, f) => sum + f.sizeBytes);
+
+  String get totalSizeLabel => RemoteModelFile.humanSize(totalBytes);
+
+  /// 按角色取文件（取不到返回 null）
+  RemoteModelFile? fileForRole(ModelFileRole role) {
+    for (final f in files) {
+      if (f.role == role) return f;
+    }
+    return null;
+  }
 }
 
 /// 一组可直接「一键下载」的模型组合
@@ -524,6 +627,207 @@ class ModelCatalog {
 
   static List<RemoteModelFile> asrFilesFor(AsrModelVariant variant) =>
       _asrVariants[variant] ?? const [];
+
+  // ---------------------------------------------------------------------------
+  // ASR 引擎清单（v0.20.0：多引擎可自由下载 / 切换）
+  //
+  // 每个引擎 = 一套 sherpa-onnx 里的 recognizer 家族 + 它需要的权重文件。
+  // 文件名一律带 `model-` / `tokens-` 前缀，**绝不**用 `encoder-` / `decoder-`，
+  // 否则 `ModelStorage.matchRole` 会把 whisper 的 encoder 当成流式引擎的
+  // encoder（两套权重结构完全不同，加载必炸）。
+  // ---------------------------------------------------------------------------
+
+  /// 流式引擎 id（必须与 `SherpaASREngine.kEngineId` 一致，有测试守护）
+  static const String streamingEngineId = 'sherpa_asr';
+
+  /// SenseVoice（FunASR 系，离线）
+  static const AsrEngineSpec senseVoiceEngine = AsrEngineSpec(
+    engineId: 'sherpa_sensevoice',
+    label: 'SenseVoice · FunASR',
+    description: '中/英/日/韩/粤，自带标点，约 229MB。离线整句识别：攒够一小段才出字。',
+    family: AsrEngineFamily.senseVoice,
+    modelType: 'sense_voice',
+    files: [
+      RemoteModelFile(
+        fileName: 'model-sensevoice-int8.onnx',
+        url: 'https://huggingface.co/csukuangfj/'
+            'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/'
+            'resolve/main/model.int8.onnx',
+        sizeBytes: 239233841,
+        role: ModelFileRole.asrModel,
+      ),
+      RemoteModelFile(
+        fileName: 'tokens-sensevoice.txt',
+        url: 'https://huggingface.co/csukuangfj/'
+            'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/'
+            'resolve/main/tokens.txt',
+        sizeBytes: 315894,
+        role: ModelFileRole.asrTokens,
+      ),
+    ],
+  );
+
+  /// Whisper tiny（离线，多语种）
+  static const AsrEngineSpec whisperEngine = AsrEngineSpec(
+    engineId: 'sherpa_whisper',
+    label: 'Whisper tiny · sherpa-onnx',
+    description: '中/英/日等 99 语种，约 99MB。离线整句识别，抗噪好，但首字比流式慢。',
+    family: AsrEngineFamily.whisper,
+    modelType: 'whisper',
+    files: [
+      RemoteModelFile(
+        fileName: 'model-whisper-tiny-encoder.onnx',
+        url: 'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/'
+            'resolve/main/tiny-encoder.int8.onnx',
+        sizeBytes: 12937772,
+        role: ModelFileRole.asrEncoder,
+      ),
+      RemoteModelFile(
+        fileName: 'model-whisper-tiny-decoder.onnx',
+        url: 'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/'
+            'resolve/main/tiny-decoder.int8.onnx',
+        sizeBytes: 89855401,
+        role: ModelFileRole.asrDecoder,
+      ),
+      RemoteModelFile(
+        fileName: 'tokens-whisper-tiny.txt',
+        url: 'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/'
+            'resolve/main/tiny-tokens.txt',
+        sizeBytes: 816730,
+        role: ModelFileRole.asrTokens,
+      ),
+    ],
+  );
+
+  /// Paraformer（FunASR 系，中文最强）
+  static const AsrEngineSpec paraformerEngine = AsrEngineSpec(
+    engineId: 'sherpa_paraformer',
+    label: 'Paraformer · FunASR',
+    description: '中文（含英文词），约 232MB。中文准确率最高的一档，离线整句识别。',
+    family: AsrEngineFamily.paraformer,
+    modelType: 'paraformer',
+    languages: ['zh', 'en'],
+    files: [
+      RemoteModelFile(
+        fileName: 'model-paraformer-zh-int8.onnx',
+        url: 'https://huggingface.co/csukuangfj/'
+            'sherpa-onnx-paraformer-zh-2023-09-14/resolve/main/'
+            'model.int8.onnx',
+        sizeBytes: 243371218,
+        role: ModelFileRole.asrModel,
+      ),
+      RemoteModelFile(
+        fileName: 'tokens-paraformer-zh.txt',
+        url: 'https://huggingface.co/csukuangfj/'
+            'sherpa-onnx-paraformer-zh-2023-09-14/resolve/main/tokens.txt',
+        sizeBytes: 75756,
+        role: ModelFileRole.asrTokens,
+      ),
+    ],
+  );
+
+  /// WeNet CTC（中英粤）
+  static const AsrEngineSpec wenetEngine = AsrEngineSpec(
+    engineId: 'sherpa_wenet',
+    label: 'WeNet CTC',
+    description: '中/英/粤，约 129MB。CTC 结构轻、解码快，离线整句识别。',
+    family: AsrEngineFamily.wenetCtc,
+    modelType: 'wenet_ctc',
+    languages: ['zh', 'en'],
+    files: [
+      RemoteModelFile(
+        fileName: 'model-wenet-zh-en-int8.onnx',
+        url: 'https://huggingface.co/csukuangfj/'
+            'sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-'
+            'cantonese-int8-2025-09-10/resolve/main/model.int8.onnx',
+        sizeBytes: 134698500,
+        role: ModelFileRole.asrModel,
+      ),
+      RemoteModelFile(
+        fileName: 'tokens-wenet-zh-en.txt',
+        url: 'https://huggingface.co/csukuangfj/'
+            'sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-'
+            'cantonese-int8-2025-09-10/resolve/main/tokens.txt',
+        sizeBytes: 85361,
+        role: ModelFileRole.asrTokens,
+      ),
+    ],
+  );
+
+  /// Vosk（**未接入**：APK 里没有 libvosk）
+  static const AsrEngineSpec voskEngine = AsrEngineSpec(
+    engineId: 'vosk_asr',
+    label: 'Vosk',
+    description: '需要额外的 libvosk 原生库，当前 APK 未打包，选了也切不过去。',
+    family: null,
+    modelType: '',
+    files: [],
+    unavailableReason: 'APK 未内置 libvosk 原生库，需先引入依赖并重新构建才能启用',
+  );
+
+  /// whisper.cpp（**未接入**：APK 里没有 whisper.cpp 原生库）
+  static const AsrEngineSpec whisperCppEngine = AsrEngineSpec(
+    engineId: 'whisper_cpp_asr',
+    label: 'whisper.cpp',
+    description: '需要额外的 whisper.cpp 原生库，当前 APK 未打包。',
+    family: null,
+    modelType: '',
+    files: [],
+    unavailableReason:
+        'APK 未内置 whisper.cpp 原生库；权重同为 whisper 系列，'
+        '请改用上面的「Whisper tiny · sherpa-onnx」',
+  );
+
+  /// 全部可选 ASR 引擎（下载页按这个顺序展示）
+  ///
+  /// 流式引擎的权重随「识别语种」变，所以它的 spec 由
+  /// [streamingEngineSpec] 动态生成，这里只放固定权重的那几个。
+  static const List<AsrEngineSpec> engineSpecs = [
+    senseVoiceEngine,
+    whisperEngine,
+    paraformerEngine,
+    wenetEngine,
+    voskEngine,
+    whisperCppEngine,
+  ];
+
+  /// 流式引擎的 spec（权重取当前语种变体）
+  static AsrEngineSpec streamingEngineSpec({
+    AsrModelVariant variant = AsrModelVariant.zhEn,
+  }) {
+    return AsrEngineSpec(
+      engineId: streamingEngineId,
+      label: 'Sherpa-ONNX 流式（zipformer）',
+      description:
+          '${asrVariantLabels[variant] ?? ''} · ${asrVariantDetails[variant] ?? ''}'
+          '\n逐帧出字，延迟最低（现网默认）。',
+      family: AsrEngineFamily.streamingZipformer,
+      modelType: 'zipformer2',
+      files: asrFilesFor(variant),
+    );
+  }
+
+  /// 某个引擎的可下载包
+  ///
+  /// packId 带 `asr-engine-` 前缀：与「按语种下载」的 `asr-only-*` 区分，
+  /// 否则两边的断点续传 `.part` 归属会串（和 v1.1.0 加 `asr-only-` 同一个原因）。
+  static ModelPack engineOnlyPack(AsrEngineSpec spec) {
+    return ModelPack(
+      id: 'asr-engine-${spec.engineId}-${spec.files.length}',
+      label: spec.label,
+      description: spec.description,
+      files: spec.files,
+    );
+  }
+
+  /// 按引擎 id 取 spec（未知 id 返回 null，由调用方决定降级）
+  static AsrEngineSpec? engineSpecById(String? engineId) {
+    if (engineId == null || engineId.isEmpty) return null;
+    for (final spec in engineSpecs) {
+      if (spec.engineId == engineId) return spec;
+    }
+    return null;
+  }
 
   /// VAD 后端枚举名 → 清单里对应的可下载文件
   ///

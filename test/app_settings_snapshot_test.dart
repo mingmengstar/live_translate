@@ -72,6 +72,8 @@ void main() {
         'withVad',
         'vadBackend',
         'mtAcceleration',
+        // v0.20.0：多 ASR 引擎可切换，选中的引擎 id 必须落盘
+        'asrEngine',
       }, reason: '键名是磁盘格式的一部分，改动必须配迁移逻辑');
     });
   });

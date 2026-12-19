@@ -452,10 +452,7 @@ class TranslationService extends ChangeNotifier {
 
     // 重新注册（disposeAll 只清实例，工厂表其实还在，这里显式重注册
     // 保证「从没 initialize 过」的路径也能用）
-    _engineManager.registerASREngine(
-      SherpaASREngine.kEngineId,
-      () => SherpaASREngine(),
-    );
+    _registerASREngines();
     _engineManager.registerMTEngine(
       LlamaMTEngine.kEngineId,
       () => LlamaMTEngine(),
@@ -479,7 +476,7 @@ class TranslationService extends ChangeNotifier {
       if (status.hasError) {
         engineNote = '模型检测失败：${status.error}';
       } else {
-        asrReady = status.asrReady;
+        asrReady = await _isSelectedAsrReady(status);
         mtReady = status.mtReady;
         if (asrReady && mtReady) {
           engineNote = '模型齐全，正在加载真实引擎';
@@ -504,12 +501,10 @@ class TranslationService extends ChangeNotifier {
     var mtOk = false;
 
     if (asrReady) {
-      asrOk = await _engineManager.switchASREngine(
-        engineId: SherpaASREngine.kEngineId,
-        config: {'language': _asrLanguage},
-      );
+      asrOk = await _selectASREngine();
       if (!asrOk) {
-        final reason = _summarizeReason(_engineManager.lastASRError);
+        final reason =
+            _lastAsrSwitchNote ?? _summarizeReason(_engineManager.lastASRError);
         engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
       }
     }
@@ -595,6 +590,84 @@ class TranslationService extends ChangeNotifier {
   /// 当前 MT 提示词模板（供 reloadEngines 传给引擎）
   String get _currentMtPromptStyleName =>
       ModelCatalog.mtSpec(_mtModelVariant).promptStyle.name;
+
+  // ---------------------------------------------------------------------------
+  // ASR 多引擎（v0.20.0）
+  // ---------------------------------------------------------------------------
+
+  /// 注册全部 ASR 引擎工厂
+  ///
+  /// 流式一个 + 离线若干。**只在 spec.isAvailable 时才注册** ——
+  /// 未接入的引擎（Vosk / whisper.cpp，APK 里没有对应原生库）注册了也必然
+  /// 初始化失败，列进选择器只会让用户以为「能切」，切过去又报错。
+  void _registerASREngines() {
+    _engineManager.registerASREngine(
+      SherpaASREngine.kEngineId,
+      () => SherpaASREngine(),
+    );
+    for (final spec in ModelCatalog.engineSpecs) {
+      if (!spec.isAvailable) continue;
+      _engineManager.registerASREngine(
+        spec.engineId,
+        () => SherpaOfflineASREngine(spec),
+      );
+    }
+  }
+
+  /// 最近一次「切 ASR 引擎」失败的原因（权重缺失等，UI 可直接展示）
+  String? _lastAsrSwitchNote;
+  String? get lastAsrSwitchNote => _lastAsrSwitchNote;
+
+  /// 用户选中的 ASR 引擎 id（持久化）
+  String _asrEngine = AppSettingsStore.defaultAsrEngine;
+  String get asrEngine => _asrEngine;
+
+  /// 当前选中的引擎是否「模型已就绪」
+  ///
+  /// 不能直接用 `status.asrReady`（它要求流式四件套齐全）：
+  /// 用户选了 SenseVoice / Whisper / Paraformer / WeNet 时，目录里根本没有
+  /// encoder+decoder+joiner 那套文件，用四件套判据会永远报「ASR 缺失」。
+  Future<bool> _isSelectedAsrReady(ModelStatus status) async {
+    final spec = ModelCatalog.engineSpecById(_asrEngine);
+    if (spec == null) return status.asrReady;
+    final names = spec.files.map((f) => f.fileName).toList(growable: false);
+    return status.hasAllFiles(names);
+  }
+
+  /// 按「用户选中的引擎 id」切 ASR，返回是否成功
+  ///
+  /// 选中的引擎权重没装时，**不静默回落到流式** —— 那会让用户以为
+  /// 「我选了 Whisper，实际跑的还是 zipformer」。这里直接返回失败原因，
+  /// 由调用方把「缺哪套权重」写进 `engineNote` 给用户看。
+  Future<bool> _selectASREngine() async {
+    final engineId = _asrEngine;
+    final spec = ModelCatalog.engineSpecById(engineId);
+    _lastAsrSwitchNote = null;
+
+    // 流式引擎：权重随 asrVariant 变化，路径由引擎自己按角色解析
+    if (engineId == SherpaASREngine.kEngineId || spec == null) {
+      return _engineManager.switchASREngine(
+        engineId: SherpaASREngine.kEngineId,
+        config: {'language': _asrLanguage},
+      );
+    }
+
+    // 离线引擎：先确认该引擎的权重都在，再切
+    final status = await ModelStorage.instance.inspect();
+    final required =
+        spec.files.map((f) => f.fileName).toList(growable: false);
+    if (status.hasError || !status.hasAllFiles(required)) {
+      _lastAsrSwitchNote =
+          '${spec.label} 的模型未下载（需要 ${required.length} 个文件），'
+          '请到「模型管理」下载';
+      return false;
+    }
+
+    return _engineManager.switchASREngine(
+      engineId: spec.engineId,
+      config: {'language': _asrLanguage},
+    );
+  }
 
   // ---------------------------------------------------------------------------
   // 引擎健康检查（v0.6.0）
@@ -791,12 +864,10 @@ class TranslationService extends ChangeNotifier {
     _mtModelVariant = AppSettingsStore.instance.mtVariant;
     _mtAcceleration = AppSettingsStore.instance.mtAcceleration;
     _vadBackend = AppSettingsStore.instance.vadBackend;
+    _asrEngine = AppSettingsStore.instance.asrEngine;
 
     // 注册真实引擎（需要模型文件；initialize 失败会被 EngineManager 捕获）
-    _engineManager.registerASREngine(
-      SherpaASREngine.kEngineId,
-      () => SherpaASREngine(),
-    );
+    _registerASREngines();
     _engineManager.registerMTEngine(
       LlamaMTEngine.kEngineId,
       () => LlamaMTEngine(),
@@ -815,7 +886,7 @@ class TranslationService extends ChangeNotifier {
       if (status.hasError) {
         engineNote = '模型检测失败：${status.error}';
       } else {
-        asrReady = status.asrReady;
+        asrReady = await _isSelectedAsrReady(status);
         mtReady = status.mtReady;
         if (asrReady && mtReady) {
           engineNote = '模型齐全，正在加载真实引擎';
@@ -839,12 +910,10 @@ class TranslationService extends ChangeNotifier {
     var mtOk = false;
 
     if (asrReady) {
-      asrOk = await _engineManager.switchASREngine(
-        engineId: SherpaASREngine.kEngineId,
-        config: {'language': _asrLanguage},
-      );
+      asrOk = await _selectASREngine();
       if (!asrOk) {
-        final reason = _summarizeReason(_engineManager.lastASRError);
+        final reason =
+            _lastAsrSwitchNote ?? _summarizeReason(_engineManager.lastASRError);
         engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
       }
     }
@@ -2303,6 +2372,40 @@ class TranslationService extends ChangeNotifier {
     _mtModelVariant = variant;
     await AppSettingsStore.instance.saveModelChoice(mtVariant: variant);
     notifyListeners();
+  }
+
+  /// 选择 ASR 引擎（v0.20.0）
+  ///
+  /// 与 [switchASREngine] 的区别：这里接的是「用户在界面上选哪个引擎」，
+  /// 所以**必须落盘**（下次冷启动还要用它），并且会走 [_selectASREngine]
+  /// 的「权重是否齐全」检查，而不是盲目切。
+  ///
+  /// 返回 false 时原因在 [lastAsrSwitchNote]（如「Whisper 的模型未下载」）。
+  Future<bool> selectAsrEngine(String engineId) async {
+    if (_asrEngine == engineId) return true;
+    final spec = ModelCatalog.engineSpecById(engineId);
+    if (engineId != SherpaASREngine.kEngineId && spec == null) {
+      _lastAsrSwitchNote = '未知的 ASR 引擎：$engineId';
+      notifyListeners();
+      return false;
+    }
+    if (spec != null && !spec.isAvailable) {
+      _lastAsrSwitchNote = spec.unavailableReason ?? '该引擎尚未接入';
+      notifyListeners();
+      return false;
+    }
+
+    _asrEngine = engineId;
+    await AppSettingsStore.instance.saveModelChoice(asrEngine: engineId);
+    _updateStatus('正在切换 ASR 引擎...');
+    final ok = await _selectASREngine();
+    if (ok) {
+      _updateStatus('ASR 引擎已切换：${spec?.label ?? '流式'}');
+    } else {
+      _updateStatus('ASR 引擎切换失败');
+    }
+    notifyListeners();
+    return ok;
   }
 
   /// 切换引擎（用于后续接入真实引擎）

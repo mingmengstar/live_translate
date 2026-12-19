@@ -70,6 +70,31 @@ class ModelStatus {
       _matches('joiner') &&
       _matches('tokens');
 
+  /// 是否装了「离线单文件识别」引擎（SenseVoice / Paraformer / WeNet CTC）
+  ///
+  /// 这类引擎只有 `model-*.onnx` + `tokens-*.txt`，**没有** decoder / joiner，
+  /// 所以不能复用 [asrReady]（那套判据要求四件套齐全）。
+  ///
+  /// v0.20.0 新增：多引擎接入后，「有没有可用识别模型」不能只认四件套，
+  /// 否则用户下载了 SenseVoice 却被告知「识别模型缺失」。
+  bool get hasOfflineAsrModel =>
+      _matches('model') && _matches('tokens');
+
+  /// 任意一套识别模型是否可用（四件套 或 离线单文件）
+  bool get hasAnyAsrEngine => asrReady || hasOfflineAsrModel;
+
+  /// 指定文件名是否全部存在且非空
+  ///
+  /// 供「按引擎规格判断某个引擎装没装」用 —— 这里只吃文件名列表，
+  /// 不反向依赖 `model_catalog.dart`（那会形成循环 import）。
+  bool hasAllFiles(List<String> fileNames) {
+    if (fileNames.isEmpty) return false;
+    for (final name in fileNames) {
+      if (!presentFiles.contains(name)) return false;
+    }
+    return true;
+  }
+
   /// 是否装了 Silero VAD 模型
   bool get hasSileroVad =>
       presentFiles.contains(ModelStorage.sileroVadFileName);
@@ -146,10 +171,14 @@ class ModelStorage {
   // ---------------------------------------------------------------------------
 
   /// ASR 四件套的角色前缀
+  ///
+  /// v0.20.0 起多了一个 `model`：SenseVoice / Paraformer / WeNet CTC 这类
+  /// 离线引擎只有「一个大 onnx + tokens」，没有 decoder / joiner。
   static const List<String> asrRoles = [
     'encoder',
     'decoder',
     'joiner',
+    'model',
     'tokens',
   ];
 
@@ -355,6 +384,18 @@ class ModelStorage {
       presentFiles: present,
       isCustomPath: _customPath != null,
     );
+  }
+
+  /// 按**精确文件名**解析绝对路径（v0.20.0）
+  ///
+  /// 多引擎并存后，`resolveFileForRole('tokens')` 这种按角色找第一个的做法
+  /// 会拿错词表：目录里同时有 `tokens-zh-en.txt` 和 `tokens-sensevoice.txt`
+  /// 时，只能靠文件名精确指定。找不到返回 null。
+  Future<String?> resolveFileNamed(String fileName) async {
+    final status = await inspect();
+    if (status.hasError) return null;
+    if (!status.presentFiles.contains(fileName)) return null;
+    return '${status.directoryPath}${Platform.pathSeparator}$fileName';
   }
 
   /// 在模型目录中按角色查找文件并返回绝对路径

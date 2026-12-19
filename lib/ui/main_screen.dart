@@ -1437,15 +1437,31 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           const SizedBox(height: 16),
 
           // ASR 引擎选择
+          //
+          // v0.20.0：选项来自「引擎清单」而不是写死的一张表。
+          // 写死的坏处：新增 SenseVoice / Whisper / Paraformer / WeNet 后
+          // 界面上只会有流式一项，等于「多引擎接了一半」。
           _buildEngineSelector(
             label: 'ASR 引擎',
-            hint: '把声音转成文字的组件。模型未就绪时显示「未加载」。',
+            hint: '把声音转成文字的组件。流式延迟最低；离线家族更准但首字慢。'
+                '模型未就绪时显示「未加载」。',
             currentEngine: service.engineManager.currentASRId,
             availableEngines: service.engineManager.getRegisteredASREngines(),
-            engineDisplayNames: const {
-              SherpaASREngine.kEngineId: 'Sherpa-ONNX 本地识别',
+            engineDisplayNames: {
+              for (final spec in ModelCatalog.engineSpecs)
+                if (spec.isAvailable) spec.engineId: spec.label,
+              SherpaASREngine.kEngineId: 'Sherpa-ONNX 流式（zipformer）',
             },
-            onChanged: (engineId) => service.switchASREngine(engineId),
+            onChanged: (engineId) async {
+              await service.selectAsrEngine(engineId);
+              if (!mounted) return;
+              final note = service.lastAsrSwitchNote;
+              if (note != null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(note)),
+                );
+              }
+            },
           ),
 
           const Divider(color: Colors.white10, height: 24),

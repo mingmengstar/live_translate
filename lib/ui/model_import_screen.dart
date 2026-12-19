@@ -37,6 +37,12 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 当前选择的识别模型语种
   AsrModelVariant _variant = AsrModelVariant.zhEn;
 
+  /// 当前选择的识别**引擎**（v0.20.0）
+  ///
+  /// 与 `_variant` 是两层：引擎决定用哪个 recognizer，语种只在流式引擎下
+  /// 才需要选（离线引擎的权重是固定的多语种）。
+  String _asrEngineId = ModelCatalog.streamingEngineId;
+
   /// 当前选择的翻译模型
   MtModelVariant _mtVariant = MtModelVariant.hyMt3StreamRevise;
 
@@ -75,6 +81,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     if (!mounted) return;
     setState(() {
       _variant = store.asrVariant;
+      _asrEngineId = store.asrEngine;
       _mtVariant = store.mtVariant;
       _withVad = store.withVad;
       _vadBackend = store.vadBackend;
@@ -341,6 +348,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       mtVariant: _mtVariant,
       withVad: _withVad,
       vadBackend: _vadBackend,
+      asrEngine: _asrEngineId,
     ));
 
     final loader = ModelLoader();
@@ -626,54 +634,116 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   }
 
   /// 识别模型下载卡片
+  ///
+  /// ## v0.20.0：先选「引擎」，再选「语种」
+  ///
+  /// 两层选择的含义不同：
+  /// - **引擎**决定用 sherpa-onnx 里哪个 recognizer（流式 zipformer /
+  ///   SenseVoice / Whisper / Paraformer / WeNet CTC）—— 决定延迟与准确率档位；
+  /// - **语种**只在流式引擎下有意义（离线引擎的权重是固定的，语种靠它自带
+  ///   的多语种能力覆盖）。
+  ///
+  /// 所以选了离线引擎时，语种选择器会收起并显示一句说明，而不是留一个
+  /// 「点了没反应」的控件。
   Widget _buildAsrDownloadCard() {
-    final pack = ModelCatalog.asrOnlyPack(variant: _variant);
-    final done = _status?.asrReady ?? false;
+    final isStreaming = _asrEngineId == ModelCatalog.streamingEngineId;
+    final engineSpec = ModelCatalog.engineSpecById(_asrEngineId);
+    final pack = isStreaming
+        ? ModelCatalog.asrOnlyPack(variant: _variant)
+        : ModelCatalog.engineOnlyPack(engineSpec!);
+    final done = _isEngineInstalled(_asrEngineId);
 
     return _downloadCardShell(
       accent: Colors.blue,
       icon: Icons.record_voice_over_rounded,
       title: '识别模型',
-      subtitle: '把声音转成文字。缺这个就什么都做不了，体积 60~340MB。',
+      subtitle: '把声音转成文字。缺这个就什么都做不了，体积 99~232MB。',
       done: done,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '识别语种',
+            '识别引擎',
             style: TextStyle(color: Colors.grey[400], fontSize: 12),
           ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: AsrModelVariant.values.map((v) {
-              final selected = v == _variant;
+            children: _allEngineChoices().map((spec) {
+              final selected = spec.engineId == _asrEngineId;
+              final available = spec.isAvailable;
               return ChoiceChip(
                 label: Text(
-                  ModelCatalog.asrVariantLabels[v] ?? v.name,
+                  spec.label,
                   style: TextStyle(
-                    color: selected ? Colors.white : Colors.grey[300],
+                    color: !available
+                        ? Colors.grey[600]
+                        : (selected ? Colors.white : Colors.grey[300]),
                     fontSize: 12,
                   ),
                 ),
                 selected: selected,
-                onSelected: _downloading
+                // 未接入的引擎（Vosk / whisper.cpp）不可点：
+                // 点了也切不过去，只会让用户以为「选了就生效」
+                onSelected: _downloading || !available
                     ? null
-                    : (_) => setState(() => _variant = v),
+                    : (_) => setState(() => _asrEngineId = spec.engineId),
                 selectedColor: Colors.blue.withValues(alpha: 0.3),
                 backgroundColor: const Color(0xFF2A2A2A),
                 side: BorderSide(
-                  color: selected ? Colors.blue : Colors.white10,
+                  color: !available
+                      ? Colors.white10
+                      : (selected ? Colors.blue : Colors.white10),
                 ),
               );
             }).toList(),
           ),
           const SizedBox(height: 6),
           Text(
-            ModelCatalog.asrVariantDetails[_variant] ?? '',
+            engineSpec?.isAvailable == false
+                ? (engineSpec?.unavailableReason ?? '该引擎尚未接入')
+                : (isStreaming
+                    ? (ModelCatalog.asrVariantDetails[_variant] ?? '')
+                    : (engineSpec?.description ?? '')),
             style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
           ),
+
+          // ---- 流式引擎才需要选语种 ----
+          if (isStreaming) ...[
+            const SizedBox(height: 12),
+            Text(
+              '识别语种',
+              style: TextStyle(color: Colors.grey[400], fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: AsrModelVariant.values.map((v) {
+                final selected = v == _variant;
+                return ChoiceChip(
+                  label: Text(
+                    ModelCatalog.asrVariantLabels[v] ?? v.name,
+                    style: TextStyle(
+                      color: selected ? Colors.white : Colors.grey[300],
+                      fontSize: 12,
+                    ),
+                  ),
+                  selected: selected,
+                  onSelected: _downloading
+                      ? null
+                      : (_) => setState(() => _variant = v),
+                  selectedColor: Colors.blue.withValues(alpha: 0.3),
+                  backgroundColor: const Color(0xFF2A2A2A),
+                  side: BorderSide(
+                    color: selected ? Colors.blue : Colors.white10,
+                  ),
+                );
+              }).toList(),
+            ),
+          ],
+
           const SizedBox(height: 10),
           _buildSizeLine(pack),
 
@@ -681,6 +751,26 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           _buildDownloadButton(pack, accent: Colors.blue),
         ],
       ),
+    );
+  }
+
+  /// 选择器里要列出的全部引擎：流式排第一，其余按清单顺序
+  List<AsrEngineSpec> _allEngineChoices() {
+    return <AsrEngineSpec>[
+      ModelCatalog.streamingEngineSpec(variant: _variant),
+      ...ModelCatalog.engineSpecs,
+    ];
+  }
+
+  /// 某个引擎的权重是否已全部装好
+  bool _isEngineInstalled(String engineId) {
+    final status = _status;
+    if (status == null) return false;
+    if (engineId == ModelCatalog.streamingEngineId) return status.asrReady;
+    final spec = ModelCatalog.engineSpecById(engineId);
+    if (spec == null || spec.files.isEmpty) return false;
+    return status.hasAllFiles(
+      spec.files.map((f) => f.fileName).toList(growable: false),
     );
   }
 

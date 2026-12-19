@@ -51,6 +51,12 @@ class AppSettingsStore {
   static const String _kVadBackend = 'app.vad_backend';
   static const String _kMtAcceleration = 'app.mt_acceleration';
 
+  /// 选中的 ASR **引擎** id（v0.20.0）
+  ///
+  /// 与 [_kAsrVariant]（下载哪套流式语种权重）是两件事：
+  /// 一个是「用哪个引擎」，一个是「那套引擎用哪份权重」。
+  static const String _kAsrEngine = 'app.asr_engine';
+
   /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
   static const String kFileName = 'app_settings.json';
 
@@ -79,6 +85,12 @@ class AppSettingsStore {
   static const MtAccelerationBackend defaultMtAcceleration =
       MtAccelerationBackend.cpu;
 
+  /// 默认 ASR 引擎：流式 zipformer（延迟最低，现网已验证）
+  ///
+  /// 不默认 SenseVoice / Whisper：离线家族首字延迟明显更高，
+  /// 拿它当默认会让所有老用户升级后突然变慢。
+  static const String defaultAsrEngine = ModelCatalog.streamingEngineId;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -88,6 +100,7 @@ class AppSettingsStore {
   bool _withVad = defaultWithVad;
   VadBackend _vadBackend = defaultVadBackend;
   MtAccelerationBackend _mtAcceleration = defaultMtAcceleration;
+  String _asrEngine = defaultAsrEngine;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -102,6 +115,9 @@ class AppSettingsStore {
 
   /// Requested local MT compute backend.
   MtAccelerationBackend get mtAcceleration => _mtAcceleration;
+
+  /// 选中的 ASR 引擎 id（默认流式 zipformer）
+  String get asrEngine => _asrEngine;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -164,6 +180,7 @@ class AppSettingsStore {
       _mtAcceleration = _mtAccelerationFromWire(
         prefs.getString(_kMtAcceleration),
       );
+      _asrEngine = _asrEngineFromWire(prefs.getString(_kAsrEngine));
       _loaded = true;
     } catch (_) {
       // 保持默认值，但**不**置 _loaded，下次还能再试一次
@@ -222,6 +239,7 @@ class AppSettingsStore {
     bool? withVad,
     VadBackend? vadBackend,
     MtAccelerationBackend? mtAcceleration,
+    String? asrEngine,
   }) async {
     if (asrVariant != null) _asrVariant = asrVariant;
     if (mtVariant != null) _mtVariant = mtVariant;
@@ -231,6 +249,10 @@ class AppSettingsStore {
       _vadBackend = vadBackend;
     }
     if (mtAcceleration != null) _mtAcceleration = mtAcceleration;
+    // 引擎 id 同样过白名单：写进一个不存在的 id，下次启动就会「切不过去」
+    if (asrEngine != null && _isKnownAsrEngine(asrEngine)) {
+      _asrEngine = asrEngine;
+    }
     _loaded = true;
     // 同上：先同步落盘，再走 prefs 兼容写。
     //
@@ -245,6 +267,7 @@ class AppSettingsStore {
       await prefs.setBool(_kWithVad, _withVad);
       await prefs.setString(_kVadBackend, _vadBackend.name);
       await prefs.setString(_kMtAcceleration, _mtAcceleration.name);
+      await prefs.setString(_kAsrEngine, _asrEngine);
     } catch (_) {
       // 同上
     }
@@ -269,6 +292,7 @@ class AppSettingsStore {
     'withVad': _withVad,
     'vadBackend': _vadBackend.name,
     'mtAcceleration': _mtAcceleration.name,
+    'asrEngine': _asrEngine,
   };
 
   /// 从快照恢复
@@ -306,6 +330,7 @@ class AppSettingsStore {
     _withVad = rawVad is bool ? rawVad : defaultWithVad;
     _vadBackend = _vadBackendFromWire(asString(raw('vadBackend')));
     _mtAcceleration = _mtAccelerationFromWire(asString(raw('mtAcceleration')));
+    _asrEngine = _asrEngineFromWire(asString(raw('asrEngine')));
   }
 
   /// 启动时调用一次，解析快照目录
@@ -332,6 +357,7 @@ class AppSettingsStore {
     _withVad = defaultWithVad;
     _vadBackend = defaultVadBackend;
     _mtAcceleration = defaultMtAcceleration;
+    _asrEngine = defaultAsrEngine;
     _loaded = false;
     // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
     // 「重置」等于没做（测试之间互相污染更难查）。
@@ -386,5 +412,24 @@ class AppSettingsStore {
       if (backend.name == wire) return backend;
     }
     return defaultMtAcceleration;
+  }
+
+  /// ASR 引擎 id 是否被本版本认识
+  ///
+  /// 认的是「清单里存在的引擎 id」而不是枚举名 —— 引擎清单是唯一事实来源，
+  /// 在这里再维护一份白名单就会两边不同步。
+  static bool _isKnownAsrEngine(String wire) {
+    if (wire == ModelCatalog.streamingEngineId) return true;
+    return ModelCatalog.engineSpecById(wire) != null;
+  }
+
+  /// ASR 引擎解析：未知 / 已删除的 id 一律退回默认（流式）
+  ///
+  /// 与其它枚举同样的道理：持久化里可能残留上一个版本写过、这一版已删掉的
+  /// 引擎 id。那种情况必须能降级，不能让「切引擎」直接抛异常。
+  static String _asrEngineFromWire(String? wire) {
+    final value = wire?.trim();
+    if (value == null || value.isEmpty) return defaultAsrEngine;
+    return _isKnownAsrEngine(value) ? value : defaultAsrEngine;
   }
 }
