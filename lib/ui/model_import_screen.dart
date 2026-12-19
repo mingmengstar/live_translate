@@ -319,43 +319,76 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   // 「点一个合计约 1.4GB 的按钮」。
   // ---------------------------------------------------------------------------
 
-  /// 下载指定的包
+  /// 下载指定的包（可一次传入多个，v0.22.0）
   ///
   /// 三条通道共用这一个入口：确认弹窗、进度、取消、热重载全部一致，
   /// 避免三份几乎相同的代码在改一边时忘记另一边。
-  Future<void> _startDownload(ModelPack pack) async {
-    // v0.21.0：不再「一次只能下一个」——交给全局下载队列，
-    // 想点几个点几个，队列自己排并发（最多 2 个同时在跑）。
-    // 页面销毁也不影响下载（下载器是单例，见 DownloadManager）。
+  ///
+  /// ## v0.22.0：支持一次入队多个包
+  ///
+  /// 真机反馈原话：「能不能改一下就是同时下载多个模型或者其他的组件」。
+  /// 以前每个包各弹一次确认框、各点一次「开始下载」，三个组件要点三次。
+  /// 现在把「下载全部缺失组件」做成一个动作，一个确认框列出全部待下项。
+  ///
+  /// 幂等：已在队列里（下载中 / 排队）或已完成的包会被跳过，不会重复起任务。
+  Future<void> _startDownload(List<ModelPack> packs) async {
+    // 过滤掉「没必要再下」的包，确认框里只列真正会下载的。
+    final pending = <ModelPack>[];
+    for (final pack in packs) {
+      final task = _downloads.taskOf(pack.id);
+      if (task != null && (task.isActive || task.state == DownloadTaskState.completed)) {
+        continue;
+      }
+      pending.add(pack);
+    }
+    if (pending.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('这些组件已在下载队列或已安装')),
+      );
+      return;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         backgroundColor: const Color(0xFF1E1E1E),
-        title: const Text('开始下载', style: TextStyle(color: Colors.white)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              pack.label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
+        title: Text(
+          pending.length == 1 ? '开始下载' : '开始下载 ${pending.length} 个组件',
+          style: const TextStyle(color: Colors.white),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final pack in pending) ...[
+                Text(
+                  pack.label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '共 ${pack.files.length} 个文件，合计约 ${pack.totalSizeLabel}。',
+                  style: TextStyle(
+                    color: Colors.grey[400],
+                    fontSize: 12,
+                    height: 1.6,
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              Text(
+                '下载完成后会比对文件大小做完整性检查。'
+                '中途取消可保留已下载部分，下次继续。',
+                style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '共 ${pack.files.length} 个文件，合计约 ${pack.totalSizeLabel}。',
-              style: TextStyle(color: Colors.grey[400], fontSize: 12, height: 1.6),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '下载完成后会比对文件大小做完整性检查。'
-              '中途取消可保留已下载部分，下次继续。',
-              style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
-            ),
-          ],
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -384,14 +417,22 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     // v0.21.0：交给全局队列。页面不再自己持有下载器 ——
     // 这样用户点完「下载」立刻返回首页 / 切到别的 App，下载照样继续
     // （前台服务保活，见 DownloadForegroundService）。
+    // v0.22.0：一次可入队多个，队列按并发数同时跑。
     final manager = DownloadManager.instance;
-    await manager.enqueue(pack);
+    for (final pack in pending) {
+      await manager.enqueue(pack);
+    }
 
     if (!mounted) return;
+    final names = pending.map((p) => p.label).join('、');
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('已加入下载队列：${pack.label}'),
-        duration: const Duration(seconds: 3),
+        content: Text(
+          pending.length == 1
+              ? '已加入下载队列：${pending.first.label}'
+              : '已加入下载队列（${pending.length} 个）：$names',
+        ),
+        duration: const Duration(seconds: 4),
         action: SnackBarAction(
           label: '查看',
           onPressed: () => _openDownloadManager(),
@@ -399,6 +440,48 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       ),
     );
     if (mounted) setState(() {});
+  }
+
+  /// 「下载全部缺失组件」（v0.22.0）
+  ///
+  /// 把当前选择下**还没装好、也没在队列里**的组件一次性全部入队。
+  /// 并发由 `DownloadManager` 按用户设置调度（默认 3 个同时下）。
+  ///
+  /// 不走 `ModelCatalog.pack()` 那个老接口：它会把所有文件揉成一个
+  /// 大包，无法按组件分别显示进度、也无法单独重试。
+  Future<void> _downloadAllMissing() async {
+    final packs = <ModelPack>[];
+    final asrPack = _currentAsrPack();
+    final vadPack = ModelCatalog.vadOnlyPack(backendName: _vadBackend.name);
+    final mtPack = ModelCatalog.mtOnlyPack(mtVariant: _mtVariant);
+
+    if (!_isEngineInstalled(_asrEngineId)) packs.add(asrPack);
+    if (!_isVadInstalled(_vadBackend)) packs.add(vadPack);
+    if (!(_status?.presentFiles.contains(
+          ModelCatalog.mtFileFor(_mtVariant).fileName,
+        ) ??
+        false)) {
+      packs.add(mtPack);
+    }
+    await _startDownload(packs);
+  }
+
+  /// 当前选择的识别包（流式 / 离线引擎）
+  ModelPack _currentAsrPack() {
+    final isStreaming = _asrEngineId == ModelCatalog.streamingEngineId;
+    if (!isStreaming) {
+      final spec = ModelCatalog.engineSpecById(_asrEngineId);
+      return ModelCatalog.engineOnlyPack(spec!);
+    }
+    return ModelCatalog.asrOnlyPack(variant: _variant);
+  }
+
+  /// 指定 VAD 后端是否已装
+  bool _isVadInstalled(VadBackend backend) {
+    final status = _status;
+    return backend == VadBackend.ten
+        ? (status?.hasTenVad ?? false)
+        : (status?.hasSileroVad ?? false);
   }
 
   /// 打开下载管理页
@@ -496,6 +579,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             padding: const EdgeInsets.all(16),
             children: [
               _buildStatusCard(),
+              const SizedBox(height: 16),
+              _buildDownloadAllCard(),
               const SizedBox(height: 16),
               _buildDownloadCard(),
               const SizedBox(height: 16),
@@ -626,6 +711,100 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         style: TextStyle(color: color, fontSize: 9, fontWeight: FontWeight.w700),
       ),
     );
+  }
+
+  /// 「下载全部缺失组件」入口（v0.22.0）
+  ///
+  /// ## 为什么需要它
+  ///
+  /// 用户原话：「能不能改一下就是同时下载多个模型或者其他的组件」。
+  /// 三个组件各自一张卡片、各自一个按钮时，用户要点三次、确认三次。
+  /// 这个入口把「还没装的」一次全部入队，由 `DownloadManager` 按并发数
+  /// （默认 3）同时下载。
+  ///
+  /// 全部装好时按钮隐藏：留一个「点了没反应」的按钮只会让人怀疑 App 坏了。
+  Widget _buildDownloadAllCard() {
+    final missing = _missingComponents();
+    if (missing.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Colors.blue.withValues(alpha: 0.18),
+            const Color(0xFF1E1E1E),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.blue.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.cloud_download_rounded,
+                  size: 18, color: Colors.blue),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '一键下载缺失组件',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '将同时下载：${missing.join('、')}。'
+            '可在「下载管理」里调整同时下载的数量（默认 3 个）。',
+            style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 46,
+            child: FilledButton.icon(
+              key: const ValueKey<String>('download-all-missing'),
+              onPressed: _loading ? null : _downloadAllMissing,
+              icon: const Icon(Icons.download_for_offline_rounded, size: 18),
+              label: const Text('下载全部缺失组件'),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.blue,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 当前还缺哪些组件（名称列表，供「一键下载」按钮显示）
+  List<String> _missingComponents() {
+    final missing = <String>[];
+    if (!_isEngineInstalled(_asrEngineId)) {
+      missing.add(ModelCatalog.engineSpecById(_asrEngineId)?.label ?? '识别模型');
+    }
+    if (!_isVadInstalled(_vadBackend)) {
+      missing.add(_vadBackend == VadBackend.ten ? 'Ten VAD' : 'Silero VAD');
+    }
+    if (!(_status?.presentFiles.contains(
+          ModelCatalog.mtFileFor(_mtVariant).fileName,
+        ) ??
+        false)) {
+      missing.add(ModelCatalog.mtSpec(_mtVariant).label);
+    }
+    return missing;
   }
 
   // ---------------------------------------------------------------------------
@@ -1065,7 +1244,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       );
     }
     return FilledButton.icon(
-      onPressed: () => _startDownload(pack),
+      onPressed: () => _startDownload([pack]),
       icon: Icon(
         done ? Icons.refresh_rounded : Icons.download_rounded,
         size: 18,

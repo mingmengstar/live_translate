@@ -21,8 +21,9 @@
 ///
 /// - **单例**：整个 App 只有一份下载队列，页面只是订阅者。
 ///   页面销毁不影响下载（这是与旧实现最本质的区别）。
-/// - **并发**：默认最多 [maxConcurrent] 个包同时下。
-///   安卓上多连接抢带宽收益有限，2 个既能「一起跑」又不至于互相拖慢。
+/// - **并发**：默认最多 [defaultMaxConcurrent] 个包同时下，用户可在
+///   「下载管理」里调到 1~6。ASR / VAD / MT 三条通道各一个任务时，
+///   3 个并发才能让它们真正「一起跑」。
 /// - **持久化**：队列状态写进 JSON 快照，进程被杀后重启能恢复「上次没下完的」。
 ///   真正续传靠的是 `.part` 文件（`ModelLoader` 里的 Range 逻辑），
 ///   队列状态只是让用户能接着点。
@@ -228,11 +229,42 @@ class DownloadManager extends ChangeNotifier {
 
   static final DownloadManager instance = DownloadManager._();
 
-  /// 最多同时下载多少个包
+  /// 默认并发数（v0.22.0 起可在「下载管理」里由用户调整）
   ///
-  /// 2 是折中：再多会互相抢带宽（移动网络总带宽有限），
-  /// 再少就回到「一次只能下一个」的老毛病。
-  static const int maxConcurrent = 2;
+  /// ## 为什么从 2 提到 3
+  ///
+  /// ASR / VAD / MT 是三条独立通道（v1.1.0 拆的）。用户想「三个都点、
+  /// 让它自己跑」时，2 个并发意味着**永远有一个在干等**——真机反馈原话就是
+  /// 「能不能同时下载多个模型或者其他的组件」。
+  ///
+  /// ## 为什么不再往上给默认值
+  ///
+  /// 移动网络总带宽有限，4 条以上只会互相拖慢；且每个 `ModelLoader`
+  /// 各自持有一个 `HttpClient` 与 `.part` 句柄，并发越高越容易在弱网上
+  /// 集体超时。所以默认 3，上限留给用户自己拉。
+  static const int defaultMaxConcurrent = 3;
+
+  /// 并发档位（UI 直接用，避免各处硬编码数字）
+  static const List<int> concurrencyOptions = <int>[1, 2, 3, 4];
+
+  /// 当前并发上限
+  int _maxConcurrent = defaultMaxConcurrent;
+
+  /// 最多同时下载多少个包
+  int get maxConcurrent => _maxConcurrent;
+
+  /// 设置并发上限（1~6，越界自动夹取）
+  ///
+  /// 调高后**立即** `_pump()`：排队中的任务应当马上被拉起来，
+  /// 而不是等某一个任务跑完才「顺便」生效——那样用户会以为没反应。
+  void setMaxConcurrent(int value) {
+    final clamped = value.clamp(1, 6).toInt();
+    if (_maxConcurrent == clamped) return;
+    _maxConcurrent = clamped;
+    _notify();
+    unawaited(_persistConcurrency());
+    unawaited(_pump());
+  }
 
   /// 单包最多重试几轮（含首轮）
   ///
@@ -336,9 +368,57 @@ class DownloadManager extends ChangeNotifier {
         );
         if (task != null) _tasks[task.packId] = task;
       }
-      _notify();
     } catch (e) {
       debugPrint('[DownloadManager] load failed (ignored): $e');
+    }
+    // 并发数要跨重启保持：用户在下载管理里拉到 4 之后，划掉 App 再打开
+    // 又变回 3，会以为「设置没存上」。夹取范围与 setMaxConcurrent 一致。
+    await _loadConcurrency();
+    _notify();
+  }
+
+  /// 从独立小文件恢复并发数（与任务队列分开存，互不干扰）
+  ///
+  /// 单独存而不是塞进 `download_queue.json`：那个文件被 `_persist()`
+  /// 整体重写，任何一次队列变化都会把并发数覆盖掉。
+  Future<void> _loadConcurrency() async {
+    try {
+      final file = await _resolveConcurrencyFile();
+      if (file == null || !file.existsSync()) return;
+      final raw = file.readAsStringSync().trim();
+      final value = int.tryParse(raw);
+      if (value != null) setMaxConcurrent(value);
+    } catch (e) {
+      debugPrint('[DownloadManager] load concurrency failed (ignored): $e');
+    }
+  }
+
+  /// 并发数落盘（失败只影响下次启动的默认值）
+  Future<void> _persistConcurrency() async {
+    try {
+      final file = await _resolveConcurrencyFile();
+      if (file == null) return;
+      await file.writeAsString('$_maxConcurrent', flush: true);
+    } catch (e) {
+      debugPrint('[DownloadManager] persist concurrency failed (ignored): $e');
+    }
+  }
+
+  static const String _kConcurrencyFileName = 'download_concurrency.txt';
+
+  File? _concurrencyFile;
+
+  Future<File?> _resolveConcurrencyFile() async {
+    if (_concurrencyFile != null) return _concurrencyFile;
+    try {
+      final tmp = Directory.systemTemp;
+      final dir = Directory('${tmp.parent.path}${Platform.pathSeparator}files');
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      _concurrencyFile =
+          File('${dir.path}${Platform.pathSeparator}$_kConcurrencyFileName');
+      return _concurrencyFile;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -687,6 +767,9 @@ class DownloadManager extends ChangeNotifier {
     _orderSeq = 0;
     _loaded = false;
     _storeFile = null;
+    _concurrencyFile = null;
+    _maxConcurrent = defaultMaxConcurrent;
+    _foregroundOn = false;
   }
 
   @override

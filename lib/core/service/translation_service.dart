@@ -217,6 +217,77 @@ class TranslationService extends ChangeNotifier {
 
   MtAccelerationBackend get mtAcceleration => _mtAcceleration;
 
+  // ---------------------------------------------------------------------------
+  // NPU 运行监控（v0.22.0）
+  //
+  // 用户诉求原话：「给 NPU 是否有正常驱动模型做一个检测，就类似于监控那种，
+  // 因为我不知道它是否有正常运行，因为这个设置里面，它如果不运行，
+  // 它是直接回退到 CPU 的，那我也不确定他到底行不行」。
+  //
+  // ## 为什么不能只看「当前加载：Hexagon NPU」
+  //
+  // 那个字符串只证明「模型权重被分配给了 HTP 设备」，不证明算子真的在 NPU 上
+  // 执行。ggml-backend 的调度器会把 HTP 不支持的算子静默回落到 CPU，
+  // 整个过程 Dart 侧完全不可见。唯一能从外部观测到的证据就是推理速度：
+  // 真机上 NPU 的 decode 比 CPU 快 1.3~2 倍。
+  // ---------------------------------------------------------------------------
+
+  /// 当前 MT 引擎的 NPU 状态（未加载 / 未请求 NPU 时为 null）
+  MtNpuStatus? get mtNpuStatus {
+    final status = _engineManager.currentMT?.getStatus();
+    final raw = status?['npuStatus'];
+    if (raw is! String) return null;
+    for (final value in MtNpuStatus.values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  }
+
+  /// 累计平均 decode 速度（token/s）；没有样本时为 null
+  double? get mtTokensPerSecond {
+    final status = _engineManager.currentMT?.getStatus();
+    final raw = status?['tokensPerSecond'];
+    return raw is num ? raw.toDouble() : null;
+  }
+
+  /// 已采样的推理次数
+  int get mtInferenceCount {
+    final status = _engineManager.currentMT?.getStatus();
+    final raw = status?['inferenceCount'];
+    return raw is int ? raw : 0;
+  }
+
+  /// NPU 回退原因（加载阶段失败时才有）
+  String? get mtComputeFallbackReason {
+    final status = _engineManager.currentMT?.getStatus();
+    final raw = status?['computeFallbackReason'];
+    return raw is String ? raw : null;
+  }
+
+  /// 一行式 NPU 监控结论（供主界面卡片与 SnackBar 使用）
+  String mtNpuStatusLine() {
+    final status = mtNpuStatus;
+    if (status == null) {
+      return '翻译引擎未加载，无法判定 NPU 状态';
+    }
+    final tps = mtTokensPerSecond;
+    final tpsText = tps == null
+        ? '尚无推理样本'
+        : '${tps.toStringAsFixed(1)} token/s（$mtInferenceCount 次采样）';
+    switch (status) {
+      case MtNpuStatus.notRequested:
+        return '当前为 CPU 模式（$tpsText）。切到 Hexagon NPU 后点「应用并重新加载」。';
+      case MtNpuStatus.active:
+        return 'Hexagon NPU 运行中：$tpsText。';
+      case MtNpuStatus.suspectedFallback:
+        return '已请求 NPU，但速度疑似 CPU 水平：$tpsText。'
+            '算子可能回落到 CPU，建议切回 CPU 或换模型量化版本。';
+      case MtNpuStatus.fallback:
+        final reason = mtComputeFallbackReason;
+        return 'NPU 加载失败，已回退 CPU${reason == null ? '' : '：$reason'}';
+    }
+  }
+
   /// 当前选用的翻译模型
   MtModelVariant get mtModelVariant => _mtModelVariant;
 

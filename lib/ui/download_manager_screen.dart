@@ -86,6 +86,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
               children: [
                 _buildSummaryCard(manager),
                 const SizedBox(height: 14),
+                _buildConcurrencyCard(),
+                const SizedBox(height: 14),
                 _buildMirrorCard(),
                 const SizedBox(height: 14),
                 if (tasks.isEmpty)
@@ -161,6 +163,86 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           Text(
             subtitle,
             style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 并发数选择（v0.22.0）
+  ///
+  /// ## 为什么必须让用户能调
+  ///
+  /// 真机反馈原话：「能不能改一下就是同时下载多个模型或者其他的组件」。
+  /// 旧版并发写死为 2，而 ASR / VAD / MT 是三条独立通道 —— 三个都点时
+  /// 永远有一个在排队，用户看到的就是「同时点了却没同时下」。
+  ///
+  /// 默认 3（三通道各一个），可调 1~4。不开放更大值：移动网络总带宽
+  /// 有限，连接越多互相拖慢越明显，弱网上还容易集体超时。
+  Widget _buildConcurrencyCard() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E1E1E),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.white10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.stacked_line_chart_rounded,
+                  size: 18, color: Colors.lightBlueAccent),
+              const SizedBox(width: 8),
+              const Text(
+                '同时下载',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '同时下载的任务数。默认 3，正好让识别 / VAD / 翻译模型一起下；'
+            '网络较慢时调小可减少互相抢带宽。',
+            style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+          ),
+          const SizedBox(height: 10),
+          ListenableBuilder(
+            listenable: DownloadManager.instance,
+            builder: (context, _) {
+              final current = DownloadManager.instance.maxConcurrent;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: DownloadManager.concurrencyOptions.map((n) {
+                  final selected = n == current;
+                  return ChoiceChip(
+                    key: ValueKey<String>('download-concurrency-$n'),
+                    label: Text(
+                      '$n 个',
+                      style: TextStyle(
+                        color: selected ? Colors.white : Colors.grey[300],
+                        fontSize: 12,
+                      ),
+                    ),
+                    selected: selected,
+                    onSelected: (_) =>
+                        DownloadManager.instance.setMaxConcurrent(n),
+                    selectedColor:
+                        Colors.lightBlueAccent.withValues(alpha: 0.3),
+                    backgroundColor: const Color(0xFF2A2A2A),
+                    side: BorderSide(
+                      color: selected ? Colors.lightBlueAccent : Colors.white10,
+                    ),
+                  );
+                }).toList(),
+              );
+            },
           ),
         ],
       ),

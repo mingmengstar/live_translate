@@ -92,8 +92,25 @@ void main() {
   });
 
   group('下载队列（v0.21.0）', () {
-    test('并发上限是 2（不是「一次只能下一个」）', () {
-      expect(DownloadManager.maxConcurrent, 2);
+    test('并发默认 3（三通道各一个，能真正同时下）', () {
+      expect(DownloadManager.defaultMaxConcurrent, 3);
+      expect(DownloadManager.instance.maxConcurrent, 3);
+    });
+    test('并发数可在 1~4 档位间调整，越界自动夹取并立即调度', () {
+      final manager = DownloadManager.instance;
+      manager.debugReset();
+      manager.debugSuspendScheduling = true;
+      expect(DownloadManager.concurrencyOptions, [1, 2, 3, 4]);
+      manager.setMaxConcurrent(4);
+      expect(manager.maxConcurrent, 4);
+      // 越界值夹取到 [1, 6]，不会把队列卡死
+      manager.setMaxConcurrent(99);
+      expect(manager.maxConcurrent, 6);
+      manager.setMaxConcurrent(0);
+      expect(manager.maxConcurrent, 1);
+      manager.setMaxConcurrent(DownloadManager.defaultMaxConcurrent);
+      manager.debugReset();
+      manager.debugSuspendScheduling = false;
     });
 
     test('单包最多重试 3 轮（弱网自动重试）', () {

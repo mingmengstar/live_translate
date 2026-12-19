@@ -166,6 +166,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
                         const SizedBox(height: 16),
 
+                        // NPU 运行监控（v0.22.0）：把「NPU 到底有没有在跑」
+                        // 从一句静态的加载描述，变成带真实推理速度的判定。
+                        _buildNpuMonitorCard(service),
+
+                        const SizedBox(height: 16),
+
                         // 语言设置卡片
                         _buildLanguageCard(context, service),
 
@@ -1588,13 +1594,17 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                     final ok =
                         service.engineManager.currentMT?.isInitialized == true;
                     if (!mounted) return;
+                    // v0.22.0：重新加载后直接给出 NPU 监控结论，
+                    // 不再只复述「当前加载：…」——用户真正关心的是
+                    // 「NPU 到底有没有在跑」，而不是权重被分到了哪。
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(
                           ok
-                              ? (service.mtComputeBackendNote ?? '翻译引擎已重新加载')
+                              ? service.mtNpuStatusLine()
                               : (service.mtLoadError ?? '翻译引擎重新加载失败'),
                         ),
+                        duration: Duration(seconds: ok ? 6 : 4),
                       ),
                     );
                   },
@@ -1929,6 +1939,154 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
+        ],
+      ),
+    );
+  }
+
+  /// NPU 运行监控卡片（v0.22.0）
+  ///
+  /// ## 为什么需要这张卡片
+  ///
+  /// 用户原话：「给 NPU 是否有正常驱动模型做一个检测，就类似于监控那种，
+  /// 因为我不知道它是否有正常运行，因为这个设置里面，它如果不运行，
+  /// 它是直接回退到 CPU 的，那我也不确定他到底行不行」。
+  ///
+  /// 旧的「翻译计算后端」区域只显示一句 `当前加载：Hexagon NPU（已请求卸载；
+  /// 算子分配由运行时决定）`。这句话**只说明权重被分配给了 HTP 设备**，
+  /// 不说明算子真的在 NPU 上跑 —— ggml-backend 会把 HTP 不支持的算子
+  /// 静默回落到 CPU，而这一过程 Dart 侧完全不可见。
+  ///
+  /// 这张卡片给出三样东西：
+  /// 1. **结论**（运行中 / 疑似回落 / 已回退 / 未启用），一眼看懂；
+  /// 2. **真实数字**（decode token/s 与采样次数），可以自己核对；
+  /// 3. **回退原因**（若加载阶段就失败），指出具体卡在哪一步。
+  ///
+  /// ## 判定口径的诚实性
+  ///
+  /// `token/s` 不是原生 perf 计数器（`llama_cpp_dart` 的 isolate 协议没有透出
+  /// `llama_perf_context`），而是用「`DoneEvent.generatedCount` ÷ 首 token 后的
+  /// 墙钟时间」算出来的。它对「NPU 是否生效」足够灵敏（真机 CPU 与 NPU
+  /// 的 decode 速度差 1.3~2 倍），但**不是**精确的硬件计数器，所以文案里
+  /// 一律用「疑似」而不是「确认」。
+  Widget _buildNpuMonitorCard(TranslationService service) {
+    final status = service.mtNpuStatus;
+    final tps = service.mtTokensPerSecond;
+    final samples = service.mtInferenceCount;
+    final fallbackReason = service.mtComputeFallbackReason;
+
+    final Color accent;
+    final IconData icon;
+    final String conclusion;
+    if (status == null) {
+      accent = Colors.grey;
+      icon = Icons.memory_rounded;
+      conclusion = '翻译引擎未加载，无法判定 NPU 状态。';
+    } else {
+      switch (status) {
+        case MtNpuStatus.notRequested:
+          accent = Colors.blueGrey;
+          icon = Icons.developer_board_rounded;
+          conclusion = '当前为 CPU 模式，NPU 未参与推理。';
+        case MtNpuStatus.active:
+          accent = Colors.greenAccent;
+          icon = Icons.bolt_rounded;
+          conclusion = 'Hexagon NPU 正在驱动翻译模型。';
+        case MtNpuStatus.suspectedFallback:
+          accent = Colors.orangeAccent;
+          icon = Icons.warning_amber_rounded;
+          conclusion = '已请求 NPU，但推理速度接近 CPU 水平 —— '
+              '算子可能已回落到 CPU。';
+        case MtNpuStatus.fallback:
+          accent = Colors.redAccent;
+          icon = Icons.error_outline_rounded;
+          conclusion = 'NPU 加载失败，已自动回退到 CPU。';
+      }
+    }
+
+    return _buildCard(
+      title: 'NPU 运行监控',
+      icon: Icons.memory_rounded,
+      action: TextButton.icon(
+        key: const ValueKey<String>('npu-monitor-refresh'),
+        onPressed: () => setState(() {}),
+        icon: const Icon(Icons.refresh_rounded, size: 15),
+        label: const Text('刷新', style: TextStyle(fontSize: 12)),
+        style: TextButton.styleFrom(
+          foregroundColor: Colors.blue[300],
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          minimumSize: const Size(0, 32),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionHint(
+            '这里的结论来自真实推理速度，而不是「模型被分配到了哪个设备」。'
+            'ggml 调度器会把 NPU 不支持的算子静默回落到 CPU，'
+            '只有速度能反映实际执行设备。',
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 18, color: accent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  conclusion,
+                  key: const ValueKey<String>('npu-monitor-conclusion'),
+                  style: TextStyle(
+                    color: accent,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildStatusRow(
+            '推理速度',
+            tps == null
+                ? '尚无样本（说几句话后自动采样）'
+                : '${tps.toStringAsFixed(1)} token/s · $samples 次采样',
+            valueColor: tps == null ? Colors.grey : accent,
+          ),
+          if (fallbackReason != null) ...[
+            _buildStatusRow(
+              '回退原因',
+              fallbackReason,
+              valueColor: Colors.redAccent,
+              isError: true,
+            ),
+          ],
+          if (status == MtNpuStatus.suspectedFallback) ...[
+            const SizedBox(height: 4),
+            Text(
+              '参考：本机 CPU 约 6~9 token/s，NPU 正常时应达到 9 token/s 以上。'
+              '若持续偏低，可切回 CPU（NPU 回落时反而更慢）。',
+              style: TextStyle(
+                color: Colors.grey[600],
+                fontSize: 10,
+                height: 1.6,
+              ),
+            ),
+          ],
+          if (status == MtNpuStatus.active) ...[
+            const SizedBox(height: 4),
+            Text(
+              '采样口径：首 token 之后的墙钟时间 ÷ 生成 token 数。'
+              '数值会随句子长度与上下文浮动，属正常现象。',
+              style: TextStyle(
+                color: Colors.grey[600],
+                fontSize: 10,
+                height: 1.6,
+              ),
+            ),
+          ],
         ],
       ),
     );

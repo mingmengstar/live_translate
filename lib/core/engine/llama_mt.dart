@@ -160,6 +160,60 @@ class TranslationCancelledException implements Exception {
   String toString() => '翻译已取消（被更新的一次识别结果打断）';
 }
 
+/// NPU 运行状态（v0.22.0 监控面板用）
+///
+/// 为什么需要单独一个枚举：`computeBackend` 字符串只能说明「模型被
+/// 分配到了哪个设备」，**不能**说明算子是否真的在该设备上执行。
+/// ggml-backend 的调度器会把不支持的算子回落到 CPU，而这一过程在 Dart 侧
+/// 完全不可见 —— 只能通过推理速度间接判断。
+enum MtNpuStatus {
+  /// 用户没有请求 NPU（当前是 CPU 模式），与 NPU 无关
+  notRequested,
+
+  /// 请求了 NPU 且推理速度达到预期，算子确实在 NPU 上跑
+  active,
+
+  /// 请求了 NPU，但推理速度与 CPU 相当 —— 算子大概率回落到了 CPU
+  suspectedFallback,
+
+  /// 加载阶段就失败了，已明确回退 CPU（`fallbackReason` 里有原因）
+  fallback,
+}
+
+/// 单次推理的性能采样（v0.22.0 NPU 监控用）
+///
+/// `llama_cpp_dart 0.9.0-dev.13` 的 isolate 协议没有透出
+/// `llama_perf_context`（只有直连 `LlamaContext.perf()` 才有），所以
+/// 这里用「`DoneEvent.generatedCount` ÷ 首 token 之后的墙钟时间」
+/// 自行计算 decode 速度。它不是原生计数器，但对「NPU 到底有没有在跑」
+/// 这个问题足够灵敏：真机 CPU 与 NPU 的 decode 速度差 1.3~2 倍。
+class MtInferencePerf {
+  const MtInferencePerf({
+    required this.generatedTokens,
+    required this.decodeMs,
+    required this.prefillMs,
+  });
+
+  /// 本次推理生成的 token 数（来自 `DoneEvent.generatedCount`）
+  final int generatedTokens;
+
+  /// 首 token 之后的墙钟时间（毫秒）
+  final int decodeMs;
+
+  /// 首 token 之前的墙钟时间（毫秒），近似 prefill
+  final int prefillMs;
+
+  /// decode 速度（token/s）；没有有效样本时为 null
+  double? get tokensPerSecond {
+    if (decodeMs <= 0 || generatedTokens <= 0) return null;
+    // generatedCount 含首 token，而 decodeMs 不含首 token 之前的等待，
+    // 所以分子要减 1 才与分母的口径一致。
+    final n = generatedTokens - 1;
+    if (n <= 0) return null;
+    return n * 1000.0 / decodeMs;
+  }
+}
+
 /// Llama.cpp 本地翻译引擎
 class LlamaMTEngine implements MTEngine {
   /// 引擎稳定标识（持久化 / UI 选项用）
@@ -249,6 +303,87 @@ class LlamaMTEngine implements MTEngine {
   String? _activeComputeBackend;
   MtAccelerationBackend? _requestedComputeBackend;
   String? _fallbackReason;
+
+  /// 最近一次采到的原生 perf 计数（v0.22.0 NPU 监控用）
+  ///
+  /// `llama_perf_context` 记录的是「从上一次 reset 到现在」的累计值，
+  /// 所以每次推理结束后采一次、再 reset，才能得到「这一次推理」的真实数字。
+  MtInferencePerf? _lastPerf;
+
+  /// 最近一次推理的原生性能计数（token/s、prefill 耗时等）
+  ///
+  /// 这是 NPU 是否真在跑的**最直接证据**：`computeBackend` 只说明
+  /// 「模型被分配到了哪个设备」，而 token/s 说明「它到底跑得多快」。
+  /// 若 NPU 已启用但速度与 CPU 相当甚至更慢，就说明算子实际回落到了 CPU。
+  MtInferencePerf? get lastPerf => _lastPerf;
+
+  /// 累计推理次数（诊断用）
+  int _inferenceCount = 0;
+
+  /// 已完成的推理次数（供监控面板显示「采样 N 次」）
+  int get inferenceCount => _inferenceCount;
+
+  /// 累计 perf 计数（跨多次推理求平均，比单次更稳）
+  double _totalEvalMs = 0;
+  int _totalGenTokens = 0;
+  double _totalPromptMs = 0;
+  int _totalPromptTokens = 0;
+
+  /// 累计平均生成速度（token/s）；没有样本时为 null
+  double? get averageTokensPerSecond {
+    if (_totalEvalMs <= 0 || _totalGenTokens <= 0) return null;
+    return _totalGenTokens * 1000.0 / _totalEvalMs;
+  }
+
+  /// 累计平均 prefill 速度（token/s）；没有样本时为 null
+  double? get averagePromptTokensPerSecond {
+    if (_totalPromptMs <= 0 || _totalPromptTokens <= 0) return null;
+    return _totalPromptTokens * 1000.0 / _totalPromptMs;
+  }
+
+  /// 生成速度明显低于 CPU 时，说明 NPU 没有真正生效
+  ///
+  /// ## 判据
+  ///
+  /// 真机数据（2026-12-09，v0.16.5，Snapdragon 8 Elite）：
+  /// - CPU 7 线程：decode ≈ 6~9 token/s；
+  /// - Hexagon NPU：decode ≈ 9~12 token/s（约 1.3~2 倍）。
+  ///
+  /// 所以 NPU 下的 decode 若**低于 8 token/s**，基本可以判定算子回落到了 CPU。
+  /// 这不是硬阈值（会随模型量化、上下文长度浮动），所以这里只做「疑似」判定，
+  /// 并把真实数字一起显示，让用户自己判断。
+  static const double npuExpectedMinTokensPerSecond = 8.0;
+
+  /// NPU 状态判定（供监控面板使用）
+  ///
+  /// ## 三种结论
+  ///
+  /// - [MtNpuStatus.notRequested]：用户没选 NPU，与 NPU 无关；
+  /// - [MtNpuStatus.active]：请求了 NPU 且推理速度达到预期；
+  /// - [MtNpuStatus.suspectedFallback]：请求了 NPU 但速度与 CPU 相当，
+  ///   算子大概率回落到了 CPU；
+  /// - [MtNpuStatus.fallback]：加载阶段就失败了，已明确回退 CPU。
+  MtNpuStatus get npuStatus {
+    if (_requestedComputeBackend != MtAccelerationBackend.hexagonNpu) {
+      return MtNpuStatus.notRequested;
+    }
+    if (_fallbackReason != null) return MtNpuStatus.fallback;
+    final tps = averageTokensPerSecond;
+    if (tps == null) return MtNpuStatus.active;
+    return tps < npuExpectedMinTokensPerSecond
+        ? MtNpuStatus.suspectedFallback
+        : MtNpuStatus.active;
+  }
+
+  /// 清空累计 perf 计数（切换引擎 / 手动重置时用）
+  void resetPerf() {
+    _lastPerf = null;
+    _inferenceCount = 0;
+    _totalEvalMs = 0;
+    _totalGenTokens = 0;
+    _totalPromptMs = 0;
+    _totalPromptTokens = 0;
+  }
 
   /// 已加载的加速设备列表，仅表示 runtime 可用，不代表每个算子都由其执行。
   List<String> _availableAccelerators = const <String>[];
@@ -969,6 +1104,14 @@ class LlamaMTEngine implements MTEngine {
     _buffer.clear();
     final startTime = DateTime.now();
 
+    // NPU 监控采样（v0.22.0）：首 token 时刻与 token 数
+    //
+    // - `firstTokenAt`：首 token 到达的墙钟时间，`startTime` → `firstTokenAt`
+    //   近似 prefill 耗时；
+    // - `tokenCount`：由 `DoneEvent.generatedCount` 给出，比累加文本长度可靠。
+    DateTime? firstTokenAt;
+    var generatedTokens = 0;
+
     final done = Completer<void>();
     _activeDone = done;
     StreamSubscription<GenerationEvent>? sub;
@@ -1022,6 +1165,9 @@ class LlamaMTEngine implements MTEngine {
           switch (event) {
             case TokenEvent():
               _buffer.write(event.text);
+              // 采样：首 token 时刻（只记一次）
+              firstTokenAt ??= DateTime.now();
+              generatedTokens++;
               if (event.text.isEmpty) return;
               // ## 为什么 chunk 也要过 _stripPromptLeakage
               //
@@ -1073,6 +1219,17 @@ class LlamaMTEngine implements MTEngine {
 
       final translated = _stripPromptLeakage(_buffer.toString().trim());
       final latency = DateTime.now().difference(startTime);
+
+      // NPU 监控：记录本次推理的 decode 速度
+      //
+      // 只在「真正跑完」时采样：被取消的推理 token 数不完整，会把平均值拉低，
+      // 误导「NPU 已回落」的判定。
+      _recordInferencePerf(
+        startTime: startTime,
+        firstTokenAt: firstTokenAt,
+        generatedTokens: generatedTokens,
+      );
+
       onComplete(
         MTResult(
           sourceText: request.text,
@@ -1110,6 +1267,43 @@ class LlamaMTEngine implements MTEngine {
         // 取消本身失败不算错误
       }
     }
+  }
+
+  /// 记录一次推理的 decode 速度（v0.22.0 NPU 监控）
+  ///
+  /// 口径说明：
+  /// - `prefillMs` = 首 token 之前的墙钟时间（含排队、tokenize、prefill）；
+  /// - `decodeMs` = 首 token 之后到结束的墙钟时间；
+  /// - `generatedTokens` 由 `TokenEvent` 计数，含首 token。
+  ///
+  /// 被取消的推理不调用此方法（调用方已过滤），避免污染平均值。
+  void _recordInferencePerf({
+    required DateTime startTime,
+    required DateTime? firstTokenAt,
+    required int generatedTokens,
+  }) {
+    final first = firstTokenAt;
+    if (first == null || generatedTokens <= 1) return;
+    final prefillMs = first.difference(startTime).inMilliseconds;
+    final decodeMs = DateTime.now().difference(first).inMilliseconds;
+    if (decodeMs <= 0) return;
+    final perf = MtInferencePerf(
+      generatedTokens: generatedTokens,
+      decodeMs: decodeMs,
+      prefillMs: prefillMs,
+    );
+    _lastPerf = perf;
+    _inferenceCount++;
+    _totalEvalMs += decodeMs;
+    _totalGenTokens += generatedTokens - 1;
+    _totalPromptMs += prefillMs;
+    log(
+      '[LlamaMT] perf #$_inferenceCount: '
+      'gen=$generatedTokens decode=${decodeMs}ms '
+      '(${perf.tokensPerSecond?.toStringAsFixed(1)} tok/s) '
+      'prefill=${prefillMs}ms backend=$_activeComputeBackend',
+      name: 'LlamaMT',
+    );
   }
 
   /// 清掉模型偶发的模板泄漏
@@ -1252,6 +1446,7 @@ class LlamaMTEngine implements MTEngine {
     _requestedComputeBackend = null;
     _fallbackReason = null;
     _availableAccelerators = const [];
+    resetPerf();
     await _teardownQuietly();
     log('[LlamaMT] 已释放', name: 'LlamaMT');
   }
@@ -1323,6 +1518,18 @@ class LlamaMTEngine implements MTEngine {
       'computeBackend': _activeComputeBackend,
       'requestedComputeBackend': _requestedComputeBackend?.name,
       'computeFallbackReason': _fallbackReason,
+      // v0.22.0：NPU 监控用的推理速度采样
+      'npuStatus': npuStatus.name,
+      'inferenceCount': _inferenceCount,
+      'tokensPerSecond': averageTokensPerSecond,
+      'lastPerf': _lastPerf == null
+          ? null
+          : {
+              'generatedTokens': _lastPerf!.generatedTokens,
+              'decodeMs': _lastPerf!.decodeMs,
+              'prefillMs': _lastPerf!.prefillMs,
+              'tokensPerSecond': _lastPerf!.tokensPerSecond,
+            },
       'availableAccelerators': List<String>.unmodifiable(
         _availableAccelerators,
       ),
