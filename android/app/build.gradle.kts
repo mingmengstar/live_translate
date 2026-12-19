@@ -89,6 +89,20 @@ android {
             }
         }
     }
+
+    packaging {
+        jniLibs {
+            // 真机事实（Run #58 安装包，code_cache/llama_mt_native.log:1016）：
+            //   ggml-hex: HTP0 failed to open session : uri file:///libggml-htp-v81.so ... error 0x80000406
+            // HTP 设备枚举、33 层分配全部成功，失败只发生在 FastRPC 打开会话这一步。
+            // llama.cpp 的 htp_lib_dir() 用 dladdr 反查 libggml-hexagon.so 的磁盘目录；
+            // 默认 extractNativeLibs=false 时 .so 只存在于 APK 内、磁盘无目录，
+            // 反查返回空 → 会话 URI 退化成裸文件名 file:///libggml-htp-v81.so → 必然失败。
+            // 打开 legacy packaging 让安装时把 .so 解压到 lib/arm64/，HTP skel 库才能被找到。
+            // 不要改成 false：那会让 Hexagon NPU 静默退回 CPU（用户看到「NPU 回退」）。
+            useLegacyPackaging = true
+        }
+    }
 }
 
 flutter {

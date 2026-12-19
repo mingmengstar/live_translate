@@ -312,6 +312,32 @@ void main() {
       );
     });
 
+    test('Android 打包必须解压 jniLibs（useLegacyPackaging = true）', () {
+      // 真机证据（Run #58 包，code_cache/llama_mt_native.log:1016）：
+      //   ggml-hex: HTP0 failed to open session : uri file:///libggml-htp-v81.so ... error 0x80000406
+      // HTP 设备枚举与 33 层分配都成功，只有 FastRPC 打开会话失败。
+      // llama.cpp 的 htp_lib_dir() 用 dladdr 反查 libggml-hexagon.so 的磁盘目录；
+      // extractNativeLibs=false 时 .so 只存在于 APK 内、磁盘无 lib/arm64 目录 →
+      // 反查为空 → 会话 URI 退化成裸文件名 → Hexagon NPU 永远只能「NPU 回退」。
+      final gradle = File(
+        'android${Platform.pathSeparator}app'
+        '${Platform.pathSeparator}build.gradle.kts',
+      );
+      expect(gradle.existsSync(), isTrue);
+      final content = gradle.readAsStringSync();
+      expect(
+        RegExp(r'useLegacyPackaging\s*=\s*true').hasMatch(content),
+        isTrue,
+        reason: 'gradle 必须打开 packaging.jniLibs.useLegacyPackaging=true，'
+            '否则 Hexagon HTP 会话打不开、NPU 静默回退 CPU。',
+      );
+      expect(
+        RegExp(r'useLegacyPackaging\s*=\s*false').hasMatch(content),
+        isFalse,
+        reason: '禁止把它改回 false。',
+      );
+    });
+
     test('llama_mt.dart 不再使用 0.2.x 的旧 API', () {
       final source = File(
         'lib${Platform.pathSeparator}core'

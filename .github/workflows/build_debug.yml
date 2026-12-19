@@ -187,6 +187,39 @@ jobs:
           fi
           echo "All required llama.cpp native libraries are present in the arm64 debug APK."
 
+      # 14b. 硬校验：APK 必须 extractNativeLibs=true（jniLibs.useLegacyPackaging = true）。
+      #      否则 .so 只存在于 APK 内、磁盘无 lib/arm64 目录，llama.cpp 的 htp_lib_dir()
+      #      用 dladdr 反查失败 → HTP 会话 URI 退化成 file:///libggml-htp-v81.so →
+      #      FastRPC 报 0x80000406 → Hexagon NPU 永远只能「NPU 回退」到 CPU。
+      #      历史真机证据：code_cache/llama_mt_native.log:1016（Run #58 包）。
+      - name: Verify extractNativeLibs=true in debug APK (hard gate)
+        run: |
+          set -euo pipefail
+          APK=$(ls build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk 2>/dev/null \
+                 || ls build/app/outputs/flutter-apk/app-debug.apk 2>/dev/null || echo "")
+          if [ -z "$APK" ]; then
+            echo "::error::No arm64 debug APK found."
+            exit 1
+          fi
+          AAPT2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | tail -1 || echo "")
+          if [ -z "$AAPT2" ]; then
+            echo "::error::aapt2 not found under ANDROID_HOME=$ANDROID_HOME"
+            exit 1
+          fi
+          echo "=== extractNativeLibs in $APK ==="
+          MANIFEST_TREE=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$APK")
+          LINE=$(echo "$MANIFEST_TREE" | grep -i 'extractNativeLibs' | head -1 || true)
+          echo "${LINE:-(no extractNativeLibs attribute found -> platform default = true)}"
+          # aapt2 把 boolean 打成 (type 0x12)0xffffffff（true）/ (type 0x12)0x0（false）。
+          # 属性缺省等价于平台默认值 true；只有明确写成 false 才失败。
+          if [ -n "$LINE" ] && grep -qF '(type 0x12)0x0' <<< "$LINE" \
+             && ! grep -qF '0xffffffff' <<< "$LINE"; then
+            echo "::error::extractNativeLibs=false — Hexagon NPU will silently fall back to CPU."
+            echo "Fix: android/app/build.gradle.kts -> android { packaging { jniLibs { useLegacyPackaging = true } } }"
+            exit 1
+          fi
+          echo "OK   extractNativeLibs is enabled (Hexagon HTP skel libs will be extracted on install)"
+
       # 15. 上传 artifact（不创建 Release，避免污染版本列表）
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
