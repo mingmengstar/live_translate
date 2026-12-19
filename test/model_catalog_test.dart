@@ -167,20 +167,40 @@ void main() {
         ModelCatalog.mtSpec(MtModelVariant.hyMt2StreamRevise).promptStyle,
         MtPromptStyle.hyMt2Stream,
       );
-    });
-
-    test('只保留两个 StreamRevise 模型（不再有旧 Hy-MT1.5 / Qwen）', () {
-      expect(MtModelVariant.values.length, 2);
-      final names =
-          MtModelVariant.values.map((v) => ModelCatalog.mtFileFor(v).fileName);
+      // v0.24.0：PLaMo 3 用第三套模板（PFML3 文档格式），与前两套都不同
       expect(
-        names.every((n) => n.contains('stream-revise')),
-        isTrue,
-        reason: '所有翻译模型都必须是 StreamRevise 流式版：$names',
+        ModelCatalog.mtSpec(MtModelVariant.plamo3Translate08b).promptStyle,
+        MtPromptStyle.plamo3Pfml,
       );
     });
 
-    test('翻译模型指向用户指定的两个 HuggingFace 仓库', () {
+    test('三个模板风格互不相同（混用不报错但会输出原文）', () {
+      final styles =
+          MtModelVariant.values.map((v) => ModelCatalog.mtSpec(v).promptStyle);
+      expect(styles.toSet().length, MtModelVariant.values.length);
+    });
+
+    test('只保留两个 StreamRevise 模型 + PLaMo 3 Translate', () {
+      expect(MtModelVariant.values.length, 3);
+      final names = MtModelVariant.values
+          .map((v) => ModelCatalog.mtFileFor(v).fileName)
+          .toList();
+      // 两个 StreamRevise 必须仍带 stream-revise 标记
+      expect(
+        names
+            .where((n) => n.contains('stream-revise'))
+            .length,
+        2,
+        reason: 'Hy-MT2 / Hy-MT3 必须是 StreamRevise 流式版：$names',
+      );
+      expect(
+        names.any((n) => n.contains('plamo-3-translate')),
+        isTrue,
+        reason: 'PLaMo 3 Translate 权重必须在清单里：$names',
+      );
+    });
+
+    test('翻译模型指向用户指定的 HuggingFace 仓库', () {
       expect(
         ModelCatalog
             .mtFileFor(MtModelVariant.hyMt2StreamRevise)
@@ -192,6 +212,17 @@ void main() {
             .mtFileFor(MtModelVariant.hyMt3StreamRevise)
             .url,
         contains('febilly/Hy-MT3-1.8B-StreamRevise-GGUF'),
+      );
+      expect(
+        ModelCatalog.mtFileFor(MtModelVariant.plamo3Translate08b).url,
+        contains('pfnet/plamo-3-translate-0.8b-GGUF'),
+      );
+    });
+
+    test('PLaMo 3 体积与 HF 声明一致（错则永远判定下载不完整）', () {
+      expect(
+        ModelCatalog.mtFileFor(MtModelVariant.plamo3Translate08b).sizeBytes,
+        573126848,
       );
     });
   });

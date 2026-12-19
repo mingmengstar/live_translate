@@ -441,6 +441,7 @@ class LlamaMTEngine implements MTEngine {
   MtModelVariant get variantFromStyle => switch (_promptStyle) {
     MtPromptStyle.hyMt2Stream => MtModelVariant.hyMt2StreamRevise,
     MtPromptStyle.hyMt3Stream => MtModelVariant.hyMt3StreamRevise,
+    MtPromptStyle.plamo3Pfml => MtModelVariant.plamo3Translate08b,
   };
 
   /// 仅测试注入用：直接指定模板风格
@@ -540,6 +541,7 @@ class LlamaMTEngine implements MTEngine {
     _promptStyle = switch (styleName) {
       'hyMt2Stream' => MtPromptStyle.hyMt2Stream,
       'hyMt3Stream' => MtPromptStyle.hyMt3Stream,
+      'plamo3Pfml' => MtPromptStyle.plamo3Pfml,
       _ => _promptStyle,
     };
 
@@ -582,6 +584,8 @@ class LlamaMTEngine implements MTEngine {
           MtModelVariant.hyMt2StreamRevise,
         'hy-mt3-1.8b-stream-revise-q4_k_m.gguf' =>
           MtModelVariant.hyMt3StreamRevise,
+        'plamo-3-translate-0.8b-q4_k_m.gguf' =>
+          MtModelVariant.plamo3Translate08b,
         _ => variantFromStyle, // 兜底：沿用当前模板
       };
       _promptStyle = ModelCatalog.mtSpec(actualVariant).promptStyle;
@@ -984,6 +988,140 @@ class LlamaMTEngine implements MTEngine {
   String _sourceName() => LanguageRegistry.mtPromptName(sourceLanguage);
 
   // ---------------------------------------------------------------------------
+  // PLaMo 3 Translate（PFML3 结构化文档格式）
+  // ---------------------------------------------------------------------------
+
+  /// PLaMo 的语言代码：`zh` → `zh-hans`，其余与项目一致（`en` / `ja`）
+  ///
+  /// 模型卡明确：简体中文必须写 `zh-hans`（`zh` 不是合法值，会被模板拒绝）。
+  String _plamoLangCode(String code) {
+    switch (code) {
+      case 'zh':
+        return 'zh-hans';
+      default:
+        return code;
+    }
+  }
+
+  /// 按 PLaMo 3 Translate 官方 PFML3 格式拼 prompt
+  ///
+  /// 来源：`pfnet/plamo-3-translate-*-GGUF` 的 README「PFML3 Prompt Format」。
+  ///
+  /// ```text
+  /// <|plamo:tag|>dataset<|plamo:msg|>translation
+  /// <|plamo:tag|>context<|plamo:msg|>{前文}
+  /// <|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>{上一版原文}
+  /// <|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>{上一版译文}
+  /// <|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>ja<|plamo:msg|>{当前原文}
+  /// <|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>en<|plamo:msg|>
+  /// ```
+  ///
+  /// ## 与 Hy-MT 的三处硬差异（写错不会报错，只会输出原文 / 乱码）
+  ///
+  /// 1. **不含换行**：官方原文强调「The actual prompt contains no line breaks」，
+  ///    示例里的多行只是 Python 字符串拆行，拼接后是一整行；
+  /// 2. **不是 chat 模板**：没有 system / user 角色，也**不能**套
+  ///    `wrapAsHyChat()`——那两个 `<｜hy_User｜>` 标记它对不认识；
+  /// 3. **BOS 交给 llama.cpp 加**：官方说「do not add it to the beginning」，
+  ///    所以这里 `addSpecial` 传 true（与 Hy-MT 相反）。
+  ///
+  /// ## 历史对（input/output）是「前缀复用」的唯一途径
+  ///
+  /// PLaMo 没有 Hy-MT 那种「上一版译文」独立槽位，它是把上一轮的
+  /// `input`（原文）+ `output`（译文）作为一对塞进文档历史，再写当前
+  /// `input` 和空的 `output`。**两者必须成对给**：只给了一半等于给模型
+  /// 一段没有对照的历史，反而干扰。
+  String _buildPlamo3Prompt(StreamTranslateRequest request) {
+    final src = _plamoLangCode(sourceLanguage);
+    final tgt = _plamoLangCode(targetLanguage);
+    final b = StringBuffer()
+      ..write('<|plamo:tag|>dataset<|plamo:msg|>translation');
+
+    // 前文上下文：单块 context。多句用空格拼成一段（此处刻意不放换行）。
+    if (request.recentSources.isNotEmpty) {
+      final context = request.recentSources
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .join(' ');
+      if (context.isNotEmpty) {
+        b.write('<|plamo:tag|>context<|plamo:msg|>$context');
+      }
+    }
+
+    // 上一轮原文 + 译文：成对才写（官方「Translation history」形式）
+    final prevSource = request.previousSource.trim();
+    final prevTrans = request.previousTranslation.trim();
+    if (prevSource.isNotEmpty && prevTrans.isNotEmpty) {
+      b.write(
+        '<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>$src'
+        '<|plamo:msg|>$prevSource',
+      );
+      b.write(
+        '<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>$tgt'
+        '<|plamo:msg|>$prevTrans',
+      );
+    }
+
+    // 当前原文 + 空 output（生成起点）
+    b.write(
+      '<|plamo:tag|>input<|plamo:key|>lang<|plamo:val|>$src'
+      '<|plamo:msg|>${request.text.trim()}',
+    );
+    b.write(
+      '<|plamo:tag|>output<|plamo:key|>lang<|plamo:val|>$tgt'
+      '<|plamo:msg|>',
+    );
+    return b.toString();
+  }
+
+  /// PLaMo 的停止标记：模型生成到 `<|plamo:tag|>` / `<|plamo:bos|>` 即停
+  ///
+  /// `llama_cpp_dart 0.9.0-dev.13` 的 `generate()` **没有 stop 参数**
+  /// （只有 maxTokens），所以这里在流上自己截断：一旦累计文本里出现
+  /// 任一停止标记，保留其之前的部分并提前结束本次生成。
+  static const List<String> _plamoStopMarkers = [
+    '<|plamo:tag|>',
+    '<|plamo:bos|>',
+  ];
+
+  /// 若累计文本里出现 PLaMo 停止标记就把它及之后的内容截掉，返回是否有命中
+  ///
+  /// token 流可能把一个标记拆成几个 token（`<|plamo:` + `tag` + `|>`），
+  /// 因此这里对**累计文本**做整串查找，而不是只看当前 token。
+  bool _truncateAtStopMarker() {
+    final text = _buffer.toString();
+    var cut = -1;
+    for (final marker in _plamoStopMarkers) {
+      final idx = text.indexOf(marker);
+      if (idx >= 0 && (cut < 0 || idx < cut)) cut = idx;
+    }
+    if (cut < 0) return false;
+    final kept = text.substring(0, cut);
+    _buffer
+      ..clear()
+      ..write(kept);
+    return true;
+  }
+
+  /// 去掉末尾「只写了一半的停止标记」（`<|plam` 这种）
+  ///
+  /// 不处理的话，标记的前半截会先上屏再被下一帧抹掉，字幕末尾闪一下乱码。
+  String _stripTrailingPartialMarker(String text) {
+    for (final marker in _plamoStopMarkers) {
+      // 最多回溯 marker.length - 1 个字符，看它是不是 marker 的前缀
+      final max = text.length < marker.length - 1
+          ? text.length
+          : marker.length - 1;
+      for (var n = max; n > 0; n--) {
+        if (text.endsWith(marker.substring(0, n))) {
+          return text.substring(0, text.length - n);
+        }
+      }
+    }
+    return text;
+  }
+
+  // ---------------------------------------------------------------------------
   // Hy 系列 chat 模板包装（**P0：漏了它模型输出的就是原文或乱码**）
   // ---------------------------------------------------------------------------
 
@@ -1036,6 +1174,10 @@ class LlamaMTEngine implements MTEngine {
   /// 内含 `<｜hy_begin▁of▁sentence｜><｜hy_User｜>…<｜hy_Assistant｜>`，
   /// 因此调用 generate 时**必须** `addSpecial: false`（否则会重复加 BOS）。
   String buildPrompt(StreamTranslateRequest request) {
+    // PLaMo 3 是 PFML3 文档格式，**不是 chat 对话**：不能套 hy wrapper。
+    if (_promptStyle == MtPromptStyle.plamo3Pfml) {
+      return _buildPlamo3Prompt(request);
+    }
     final body = switch (_promptStyle) {
       // Hy-MT3 要求中文语言名
       MtPromptStyle.hyMt3Stream => _buildHyMt3Prompt(
@@ -1047,6 +1189,8 @@ class LlamaMTEngine implements MTEngine {
         request,
         LanguageRegistry.mtPromptName(targetLanguage),
       ),
+      // 上面已提前返回，这里只为满足穷尽检查
+      MtPromptStyle.plamo3Pfml => _buildPlamo3Prompt(request),
     };
     return wrapAsHyChat(body);
   }
@@ -1064,6 +1208,8 @@ class LlamaMTEngine implements MTEngine {
           request,
           LanguageRegistry.mtPromptName(targetLanguage),
         );
+      case MtPromptStyle.plamo3Pfml:
+        return _buildPlamo3Prompt(request);
     }
   }
 
@@ -1136,10 +1282,14 @@ class LlamaMTEngine implements MTEngine {
         // 否则 tokenizer 会再加一次 BOS，prompt 开头变成两个 BOS token，
         // 模型表现会明显变差。
         //
+        // 例外：PLaMo 3（PFML3）的官方提示明确要求「do not add BOS to the
+        // prompt, llama.cpp adds it automatically」—— 它的提示词里没有
+        // `<|plamo:bos|>` 起始符，所以这一路必须让 tokenizer 自己加。
+        //
         // `parseSpecial` 保持默认 true：wrapper 里的三个标记都是词表中的
         // 独立 special token，必须被识别成 token 而不是普通文本。
         prompt: buildPrompt(request),
-        addSpecial: false,
+        addSpecial: _promptStyle == MtPromptStyle.plamo3Pfml,
         sampler: _sampler,
         // 中间结果可以按原文长度收紧生成预算（见 [StreamTranslateRequest
         // .tokenBudget]）；定稿不传，仍用 `_maxTokens`。
@@ -1169,6 +1319,19 @@ class LlamaMTEngine implements MTEngine {
               firstTokenAt ??= DateTime.now();
               generatedTokens++;
               if (event.text.isEmpty) return;
+              // ## PLaMo 3 的停止标记必须自己截（v0.24.0）
+              //
+              // `llama_cpp_dart 0.9.0-dev.13` 的 generate() 没有 stop 参数，
+              // 而 PLaMo 的官方用法是 `stop=["<|plamo:tag|>", "<|plamo:bos|>"]`。
+              // 不截的话，模型会把下一个 tag 当正文继续生成到 maxTokens 用光，
+              // 字幕尾巴会多出一截无意义内容。
+              if (_promptStyle == MtPromptStyle.plamo3Pfml &&
+                  _truncateAtStopMarker()) {
+                if (!done.isCompleted) done.complete();
+                // 主动退订：后续 token 已经没意义，继续收只会浪费
+                sub?.cancel();
+                return;
+              }
               // ## 为什么 chunk 也要过 _stripPromptLeakage
               //
               // 这个回调是「边出 token 边上屏」的数据源。以前它是空实现，
@@ -1179,9 +1342,15 @@ class LlamaMTEngine implements MTEngine {
               // 清洗是幂等的：没有标记时原样返回，不会破坏正常文本。
               final partial = _stripPromptLeakage(_buffer.toString());
               if (partial.isEmpty) return;
+              // PLaMo：模型逐 token 吐出标记时，末尾可能只到了半截
+              // （`<|plam`），先剥掉再上屏，避免字幕尾巴闪一下乱码。
+              final visible = _promptStyle == MtPromptStyle.plamo3Pfml
+                  ? _stripTrailingPartialMarker(partial)
+                  : partial;
+              if (visible.isEmpty) return;
               onChunk(
                 MTChunk(
-                  text: partial,
+                  text: visible,
                   isFinal: false,
                   chunkIndex: _buffer.length,
                 ),
@@ -1217,7 +1386,11 @@ class LlamaMTEngine implements MTEngine {
         return;
       }
 
-      final translated = _stripPromptLeakage(_buffer.toString().trim());
+      final translatedRaw = _stripPromptLeakage(_buffer.toString().trim());
+      // PLaMo：定稿里同样要清掉「只写了一半的停止标记」
+      final translated = _promptStyle == MtPromptStyle.plamo3Pfml
+          ? _stripTrailingPartialMarker(translatedRaw).trim()
+          : translatedRaw;
       final latency = DateTime.now().difference(startTime);
 
       // NPU 监控：记录本次推理的 decode 速度

@@ -336,15 +336,78 @@ class DownloadManager extends ChangeNotifier {
   Future<File?> _resolveStoreFile() async {
     if (_storeFile != null) return _storeFile;
     try {
-      final tmp = Directory.systemTemp;
-      final dir = Directory('${tmp.parent.path}${Platform.pathSeparator}files');
-      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final dir = await _resolveStoreDir();
+      if (dir == null) return null;
       _storeFile = File('${dir.path}${Platform.pathSeparator}$_kFileName');
       return _storeFile;
     } catch (_) {
       return null;
     }
   }
+  /// 仅用于测试：把持久化文件重定向到隔离目录
+  ///
+  /// 不隔离会出现「测试间互相污染」：某个用例把并发数改成 1 写进
+  /// `download_concurrency.txt`，下一个用例 `debugReset()` 把内存重置成
+  /// 3，但 `load()` 又把这个 1 读回来 —— 于是 3 个包只有 1 个在跑，
+  /// 表现为「并发调度坏了」（v0.24.0 排查过：真实原因是这个残留文件，
+  /// 不是 `_pump` 本身）。
+  @visibleForTesting
+  bool debugIsolatePersistence = false;
+
+  /// 测试隔离时使用的临时根目录（null 表示还没建）
+  Directory? _debugRoot;
+
+  /// 调试代数：`debugReset()` 递增。`_runTask` 在启动时记下当时代数，
+  /// 之后每次 await 回来都对一下 —— 代数变了说明这是上一个用例遗留的协程，
+  /// 必须直接退出（否则它会用新用例注入的 loader 工厂再启动一轮，
+  /// 「取消后能重新拉起」的用例就会看到 started=4 而不是 1）。
+  int _debugGeneration = 0;
+
+  /// 测试隔离：清掉隔离目录里的持久化文件（`debugReset()` 会调用）
+  ///
+  /// 只删文件、保留目录：目录若被删掉，上一个用例残留的异步 `_persist()`
+  /// 会在写盘时报 PathNotFound（刷一堆无意义的日志）。
+  void _resetDebugPersistence() {
+    if (!debugIsolatePersistence) return;
+    try {
+      final root = _debugRoot;
+      if (root != null && root.existsSync()) {
+        for (final f in root.listSync()) {
+          try {
+            f.deleteSync(recursive: true);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
+      // 清理失败不影响测试
+    }
+  }
+
+  /// 持久化目录：正常走 App 私有 files/，测试时走隔离临时目录
+  Future<Directory?> _resolveStoreDir() async {
+    if (!debugIsolatePersistence) {
+      try {
+        final tmp = Directory.systemTemp;
+        final dir =
+            Directory('${tmp.parent.path}${Platform.pathSeparator}files');
+        if (!dir.existsSync()) dir.createSync(recursive: true);
+        return dir;
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      final root = _debugRoot ??= Directory(
+        '${Directory.systemTemp.path}${Platform.pathSeparator}'
+        'dlmgr_test_${DateTime.now().microsecondsSinceEpoch}',
+      );
+      if (!root.existsSync()) root.createSync(recursive: true);
+      return root;
+    } catch (_) {
+      return null;
+    }
+  }
+
 
   /// 启动时恢复队列（幂等）
   ///
@@ -411,9 +474,8 @@ class DownloadManager extends ChangeNotifier {
   Future<File?> _resolveConcurrencyFile() async {
     if (_concurrencyFile != null) return _concurrencyFile;
     try {
-      final tmp = Directory.systemTemp;
-      final dir = Directory('${tmp.parent.path}${Platform.pathSeparator}files');
-      if (!dir.existsSync()) dir.createSync(recursive: true);
+      final dir = await _resolveStoreDir();
+      if (dir == null) return null;
       _concurrencyFile =
           File('${dir.path}${Platform.pathSeparator}$_kConcurrencyFileName');
       return _concurrencyFile;
@@ -537,9 +599,10 @@ class DownloadManager extends ChangeNotifier {
   Future<void> _pump() async {
     if (debugSuspendScheduling) return;
     while (!_disposed) {
-      final running = _tasks.values
-          .where((t) => t.state == DownloadTaskState.running)
-          .length;
+      // 并发判据用 `_runningIds.length`：它在启动那一刻同步入账，
+      // 不依赖 `_runTask` 异步函数体里才置位的 `state`（旧实现数 state，
+      // 曾出现「3 个包只有 1 个在跑」的假象）。
+      final running = _runningIds.length;
       if (running >= maxConcurrent) {
         await _syncForeground();
         return;
@@ -553,11 +616,23 @@ class DownloadManager extends ChangeNotifier {
         return;
       }
       final task = next.first;
+      // 先把状态钉成 running 再起跑：`_runTask` 的第一个 await 之前虽然也
+      // 会置 running，但那是异步函数体，本轮循环的下一拍仍可能看到它还是
+      // queued（同一任务被 init 两次 → 两个连接抢同一个 .part）。
+      // v0.24.0：这是「点了 3 个只下 1 个／同一包下两遍」的直接成因之一。
+      if (_runningIds.contains(task.packId)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        continue;
+      }
+      _runningIds.add(task.packId);
       unawaited(_runTask(task));
       // 给下一轮留一点时间，避免同一个 tick 里重复拉起同一个任务
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
   }
+
+  /// 正在跑的任务 id（并发去重，防止同一包被 `_pump` 重复拉起）
+  final Set<String> _runningIds = <String>{};
 
   /// 前台服务保活开关是否已经拉起过（避免重复 start）
   bool _foregroundOn = false;
@@ -601,12 +676,14 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> _runTask(DownloadTask task) async {
+    final gen = _debugGeneration;
     // 文件清单以任务自身为准：队列从磁盘恢复时 `_filesOfPack` 是空的，
     // 只有任务里存的那份还在。
     final files = task.files.isNotEmpty
         ? task.files
         : (_filesOfPack[task.packId] ?? const <RemoteModelFile>[]);
     if (files.isEmpty) {
+      _runningIds.remove(task.packId);
       task.state = DownloadTaskState.failed;
       task.error = '队列里找不到这个包的文件清单，请回到「模型管理」重新点一次下载';
       _notify();
@@ -620,6 +697,7 @@ class DownloadManager extends ChangeNotifier {
     // 一开跑就把前台服务拉起来：等第一块数据回来再拉就晚了，
     // 用户此时切走的话进程已经被降级。
     await _syncForeground();
+    if (_debugGeneration != gen) return;
 
     final pack = ModelPack(
       id: task.packId,
@@ -629,6 +707,7 @@ class DownloadManager extends ChangeNotifier {
     );
 
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (_debugGeneration != gen) return;
       task.attempt = attempt;
       final loader = _createLoader();
       _loaders[task.packId] = loader;
@@ -661,8 +740,15 @@ class DownloadManager extends ChangeNotifier {
       await completer.future;
       await _subs.remove(task.packId)?.cancel();
       _loaders.remove(task.packId);
+      // v0.24.0：每轮结束都要释放 loader 的连接池。
+      // 旧实现只在 dispose() 里统一关，重试 3 轮或反复「暂停→继续」就会
+      // 留下若干条 20s 超时的 HttpConnection 挂在那儿，弱网下互相抢 FD，
+      // 表现就是「明明并发 3，实际只有一个在动」。
+      loader.dispose();
+      if (_debugGeneration != gen) return;
 
       if (task.state == DownloadTaskState.cancelled) {
+        _runningIds.remove(task.packId);
         await _persist();
         await _syncForeground();
         unawaited(_pump());
@@ -672,6 +758,7 @@ class DownloadManager extends ChangeNotifier {
       // 成功判据：文件都在且大小对（inspect 一次，避免被「假完成」骗）
       final ok = await _verifyFiles(files);
       if (ok) {
+        _runningIds.remove(task.packId);
         task.state = DownloadTaskState.completed;
         task.downloadedBytes = task.totalBytes;
         task.bytesPerSecond = 0;
@@ -696,6 +783,7 @@ class DownloadManager extends ChangeNotifier {
     }
 
     task.state = DownloadTaskState.failed;
+    _runningIds.remove(task.packId);
     task.bytesPerSecond = 0;
     _notify();
     await _persist();
@@ -753,6 +841,9 @@ class DownloadManager extends ChangeNotifier {
   /// 仅用于测试：清空内存状态（不删磁盘）
   @visibleForTesting
   void debugReset() {
+    // 递增代数：上一个用例遗留的 `_runTask` 协程在下一个 await 回来时会
+    // 发现代数变了并自行退出，不会污染下一个用例的统计
+    _debugGeneration++;
     for (final sub in _subs.values) {
       sub.cancel();
     }
@@ -763,6 +854,7 @@ class DownloadManager extends ChangeNotifier {
     _loaders.clear();
     _tasks.clear();
     _filesOfPack.clear();
+    _runningIds.clear();
     _order.clear();
     _orderSeq = 0;
     _loaded = false;
@@ -770,11 +862,14 @@ class DownloadManager extends ChangeNotifier {
     _concurrencyFile = null;
     _maxConcurrent = defaultMaxConcurrent;
     _foregroundOn = false;
+    // 测试隔离：清掉隔离目录，避免（不启用隔离时的）残留文件污染下一个用例
+    _resetDebugPersistence();
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _runningIds.clear();
     for (final sub in _subs.values) {
       sub.cancel();
     }

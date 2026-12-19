@@ -58,9 +58,6 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 页面不再自己持有 ModelLoader —— 那是「离开页面下载就断」的根因。
   final DownloadManager _downloads = DownloadManager.instance;
 
-  /// 是否有任何任务在跑 / 排队（用于禁用选择器，避免中途切参数误导）
-  bool get _downloading => _downloads.isDownloading;
-
   @override
   void initState() {
     super.initState();
@@ -880,7 +877,12 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 selected: selected,
                 // 未接入的引擎（Vosk / whisper.cpp）不可点：
                 // 点了也切不过去，只会让用户以为「选了就生效」
-                onSelected: _downloading || !available
+                //
+                // v0.24.0：下载中**不再禁用**选择器。旧实现用全局
+                // `_downloading` 一刀切，导致「下着 ASR 就没法再选 VAD/MT
+                // 去排队」—— 用户要的就是同时下多个。选择器只影响
+                // 「下一次点下载会入队什么」，不会改动已在跑的任务。
+                onSelected: !available
                     ? null
                     : (_) => setState(() => _asrEngineId = spec.engineId),
                 selectedColor: Colors.blue.withValues(alpha: 0.3),
@@ -925,9 +927,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                     ),
                   ),
                   selected: selected,
-                  onSelected: _downloading
-                      ? null
-                      : (_) => setState(() => _variant = v),
+                  // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
+                  onSelected: (_) => setState(() => _variant = v),
                   selectedColor: Colors.blue.withValues(alpha: 0.3),
                   backgroundColor: const Color(0xFF2A2A2A),
                   side: BorderSide(
@@ -1004,9 +1005,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   ),
                 ),
                 selected: selected,
-                onSelected: _downloading
-                    ? null
-                    : (_) => setState(() => _vadBackend = backend),
+                // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
+                onSelected: (_) => setState(() => _vadBackend = backend),
                 selectedColor: Colors.teal.withValues(alpha: 0.35),
                 backgroundColor: const Color(0xFF2A2A2A),
                 side: BorderSide(
@@ -1068,9 +1068,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   ),
                 ),
                 selected: selected,
-                onSelected: _downloading
-                    ? null
-                    : (_) => setState(() => _mtVariant = v),
+                // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
+                onSelected: (_) => setState(() => _mtVariant = v),
                 selectedColor: Colors.purple.withValues(alpha: 0.35),
                 backgroundColor: const Color(0xFF2A2A2A),
                 side: BorderSide(
@@ -1394,7 +1393,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 ),
               ),
               TextButton.icon(
-                onPressed: _downloading ? null : _pickDirectory,
+                // v0.24.0：下载中也可以改目录 —— 新任务会用新目录，
+                // 已在跑的任务按原路径继续（各自持有自己的目录参数）。
+                onPressed: _pickDirectory,
                 icon: const Icon(Icons.edit_location_alt_rounded, size: 16),
                 label: const Text('更改', style: TextStyle(fontSize: 12)),
                 style: TextButton.styleFrom(

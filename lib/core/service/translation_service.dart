@@ -1951,7 +1951,7 @@ class TranslationService extends ChangeNotifier {
       // 之后每次推送（含 MT 的流式 chunk）都带着这份旧原文上屏 ——
       // 用户看到的就是「第 1 行永远停在那一句，只有第 2 行在流式更新」。
       //
-// 定稿（isFinal）例外：那时 `text` 就是 ASR final 的权威原文。
+      // 定稿（isFinal）例外：那时 `text` 就是 ASR final 的权威原文。
       _pairBindSession();
       if (isFinal || _pairSourceText.isEmpty || _pairSourceText == text) {
         _pairSourceText = text;

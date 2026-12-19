@@ -2,7 +2,10 @@
 /// 深色卡片式设计，包含发光的蓝色播放/停止按钮
 library live_translate.ui.main_screen;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:live_translate/core/engine/engine.dart';
 import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
@@ -1915,6 +1918,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   ),
                 ),
               ],
+              const Spacer(),
+              // v0.24.0：能复制译文。长按条目也行，但图标更显眼——
+              // 用户要的是「把这句译文贴到别处」，不是整段导出来再找。
+              _CopySubtitleButton(text: entry.translatedText),
             ],
           ),
           const SizedBox(height: 6),
@@ -2137,6 +2144,75 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           child,
         ],
       ),
+    );
+  }
+}
+
+/// 字幕条目上的「复制译文」按钮（v0.24.0）
+///
+/// 为什么是独立 StatefulWidget：点完要短暂变成对勾并弹 SnackBar 确认，
+/// 用 `_MainScreenState` 的字段存「刚复制的是哪一句」会牵动整页重建。
+class _CopySubtitleButton extends StatefulWidget {
+  const _CopySubtitleButton({required this.text});
+
+  final String text;
+
+  @override
+  State<_CopySubtitleButton> createState() => _CopySubtitleButtonState();
+}
+
+class _CopySubtitleButtonState extends State<_CopySubtitleButton> {
+  bool _copied = false;
+  Timer? _timer;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _copy() async {
+    final text = widget.text;
+    if (text.trim().isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这条还没有译文可复制')));
+      return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('复制失败，请重试')));
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _timer?.cancel();
+    _timer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _copied = false);
+    });
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('译文已复制')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      onPressed: _copy,
+      icon: Icon(
+        _copied ? Icons.check_rounded : Icons.copy_rounded,
+        size: 16,
+        color: _copied ? Colors.greenAccent : Colors.grey[500],
+      ),
+      tooltip: '复制译文',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      visualDensity: VisualDensity.compact,
     );
   }
 }

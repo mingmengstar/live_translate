@@ -267,13 +267,16 @@ enum AsrModelVariant {
   multilingual,
 }
 
-/// 翻译（MT）权重选项 —— 只有两个 StreamRevise 流式模型
+/// 翻译（MT）权重选项 —— 两个 StreamRevise 流式模型 + PLaMo 3 Translate
 enum MtModelVariant {
   /// Hy-MT2 1.8B StreamRevise v4（约 1.07GB）
   hyMt2StreamRevise,
 
   /// Hy-MT3 1.8B StreamRevise（约 1.13GB，更新版）
   hyMt3StreamRevise,
+
+  /// PLaMo 3 Translate 0.8B（Q4_K_M，约 547MB，PFML3 提示词格式）
+  plamo3Translate08b,
 }
 
 /// 提示词模板风格
@@ -288,6 +291,13 @@ enum MtPromptStyle {
   /// Hy-MT2 StreamRevise v4：英文标记 + 英文语言名
   /// （`[Background Information]` / `[Source Text]`）
   hyMt2Stream,
+
+  /// PLaMo 3 Translate：PFML3 标记格式（`<|plamo:tag|>dataset<|plamo:msg|>…`）
+  ///
+  /// 结构化「文档」格式，不是 chat 对话格式：没有 system/user 角色，
+  /// 也没有 `<｜hy_User｜>` 这类包装。输出在最后一个 `<|plamo:msg|>` 之后，
+  /// 模型生成到 `<|plamo:tag|>` / `<|plamo:bos|>` 停止。
+  plamo3Pfml,
 }
 
 /// 翻译模型规格
@@ -379,9 +389,25 @@ class ModelCatalog {
     role: ModelFileRole.mt,
   );
 
+  /// PLaMo 3 Translate 0.8B（Q4_K_M，573126848 字节 ≈ 547MB）
+  ///
+  /// PFN 的专用翻译模型，**不是 StreamRevise 模型**（没有「进行中 / 本句结束」
+  /// 的状态位）。提示词是 PFML3 结构化文档格式（见 `MtPromptStyle.plamo3Pfml`）。
+  /// 0.8B 是四个尺寸里最小的（1.78GB BF16 / 547MB Q4_K_M），手机上内存压力
+  /// 明显低于 Hy-MT 的 1.8B。
+  static const RemoteModelFile _plamo3Translate08b = RemoteModelFile(
+    fileName: 'plamo-3-translate-0.8b-q4_k_m.gguf',
+    url: 'https://huggingface.co/'
+        'pfnet/plamo-3-translate-0.8b-GGUF/'
+        'resolve/main/plamo-3-translate-0.8b-Q4_K_M.gguf',
+    sizeBytes: 573126848,
+    role: ModelFileRole.mt,
+  );
+
   static const Map<MtModelVariant, RemoteModelFile> _mtFiles = {
     MtModelVariant.hyMt2StreamRevise: _hyMt2StreamRevise,
     MtModelVariant.hyMt3StreamRevise: _hyMt3StreamRevise,
+    MtModelVariant.plamo3Translate08b: _plamo3Translate08b,
   };
 
   static const Map<MtModelVariant, MtModelSpec> _mtSpecs = {
@@ -398,6 +424,13 @@ class ModelCatalog {
       description: '约 1.13GB · 最新版，半句不补标点、定稿才收尾，推荐。',
       promptStyle: MtPromptStyle.hyMt3Stream,
       minFreeRamBytes: 2 << 30,
+    ),
+    MtModelVariant.plamo3Translate08b: MtModelSpec(
+      variant: MtModelVariant.plamo3Translate08b,
+      label: 'PLaMo 3 Translate 0.8B',
+      description: '约 547MB · PFN 专用翻译模型（PFML3 格式），体积只有 1/2，需 1GB 可用内存。',
+      promptStyle: MtPromptStyle.plamo3Pfml,
+      minFreeRamBytes: 1 << 30,
     ),
   };
 
