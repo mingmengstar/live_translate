@@ -222,20 +222,25 @@ void main() {
         true,
         reason: 'kOverlayHeightDpFor 的上限必须 >= overlay 的 '
             '_maxWindowHeightDp（620）。旧值 330 会让窗口一出生就比'
-            '「两段各 6 行」的内容矮，首帧必然裁字。',
+            '内容矮，首帧必然裁字。',
       );
       expect(
         ctrl.contains('clamp(150.0, 330.0)'),
         false,
-        reason: '禁止回退到 330 上限：那是「2 行 × 2 段」时代的估值，'
-            '而现在单段最多 6 行。',
+        reason: '禁止回退到 330 上限',
       );
-      // 必须按 6 行算，而不是 2 行
+      // v0.19.0：单段上限从 6 行降到 2 行（用户要求原文/译文各占两行），
+      // 初始高度也必须按 2 行算，否则窗口一出生比内容高一倍。
+      expect(
+        RegExp(r'\*\s*2\s*\*\s*2').hasMatch(ctrl),
+        true,
+        reason: 'kOverlayHeightDpFor 必须按「2 行 × 2 段」算内容高度，'
+            '与 overlay 侧 _kMaxTextLines = 2 对齐。',
+      );
       expect(
         RegExp(r'\*\s*6\s*\*\s*2').hasMatch(ctrl),
-        true,
-        reason: 'kOverlayHeightDpFor 必须按「6 行 × 2 段」算内容高度，'
-            '与 overlay 侧 _kMaxTextLines = 6 对齐。',
+        false,
+        reason: '不得再按 6 行算：_kMaxTextLines 已降到 2。',
       );
     });
 

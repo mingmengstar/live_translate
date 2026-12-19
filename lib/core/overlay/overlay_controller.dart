@@ -509,15 +509,15 @@ const double kOverlayTopAvoidDp = 40.0;
 /// 内容矮，`Column` + `Flexible(loose)` 只能裁 — 用户看到的就是
 /// 「字幕一出就被切掉半行」，而且必须等 400ms 轮询补发 resize 才恢复。
 ///
-/// overlay 侧单段上限是 `_kMaxTextLines = 6`、行距 1.35、
-/// 内边距 14/6/10、控制栏 34、描边 3、安全余量 3。这里按同一套常量算，
-/// 只是把「两段各 6 行」作为最坏情形 —— 初始窗口宁可高一点，
-/// 首帧落地后 `overlay` 会立刻用 TextPainter 的真实高度收敛下来。
+/// overlay 侧单段上限是 `_kMaxTextLines = 2`（v0.19.0 起，用户要求原文/译文
+  /// 各占两行）、行距 1.35、内边距 14/6/10、控制栏 34、描边 3、安全余量 3。
+  /// 这里按同一套常量算，把「两段各 2 行」作为最坏情形 —— 初始窗口宁可高一点，
+  /// 首帧落地后 `overlay` 会立刻用 TextPainter 的真实高度收敛下来。
 double kOverlayHeightDpFor(double fontSize) {
   // 与 overlay 侧 `_desiredWindowHeightDp()` 常量逐一对齐：
-  // 两段各 6 行（_kMaxTextLines）× 行距 1.35 + 段间 6
+  // 两段各 2 行（_kMaxTextLines）× 行距 1.35 + 段间 6
   // + 控制栏 34 + 上下内边距 16 + 描边 3 + 安全余量 3
-  final content = fontSize * 1.35 * 6 * 2 + 6;
+  final content = fontSize * 1.35 * 2 * 2 + 6;
   final total = content + 34 + 16 + 3 + 3;
   // 下限 150dp：字号 12 时的空状态也要放得下；
   // 上限 620dp：与 overlay 侧 `_maxWindowHeightDp` 完全一致。

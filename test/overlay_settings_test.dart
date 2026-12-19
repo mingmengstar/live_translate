@@ -362,6 +362,38 @@ void main() {
       );
     });
 
+    test('字幕停留时间默认 6 秒、可持久化、非法值收敛到档位', () async {
+      // v0.19.0 用户要求：一段话说完后字幕要超时消失。
+      expect(const OverlaySettings().autoHideSeconds, 6);
+      expect(OverlaySettings.autoHideChoices.contains(6), isTrue);
+      expect(OverlaySettings.autoHideChoices.contains(0), isTrue);
+
+      const expected = OverlaySettings(autoHideSeconds: 3);
+      await store.save(expected);
+      await Future<void>.delayed(Duration.zero);
+      store.debugReset();
+      store.snapshotForTesting.debugUseDirectory(tmpDir.path);
+      await store.load();
+      expect(store.current.autoHideSeconds, 3);
+
+      // 非法值不能透传成奇怪秒数
+      expect(
+        OverlaySettings.fromMap(<Object?, Object?>{'autoHideSeconds': 999})
+            .autoHideSeconds,
+        20,
+      );
+      expect(
+        OverlaySettings.fromMap(<Object?, Object?>{'autoHideSeconds': -1})
+            .autoHideSeconds,
+        0,
+      );
+      // 缺失该键（老版本载荷）按默认值处理
+      expect(
+        OverlaySettings.fromMap(<Object?, Object?>{}).autoHideSeconds,
+        6,
+      );
+    });
+
     test('旧错误快照不会覆盖 SharedPreferences 中的有效设置', () async {
       const expected = OverlaySettings(
         fontSize: 19,

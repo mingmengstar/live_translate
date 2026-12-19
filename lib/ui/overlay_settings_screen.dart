@@ -132,6 +132,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 const SizedBox(height: 12),
                 _buildOrderCard(service, s),
                 const SizedBox(height: 12),
+                _buildAutoHideCard(service, s),
+                const SizedBox(height: 12),
                 _buildDiagnosticsCard(service),
                 const SizedBox(height: 12),
                 _buildPersistenceCard(service),
@@ -598,6 +600,37 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                   : () => service.updateOverlaySettings(
                       OverlaySettingsStore.instance.current.copyWith(
                         order: order,
+                      ),
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 字幕停留时间（v0.19.0）
+  // ---------------------------------------------------------------------------
+
+  /// 用户要求：「一段话说完之后，字幕还是会留在那里，希望做一个超时消失的限制」
+  Widget _buildAutoHideCard(TranslationService service, OverlaySettings s) {
+    return _card(
+      title: '字幕停留时间',
+      icon: Icons.timer_outlined,
+      subtitle: '最后一条字幕后等待多久自动消失；说话过程中会不断重置',
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final sec in OverlaySettings.autoHideChoices)
+            _segment(
+              label: sec == 0 ? '不隐藏' : '$sec 秒',
+              selected: s.autoHideSeconds == sec,
+              onTap: s.autoHideSeconds == sec
+                  ? null
+                  : () => service.updateOverlaySettings(
+                      OverlaySettingsStore.instance.current.copyWith(
+                        autoHideSeconds: sec,
                       ),
                     ),
             ),

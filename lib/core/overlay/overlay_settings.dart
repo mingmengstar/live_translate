@@ -208,6 +208,7 @@ class OverlaySettings {
     this.showSource = true,
     this.showTarget = true,
     this.showRowIcons = true,
+    this.autoHideSeconds = defaultAutoHideSeconds,
   });
 
   // ---- 取值范围 ----
@@ -273,6 +274,17 @@ class OverlaySettings {
   /// 与 [showSource] / [showTarget] 完全独立：后者管整行，这个只管行首图标。
   final bool showRowIcons;
 
+  /// 字幕在「最后一条推送」之后停留多少秒自动消失（0 = 永不消失）
+  ///
+  /// 用户要求：「一段话说完之后，字幕还是会留在那里，希望做一个超时消失的限制」。
+  /// 流式过程中每次推送都会重置计时器，所以只会在真正说完后开始倒计时。
+  final int autoHideSeconds;
+
+  static const int defaultAutoHideSeconds = 6;
+
+  /// 可选档位（秒）。0 = 不自动隐藏。
+  static const List<int> autoHideChoices = [3, 6, 10, 20, 0];
+
   OverlaySettings copyWith({
     double? fontSize,
     double? opacity,
@@ -282,6 +294,7 @@ class OverlaySettings {
     bool? showSource,
     bool? showTarget,
     bool? showRowIcons,
+    int? autoHideSeconds,
   }) {
     return OverlaySettings(
       fontSize: fontSize ?? this.fontSize,
@@ -292,6 +305,7 @@ class OverlaySettings {
       showSource: showSource ?? this.showSource,
       showTarget: showTarget ?? this.showTarget,
       showRowIcons: showRowIcons ?? this.showRowIcons,
+      autoHideSeconds: autoHideSeconds ?? this.autoHideSeconds,
     );
   }
 
@@ -344,6 +358,7 @@ class OverlaySettings {
     'showSource': showSource,
     'showTarget': showTarget,
     'showRowIcons': showRowIcons,
+    'autoHideSeconds': autoHideSeconds,
   };
 
   /// 从不可信来源解析
@@ -376,7 +391,19 @@ class OverlaySettings {
       showTarget: map['showTarget'] as bool? ?? true,
       // 同上：缺失按「显示」处理，老版本载荷不会把图标莫名其妙关掉。
       showRowIcons: map['showRowIcons'] as bool? ?? true,
+      // 老版本载荷没有这个键：按默认停留 6 秒处理（用户要的自动消失）
+      autoHideSeconds: _clampAutoHide(map['autoHideSeconds']),
     );
+  }
+
+  /// 把任意来源的停留秒数收敛到合法档位；非法/缺失 → 默认值
+  static int _clampAutoHide(Object? raw) {
+    final v = raw is num ? raw.toInt() : defaultAutoHideSeconds;
+    if (v <= 0) return 0; // 0 = 永不消失
+    if (v <= 5) return 3;
+    if (v <= 8) return 6;
+    if (v <= 15) return 10;
+    return 20;
   }
 
   @override
@@ -389,7 +416,8 @@ class OverlaySettings {
       other.backgroundColor == backgroundColor &&
       other.showSource == showSource &&
       other.showTarget == showTarget &&
-      other.showRowIcons == showRowIcons;
+      other.showRowIcons == showRowIcons &&
+      other.autoHideSeconds == autoHideSeconds;
 
   @override
   int get hashCode => Object.hash(
@@ -401,6 +429,7 @@ class OverlaySettings {
     showSource,
     showTarget,
     showRowIcons,
+    autoHideSeconds,
   );
 
   @override
@@ -408,7 +437,8 @@ class OverlaySettings {
       'OverlaySettings(font=$fontSize, bgOpacity=$opacity, '
       'pos=${position.wire}, order=${order.wire}, '
       'bg=${backgroundColor.wire}, '
-      'showSrc=$showSource, showDst=$showTarget, icons=$showRowIcons)';
+      'showSrc=$showSource, showDst=$showTarget, icons=$showRowIcons, '
+      'autoHide=${autoHideSeconds}s)';
 }
 
 /// 设置的读写（单例，带内存缓存）
@@ -428,6 +458,7 @@ class OverlaySettingsStore {
   static const String _kShowSource = 'overlay.show_source';
   static const String _kShowTarget = 'overlay.show_target';
   static const String _kShowRowIcons = 'overlay.show_row_icons';
+  static const String _kAutoHideSeconds = 'overlay.auto_hide_seconds';
 
   /// 最后一次保存的时间戳（毫秒）
   ///
@@ -558,6 +589,10 @@ class OverlaySettingsStore {
       showSource: prefs.getBool(_kShowSource) ?? true,
       showTarget: prefs.getBool(_kShowTarget) ?? true,
       showRowIcons: prefs.getBool(_kShowRowIcons) ?? true,
+      autoHideSeconds: OverlaySettings._clampAutoHide(
+        prefs.getInt(_kAutoHideSeconds) ??
+            OverlaySettings.defaultAutoHideSeconds,
+      ),
     );
   }
 
@@ -574,7 +609,8 @@ class OverlaySettingsStore {
         !map.containsKey('backgroundColor') &&
         !map.containsKey('showSource') &&
         !map.containsKey('showTarget') &&
-        !map.containsKey('showRowIcons')) {
+        !map.containsKey('showRowIcons') &&
+        !map.containsKey('autoHideSeconds')) {
       return null;
     }
     return OverlaySettings.fromMap(map);
@@ -635,6 +671,7 @@ class OverlaySettingsStore {
       _kShowSource: settings.showSource,
       _kShowTarget: settings.showTarget,
       _kShowRowIcons: settings.showRowIcons,
+      _kAutoHideSeconds: settings.autoHideSeconds,
       _kSavedAt: stamp,
     };
     final snapshotMap = <String, Object?>{
@@ -768,6 +805,7 @@ class OverlaySettingsStore {
             _kShowSource,
             _kShowTarget,
             _kShowRowIcons,
+            _kAutoHideSeconds,
             _kSavedAt,
           ].where(_prefs!.containsKey).length.toString();
     final prefsAt = _prefs?.getInt(_kSavedAt);
@@ -776,7 +814,7 @@ class OverlaySettingsStore {
     final lastSave = _lastSaveSnapshotOk == null
         ? '未保存(本进程)'
         : '${_lastSaveSnapshotOk! ? '快照OK' : '快照FAIL'}(at=$_lastSaveAt)';
-    return 'snapshot=$snapReason · prefs=$prefsKeys/9键 · '
+    return 'snapshot=$snapReason · prefs=$prefsKeys/10键 · '
         'savedAt=${prefsAt ?? '无'} · loaded=$_loaded · lastSave=$lastSave';
   }
 
@@ -817,6 +855,7 @@ class OverlaySettingsStore {
         _kShowSource,
         _kShowTarget,
         _kShowRowIcons,
+        _kAutoHideSeconds,
         _kSavedAt,
       ]) {
         await prefs.remove(key);

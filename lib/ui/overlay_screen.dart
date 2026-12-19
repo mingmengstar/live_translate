@@ -175,6 +175,12 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 必须 dispose，否则窗口被回收后会对着已卸载的 State 跑一次回调。
   Timer? _stopProbeTimer;
 
+  /// 空闲自动隐藏计时器（v0.19.0）
+  ///
+  /// 每次收到字幕推送都会重置；到期后清空卡片，让字幕从屏幕上消失。
+  /// 必须是 Timer 而不是 poll —— 空闲时没有任何帧，poll 不会醒。
+  Timer? _idleHideTimer;
+
   /// 上一次已下发的窗口高度（dp）；null = 还没下发过
   double? _appliedWindowHeightDp;
 
@@ -189,8 +195,11 @@ class _OverlayScreenState extends State<OverlayScreen>
   static const double _minWindowHeightDp = 12.0;
   static const double _maxWindowHeightDp = 800.0; // 增加上限以容纳长对话
 
-  /// 单段文字最多显示几行
-  static const int _kMaxTextLines = 6;
+  /// 单段文字最多显示几行（v0.19.0：6 → 2，用户要求原文/译文各占两行）
+  ///
+  /// 超出两行时不截断尾部（那会让最新流式内容永远看不到），
+  /// 而是走 [_tailFitText] 的「滚动窗口」语义：只保留最后两行。
+  static const int _kMaxTextLines = 2;
 
   // ---- 测量与渲染的**唯一**常量来源 ----
   //
@@ -272,6 +281,7 @@ class _OverlayScreenState extends State<OverlayScreen>
     _chromeTimer?.cancel();
     _resizeRetryTimer?.cancel();
     _stopProbeTimer?.cancel();
+    _idleHideTimer?.cancel();
     super.dispose();
   }
 
@@ -385,6 +395,8 @@ class _OverlayScreenState extends State<OverlayScreen>
     setState(() => _settings = next);
     // 字号变了 ⇒ 行高变了 ⇒ 窗口高度必须跟着变（用户要的「弹性」）
     _scheduleResize();
+    // v0.19.0：停留秒数可能被改（含改成「不自动隐藏」），重排计时器。
+    if (_cards.isNotEmpty) _armIdleHideTimer();
   }
 
   void _applyState(Map<Object?, Object?> data) {
@@ -508,6 +520,35 @@ class _OverlayScreenState extends State<OverlayScreen>
 
     // 卡片变化后立即触发窗口高度重算
     _scheduleResize();
+
+    // v0.19.0：每次收到字幕都重置「空闲自动隐藏」倒计时。
+    // 流式过程中推送很密，计时器不断被重置，所以不会误清；
+    // 只有真正说完（不再有新推送）后才会倒计时到期。
+    _armIdleHideTimer();
+  }
+
+  /// 重置空闲隐藏计时器（v0.19.0）
+  ///
+  /// 用户要求：「一段话说完之后，它那个字幕还是会留在那里，
+  /// 我希望做一个超时，然后消失的那个限制」。
+  void _armIdleHideTimer() {
+    _idleHideTimer?.cancel();
+    final seconds = _settings.autoHideSeconds;
+    if (seconds <= 0) return; // 0 = 永不自动隐藏
+    _idleHideTimer = Timer(Duration(seconds: seconds), () {
+      if (!mounted) return;
+      if (_cards.isEmpty) return;
+      debugPrint('[Overlay] idle hide after ${seconds}s (cards=${_cards.length})');
+      setState(() {
+        _cards.clear();
+        _streamingCardIndex = null;
+        _pendingSource = '';
+        _pendingTranslated = '';
+        _pendingFinal = false;
+        _lastPushAtMs = 0;
+      });
+      _scheduleResize();
+    });
   }
 
   /// 改字号
@@ -802,6 +843,39 @@ class _OverlayScreenState extends State<OverlayScreen>
       i++;
     }
     return i;
+  }
+
+  /// 尾部滚动窗口：只保留最后 [maxLines] 行（v0.19.0）
+  ///
+  /// 用户要求「超过两行之后，它就会消失，然后重新继续流式传输」。
+  /// 这里取的是**最后** maxLines 行而不是前 maxLines 行：
+  /// 流式字幕的最新内容在末尾，截掉末尾等于「越翻译越看不到」。
+  ///
+  /// 行数没超时原样返回，不做任何改动（避免无谓的 substring 分配）。
+  String _tailFitText(
+    String text,
+    TextStyle style,
+    double maxWidth,
+    int maxLines,
+  ) {
+    if (text.isEmpty || maxWidth <= 0 || maxLines <= 0) return text;
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: maxWidth);
+    final metrics = tp.computeLineMetrics();
+    if (metrics.length <= maxLines) {
+      tp.dispose();
+      return text;
+    }
+    // 第 (总行数 - maxLines) 行的顶部 y
+    final startLine = metrics.length - maxLines;
+    final dy = metrics[startLine].baseline - metrics[startLine].ascent;
+    // x=0 取该行第一个字符的位置（TextPosition 落在行首）
+    final pos = tp.getPositionForOffset(Offset(0, dy + 1));
+    tp.dispose();
+    if (pos.offset <= 0 || pos.offset >= text.length) return text;
+    return text.substring(pos.offset);
   }
 
   /// 估算文本行数
@@ -1357,6 +1431,23 @@ class _OverlayScreenState extends State<OverlayScreen>
     bool emphasize = false,
   }) {
     final accentColor = accent ?? color;
+    final style = TextStyle(
+      color: color,
+      fontSize: _settings.fontSize,
+      height: 1.35,
+      fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
+      // v0.13.1：歌词态没有背景板，白字直接压在视频画面上。
+      // 没有阴影时，白字落到浅色场景（雪、白墙、亮窗外）会彻底消失，
+      // 用户又会判成「悬浮窗没了」。有背景板时阴影藏在板子后面，
+      // 看不出来，所以无条件开着。
+      shadows: const [
+        Shadow(
+          color: Color(0xE6000000),
+          blurRadius: 6,
+          offset: Offset(0, 1),
+        ),
+      ],
+    );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1375,27 +1466,24 @@ class _OverlayScreenState extends State<OverlayScreen>
           const SizedBox(width: _kIconGap),
         ],
         Expanded(
-          child: Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: _settings.fontSize,
-              height: 1.35,
-              fontWeight: emphasize ? FontWeight.w600 : FontWeight.w400,
-              // v0.13.1：歌词态没有背景板，白字直接压在视频画面上。
-              // 没有阴影时，白字落到浅色场景（雪、白墙、亮窗外）会彻底消失，
-              // 用户又会判成「悬浮窗没了」。有背景板时阴影藏在板子后面，
-              // 看不出来，所以无条件开着。
-              shadows: const [
-                Shadow(
-                  color: Color(0xE6000000),
-                  blurRadius: 6,
-                  offset: Offset(0, 1),
-                ),
-              ],
-            ),
-            maxLines: maxLines,
-            overflow: TextOverflow.ellipsis,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // v0.19.0：用户要求「超过两行之后，它就会消失，然后重新继续
+              // 流式传输」。语义是滚动窗口：只保留**最后** maxLines 行，
+              // 让新流式内容始终可见（末尾省略号会把长句停在开头，看不到后面）。
+              final display = _tailFitText(
+                text,
+                style,
+                constraints.maxWidth,
+                maxLines,
+              );
+              return Text(
+                display,
+                style: style,
+                maxLines: maxLines,
+                overflow: TextOverflow.ellipsis,
+              );
+            },
           ),
         ),
       ],
