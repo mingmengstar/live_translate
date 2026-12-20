@@ -175,13 +175,20 @@ void main() {
     });
 
     test('三个模板风格互不相同（混用不报错但会输出原文）', () {
+      // v0.25.0：PLaMo 0.8B / 2B 共用同一套 PFML3 模板，所以
+      // 「模板风格数」= 3（hyMt3 / hyMt2 / plamo3Pfml），而不是变体数 4。
       final styles =
           MtModelVariant.values.map((v) => ModelCatalog.mtSpec(v).promptStyle);
-      expect(styles.toSet().length, MtModelVariant.values.length);
+      expect(styles.toSet().length, 3);
+      expect(
+        ModelCatalog.mtSpec(MtModelVariant.plamo3Translate2b).promptStyle,
+        MtPromptStyle.plamo3Pfml,
+        reason: 'PLaMo 2B 必须沿用 0.8B 的 PFML3 模板',
+      );
     });
 
-    test('只保留两个 StreamRevise 模型 + PLaMo 3 Translate', () {
-      expect(MtModelVariant.values.length, 3);
+    test('只保留两个 StreamRevise 模型 + PLaMo 3 Translate（0.8B 与 2B）', () {
+      expect(MtModelVariant.values.length, 4);
       final names = MtModelVariant.values
           .map((v) => ModelCatalog.mtFileFor(v).fileName)
           .toList();
@@ -197,6 +204,11 @@ void main() {
         names.any((n) => n.contains('plamo-3-translate')),
         isTrue,
         reason: 'PLaMo 3 Translate 权重必须在清单里：$names',
+      );
+      expect(
+        names.where((n) => n.contains('plamo-3-translate')).length,
+        2,
+        reason: 'PLaMo 3 Translate 应有 0.8B 与 2B 两档：$names',
       );
     });
 
@@ -217,12 +229,22 @@ void main() {
         ModelCatalog.mtFileFor(MtModelVariant.plamo3Translate08b).url,
         contains('pfnet/plamo-3-translate-0.8b-GGUF'),
       );
+      expect(
+        ModelCatalog.mtFileFor(MtModelVariant.plamo3Translate2b).url,
+        contains('pfnet/plamo-3-translate-2b-GGUF'),
+        reason: 'PLaMo 2B 必须指向同官方仓库的 2b 版',
+      );
     });
 
     test('PLaMo 3 体积与 HF 声明一致（错则永远判定下载不完整）', () {
       expect(
         ModelCatalog.mtFileFor(MtModelVariant.plamo3Translate08b).sizeBytes,
         573126848,
+      );
+      expect(
+        ModelCatalog.mtFileFor(MtModelVariant.plamo3Translate2b).sizeBytes,
+        1807203040,
+        reason: '2B Q4_K_M 的字节数来自 HF API siblings.size',
       );
     });
   });

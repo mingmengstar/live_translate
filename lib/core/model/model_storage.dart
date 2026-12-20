@@ -232,6 +232,7 @@ class ModelStorage {
     'hy-mt3-1.8b-stream-revise-q4_k_m.gguf',
     'hy-mt2-1.8b-stream-revise-q4_k_m.gguf',
     'plamo-3-translate-0.8b-q4_k_m.gguf',
+    'plamo-3-translate-2b-q4_k_m.gguf',
   ];
 
   /// 模型分发通道中的代表性文件（用于说明「应有这些角色」）

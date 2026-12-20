@@ -587,6 +587,7 @@ class TranslationService extends ChangeNotifier {
           'sourceLang': _mtSourceLang,
           'targetLang': _mtTargetLang,
           'promptStyle': _currentMtPromptStyleName,
+          'mtFileName': _currentMtFileName,
           'mtAcceleration': _mtAcceleration.name,
         },
       );
@@ -661,6 +662,13 @@ class TranslationService extends ChangeNotifier {
   /// 当前 MT 提示词模板（供 reloadEngines 传给引擎）
   String get _currentMtPromptStyleName =>
       ModelCatalog.mtSpec(_mtModelVariant).promptStyle.name;
+
+  /// 当前所选 MT 变体的权重文件名（供引擎按文件名精确解析）
+  ///
+  /// 必须传：PLaMo 0.8B 与 2B 共用同一套 PFML3 模板，
+  /// 只传 promptStyle 时引擎无法区分两者，会回落成 0.8B 并把选择覆盖回去。
+  String get _currentMtFileName =>
+      ModelCatalog.mtFileFor(_mtModelVariant).fileName;
 
   // ---------------------------------------------------------------------------
   // ASR 多引擎（v0.20.0）
@@ -996,6 +1004,7 @@ class TranslationService extends ChangeNotifier {
           'sourceLang': _mtSourceLang,
           'targetLang': _mtTargetLang,
           'promptStyle': _currentMtPromptStyleName,
+          'mtFileName': _currentMtFileName,
           'mtAcceleration': _mtAcceleration.name,
         },
       );
@@ -1915,6 +1924,26 @@ class TranslationService extends ChangeNotifier {
       if (translated.isEmpty) {
         translated = previous;
       }
+
+      // ## v0.25.0：「把原文原样搬上来」的保护
+      //
+      // 用户反馈「有时候突然摆烂，直接就是不翻译了，原文就搬上来」。
+      // 这在 PLaMo 这类专用翻译模型上确实会发生 —— 模板喂得不对、或者
+      // 模型被前文带偏时，它会把 input 原封不动吐回来。此时译文 == 原文，
+      // 直接上屏的话用户看到的是「这句没翻」。
+      //
+      // 处理策略：**不把这份「译文」当结果用**，保留上一版译文继续显示，
+      // 让下一次 ASR 更新（模型通常会恢复正常）覆盖掉。
+      // 但只在源/目标语言不同时判 —— 同语种翻译本来就该输出原文。
+      final sameLang = _mtSourceLang == _mtTargetLang;
+      if (!sameLang && translated.isNotEmpty && translated == text.trim()) {
+        log(
+          '[TranslationService] 模型把原文原样吐回（未翻译），已丢弃: '
+          'len=${text.length}',
+          name: 'TranslationService',
+        );
+        translated = previous;
+      }
       if (translated.isEmpty) {
         if (runId == _mtRunId) _isTranslating = false;
         return;
@@ -2530,6 +2559,7 @@ class TranslationService extends ChangeNotifier {
         'sourceLang': _mtSourceLang,
         'targetLang': _mtTargetLang,
         'promptStyle': _currentMtPromptStyleName,
+        'mtFileName': _currentMtFileName,
         'mtAcceleration': _mtAcceleration.name,
         ...config,
       },

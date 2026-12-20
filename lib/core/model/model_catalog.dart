@@ -277,6 +277,13 @@ enum MtModelVariant {
 
   /// PLaMo 3 Translate 0.8B（Q4_K_M，约 547MB，PFML3 提示词格式）
   plamo3Translate08b,
+
+  /// PLaMo 3 Translate 2B（Q4_K_M，约 1.72GB，PFML3 提示词格式）
+  ///
+  /// 用户反馈 0.8B「不太够」，要更大但不超 4B。PLaMo 3 Translate 的官方尺寸
+  /// 只有 0.8B / 2B / 8B / 31B 四档，2B 是唯一落在 4B 以内的更大一档。
+  /// 官方基准里 2B 在日英与多语种翻译上全面胜过 0.8B。
+  plamo3Translate2b,
 }
 
 /// 提示词模板风格
@@ -404,10 +411,25 @@ class ModelCatalog {
     role: ModelFileRole.mt,
   );
 
+  /// PLaMo 3 Translate 2B（Q4_K_M，1807203040 字节 ≈ 1.68GB）
+  ///
+  /// 与 0.8B 同一套 PFML3 提示词格式，同一套停止标记，
+  /// 只是权重更大、翻译质量更高。`variantFromStyle` 只能区分模板风格
+  /// （两者都是 `plamo3Pfml`），所以实际加载哪一个要靠文件名判定。
+  static const RemoteModelFile _plamo3Translate2b = RemoteModelFile(
+    fileName: 'plamo-3-translate-2b-q4_k_m.gguf',
+    url: 'https://huggingface.co/'
+        'pfnet/plamo-3-translate-2b-GGUF/'
+        'resolve/main/plamo-3-translate-2b-Q4_K_M.gguf',
+    sizeBytes: 1807203040,
+    role: ModelFileRole.mt,
+  );
+
   static const Map<MtModelVariant, RemoteModelFile> _mtFiles = {
     MtModelVariant.hyMt2StreamRevise: _hyMt2StreamRevise,
     MtModelVariant.hyMt3StreamRevise: _hyMt3StreamRevise,
     MtModelVariant.plamo3Translate08b: _plamo3Translate08b,
+    MtModelVariant.plamo3Translate2b: _plamo3Translate2b,
   };
 
   static const Map<MtModelVariant, MtModelSpec> _mtSpecs = {
@@ -431,6 +453,13 @@ class ModelCatalog {
       description: '约 547MB · PFN 专用翻译模型（PFML3 格式），体积只有 1/2，需 1GB 可用内存。',
       promptStyle: MtPromptStyle.plamo3Pfml,
       minFreeRamBytes: 1 << 30,
+    ),
+    MtModelVariant.plamo3Translate2b: MtModelSpec(
+      variant: MtModelVariant.plamo3Translate2b,
+      label: 'PLaMo 3 Translate 2B',
+      description: '约 1.68GB · 同为 PFML3 格式，比 0.8B 质量高一档，需 2GB 可用内存。',
+      promptStyle: MtPromptStyle.plamo3Pfml,
+      minFreeRamBytes: 2 << 30,
     ),
   };
 

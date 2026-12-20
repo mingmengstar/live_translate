@@ -438,11 +438,42 @@ class LlamaMTEngine implements MTEngine {
   /// 模板风格才是真正喂给模型的东西，所以以它为准反查变体，
   /// 再取该变体的确切文件名。这样即使调用方只传了 `promptStyle`，
   /// 也能保证「加载的权重」与「使用的模板」属于同一个模型。
-  MtModelVariant get variantFromStyle => switch (_promptStyle) {
-    MtPromptStyle.hyMt2Stream => MtModelVariant.hyMt2StreamRevise,
-    MtPromptStyle.hyMt3Stream => MtModelVariant.hyMt3StreamRevise,
-    MtPromptStyle.plamo3Pfml => MtModelVariant.plamo3Translate08b,
-  };
+  ///
+  /// ⚠️ 当模板风格是 `plamo3Pfml` 时无法唯一确定变体：
+  /// 0.8B 与 2B 共用同一套 PFML3 格式。此时以**实际加载的文件名**为准
+  /// （见 [_loadedVariant]），没有记录才退回 0.8B。
+  MtModelVariant get variantFromStyle {
+    if (_promptStyle == MtPromptStyle.plamo3Pfml) {
+      return _loadedVariant ?? MtModelVariant.plamo3Translate08b;
+    }
+    return switch (_promptStyle) {
+      MtPromptStyle.hyMt2Stream => MtModelVariant.hyMt2StreamRevise,
+      MtPromptStyle.hyMt3Stream => MtModelVariant.hyMt3StreamRevise,
+      // 上面已提前返回，这里只为满足穷尽检查
+      MtPromptStyle.plamo3Pfml => MtModelVariant.plamo3Translate08b,
+    };
+  }
+
+  /// 实际加载的权重对应的变体（由文件名反推，null 表示还未加载）
+  ///
+  /// 不能只靠 [MtPromptStyle] 反推：PLaMo 0.8B 与 2B 模板相同，
+  /// 光看模板风格会把 2B 权重误判成 0.8B，进而把用户的选择覆盖回去。
+  MtModelVariant? _loadedVariant;
+
+  /// 由权重文件名反推变体（认不出返回 null）
+  static MtModelVariant? _variantFromFileName(String fileName) {
+    switch (fileName) {
+      case 'hy-mt2-1.8b-stream-revise-q4_k_m.gguf':
+        return MtModelVariant.hyMt2StreamRevise;
+      case 'hy-mt3-1.8b-stream-revise-q4_k_m.gguf':
+        return MtModelVariant.hyMt3StreamRevise;
+      case 'plamo-3-translate-0.8b-q4_k_m.gguf':
+        return MtModelVariant.plamo3Translate08b;
+      case 'plamo-3-translate-2b-q4_k_m.gguf':
+        return MtModelVariant.plamo3Translate2b;
+    }
+    return null;
+  }
 
   /// 仅测试注入用：直接指定模板风格
   ///
@@ -577,17 +608,11 @@ class LlamaMTEngine implements MTEngine {
     // **不再硬抛错**：若不一致，自动回落到实际加载的权重对应的模板，
     // 并同步持久化 mtVariant，下次启动直接用匹配组合。
     final loadedFileName = _modelPath!.split(Platform.pathSeparator).last;
+    // 实际加载的变体以文件名为准（PLaMo 0.8B / 2B 模板相同，只看模板分不出来）
+    _loadedVariant = _variantFromFileName(loadedFileName);
     if (loadedFileName != expectedMtFileName) {
       // 根据实际文件名反推变体，同步 _promptStyle
-      final actualVariant = switch (loadedFileName) {
-        'hy-mt2-1.8b-stream-revise-q4_k_m.gguf' =>
-          MtModelVariant.hyMt2StreamRevise,
-        'hy-mt3-1.8b-stream-revise-q4_k_m.gguf' =>
-          MtModelVariant.hyMt3StreamRevise,
-        'plamo-3-translate-0.8b-q4_k_m.gguf' =>
-          MtModelVariant.plamo3Translate08b,
-        _ => variantFromStyle, // 兜底：沿用当前模板
-      };
+      final actualVariant = _loadedVariant ?? variantFromStyle;
       _promptStyle = ModelCatalog.mtSpec(actualVariant).promptStyle;
       _modelVariantMismatch =
           '所选模型（$expectedMtFileName）未下载，已自动切换到实际存在的 $loadedFileName '
@@ -1038,7 +1063,12 @@ class LlamaMTEngine implements MTEngine {
       ..write('<|plamo:tag|>dataset<|plamo:msg|>translation');
 
     // 前文上下文：单块 context。多句用空格拼成一段（此处刻意不放换行）。
-    if (request.recentSources.isNotEmpty) {
+    //
+    // v0.25.0：中间态（quickPass）**不带 context**。
+    // 3 句前文在原文里就是 50~100 字 ≈ 80~150 token，每轮都要重新 prefill，
+    // 而中间态显示不到一秒就被下一次 ASR 覆盖 —— 这笔 prefill 是纯浪费。
+    // 定稿（isFinal）仍带，保住跨句语境。
+    if (!request.quickPass && request.recentSources.isNotEmpty) {
       final context = request.recentSources
           .map((s) => s.trim())
           .where((s) => s.isNotEmpty)
@@ -1049,6 +1079,9 @@ class LlamaMTEngine implements MTEngine {
     }
 
     // 上一轮原文 + 译文：成对才写（官方「Translation history」形式）
+    //
+    // 这一对是 PLaMo 唯一的前缀复用途径（它没有独立的「上一版译文」槽位），
+    // **中间态也要带** —— 带了模型才能沿用已译好的前缀，反而更省 token。
     final prevSource = request.previousSource.trim();
     final prevTrans = request.previousTranslation.trim();
     if (prevSource.isNotEmpty && prevTrans.isNotEmpty) {
@@ -1619,6 +1652,8 @@ class LlamaMTEngine implements MTEngine {
     _requestedComputeBackend = null;
     _fallbackReason = null;
     _availableAccelerators = const [];
+    // 变体记录也要清：切到别的模型后不能沿用上一次的文件名判据
+    _loadedVariant = null;
     resetPerf();
     await _teardownQuietly();
     log('[LlamaMT] 已释放', name: 'LlamaMT');
