@@ -1499,6 +1499,14 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             onChanged: (engineId) => service.switchMTEngine(engineId),
           ),
 
+          // v0.26.0：MT 模型选择器（列出已下载的模型，点一下就能切）
+          //
+          // 旧实现只有一个 engineId=llama_mt 的 chip，标签里写的是「当前
+          // 选中的那一个变体」—— 用户本机下了 0.8B / 2B / Hy-MT3 三个模型，
+          // 界面上却只显示当前在用的那一个，根本切不了别的。
+          const SizedBox(height: 12),
+          _buildMtModelSelector(service),
+
           const Divider(color: Colors.white10, height: 24),
 
           // VAD 后端选择（v1.1.0）
@@ -1692,6 +1700,80 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  /// MT 模型选择器（v0.26.0）
+  ///
+  /// 列出 [MtModelVariant.values] 全部模型：已下载的可点切换，
+  /// 未下载的置灰并提示去「模型管理」下载。旧实现只显示「当前那一个」。
+  Widget _buildMtModelSelector(TranslationService service) {
+    final installed = service.installedMtVariants;
+    final current = service.mtModelVariant;
+    final hasScan = installed.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '翻译模型（本机已下载 ${hasScan ? installed.length : 0} 个）',
+          style: TextStyle(
+            color: Colors.grey[400],
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: MtModelVariant.values.map((v) {
+            final spec = ModelCatalog.mtSpec(v);
+            final isInstalled = !hasScan || installed.contains(v);
+            final isSelected = v == current;
+            return FilterChip(
+              key: ValueKey<String>('mt-variant-${v.name}'),
+              label: Text(
+                isInstalled ? spec.label : '${spec.label} · 未下载',
+                style: TextStyle(
+                  color: !isInstalled
+                      ? Colors.grey[600]
+                      : (isSelected ? Colors.white : Colors.grey[300]),
+                  fontSize: 12,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+              selected: isSelected,
+              onSelected: service.isReloadingEngines
+                  ? null
+                  : (_) async {
+                      final ok =
+                          await service.selectMtModelVariant(v);
+                      if (!mounted || ok) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            service.engineNote ??
+                                '${spec.label} 未下载，请先到「模型管理」下载',
+                          ),
+                        ),
+                      );
+                    },
+              selectedColor: Colors.purple.withValues(alpha: 0.35),
+              checkmarkColor: Colors.purpleAccent,
+              backgroundColor: const Color(0xFF2A2A2A),
+              side: BorderSide(
+                color: isSelected
+                    ? Colors.purpleAccent
+                    : (isInstalled ? Colors.white10 : Colors.white10),
+                width: 1.5,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+              ),
+            );
+          }).toList(),
+        ),
       ],
     );
   }

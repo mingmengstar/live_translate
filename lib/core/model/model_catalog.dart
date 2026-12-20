@@ -284,6 +284,21 @@ enum MtModelVariant {
   /// 只有 0.8B / 2B / 8B / 31B 四档，2B 是唯一落在 4B 以内的更大一档。
   /// 官方基准里 2B 在日英与多语种翻译上全面胜过 0.8B。
   plamo3Translate2b,
+
+  /// Google TranslateGemma 4B（Q4_K_M，约 2.49GB）
+  ///
+  /// v0.26.0：用户要「热门、性能强」的 <7B 模型。Google 官方翻译专用模型
+  /// （基于 Gemma 3 4B，覆盖 55 语种），HF 下载量最高的翻译 GGUF 之一。
+  /// 模板为 chat_template（`<start_of_turn>` 系列，source_lang_code /
+  /// target_lang_code），见 `MtPromptStyle.gemmaChat`。
+  translateGemma4b,
+
+  /// bilibili Index-Translate 2B（Q4_K_M，约 1.31GB）
+  ///
+  /// v0.26.0：Index 团队官方 GGUF，150 语种翻译，中文/日文方向表现强，
+  /// HF 热度高、体积只有 1.31GB。Qwen 系 chat 模板（`<|im_start|>`，
+  /// enable_thinking=false 空 think 前缀），见 `MtPromptStyle.qwenChat`。
+  indexTranslate2b,
 }
 
 /// 提示词模板风格
@@ -305,6 +320,14 @@ enum MtPromptStyle {
   /// 也没有 `<｜hy_User｜>` 这类包装。输出在最后一个 `<|plamo:msg|>` 之后，
   /// 模型生成到 `<|plamo:tag|>` / `<|plamo:bos|>` 停止。
   plamo3Pfml,
+
+  /// TranslateGemma（Gemma 3 系）：`<bos><start_of_turn>user … <end_of_turn>`
+  /// `<start_of_turn>model`，翻译指令里带 source/target 语言代码。
+  gemmaChat,
+
+  /// Index-Translate（Qwen 系）：`<|im_start|>user … <|im_end|>`
+  /// `<|im_start|>assistant\n` + 空思考前缀（enable_thinking=false）。
+  qwenChat,
 }
 
 /// 翻译模型规格
@@ -425,11 +448,40 @@ class ModelCatalog {
     role: ModelFileRole.mt,
   );
 
+  /// TranslateGemma 4B（Q4_K_M，2489909760 字节 ≈ 2.32GB）
+  ///
+  /// google/translategemma-4b-it 的 GGUF 量化。官方模型卡是 gated，这里用
+  /// mradermacher 的公开量化仓库（gated: false，可直接 HTTP 下载）。
+  /// 体积 / 请求大小来自 HF API 的 lfs.size（实测 HEAD content-length 一致）。
+  static const RemoteModelFile _translateGemma4b = RemoteModelFile(
+    fileName: 'translategemma-4b-it-q4_k_m.gguf',
+    url: 'https://huggingface.co/'
+        'mradermacher/translategemma-4b-it-GGUF/'
+        'resolve/main/translategemma-4b-it.Q4_K_M.gguf',
+    sizeBytes: 2489909760,
+    role: ModelFileRole.mt,
+  );
+
+  /// Index-Translate 2B（Q4_K_M，1312164352 字节 ≈ 1.22GB）
+  ///
+  /// bilibili Index 团队官方 GGUF（150 语种，支持中/日/英），体积小、
+  /// 热度高。Qwen 系 chat 模板，需要 enable_thinking=false 的空思考前缀。
+  static const RemoteModelFile _indexTranslate2b = RemoteModelFile(
+    fileName: 'index-translate-2b-q4_k_m.gguf',
+    url: 'https://huggingface.co/'
+        'IndexTeam/Index-Translate-2B-GGUF/'
+        'resolve/main/Index-Translate-2B.Q4_K_M.gguf',
+    sizeBytes: 1312164352,
+    role: ModelFileRole.mt,
+  );
+
   static const Map<MtModelVariant, RemoteModelFile> _mtFiles = {
     MtModelVariant.hyMt2StreamRevise: _hyMt2StreamRevise,
     MtModelVariant.hyMt3StreamRevise: _hyMt3StreamRevise,
     MtModelVariant.plamo3Translate08b: _plamo3Translate08b,
     MtModelVariant.plamo3Translate2b: _plamo3Translate2b,
+    MtModelVariant.translateGemma4b: _translateGemma4b,
+    MtModelVariant.indexTranslate2b: _indexTranslate2b,
   };
 
   static const Map<MtModelVariant, MtModelSpec> _mtSpecs = {
@@ -459,6 +511,20 @@ class ModelCatalog {
       label: 'PLaMo 3 Translate 2B',
       description: '约 1.68GB · 同为 PFML3 格式，比 0.8B 质量高一档，需 2GB 可用内存。',
       promptStyle: MtPromptStyle.plamo3Pfml,
+      minFreeRamBytes: 2 << 30,
+    ),
+    MtModelVariant.translateGemma4b: MtModelSpec(
+      variant: MtModelVariant.translateGemma4b,
+      label: 'TranslateGemma 4B（Google）',
+      description: '约 2.32GB · Google 翻译专用模型（55 语种），HF 最热门翻译模型之一，质量最高，需 3GB 可用内存。',
+      promptStyle: MtPromptStyle.gemmaChat,
+      minFreeRamBytes: 3 << 30,
+    ),
+    MtModelVariant.indexTranslate2b: MtModelSpec(
+      variant: MtModelVariant.indexTranslate2b,
+      label: 'Index-Translate 2B（bilibili）',
+      description: '约 1.22GB · 150 语种，中/日/英方向强，体积小、速度快，需 2GB 可用内存。',
+      promptStyle: MtPromptStyle.qwenChat,
       minFreeRamBytes: 2 << 30,
     ),
   };

@@ -151,7 +151,7 @@ class TranslationService extends ChangeNotifier {
   /// v0.9.2：5 → 3，与 `LlamaMTEngine.maxContextSentences` 保持一致。
   /// 每轮翻译都要把整段 prompt 重新 prefill，句数直接乘在延迟上。
   /// 详见 `LlamaMTEngine.maxContextSentences` 的注释。
-  static const int maxContextSentences = 3;
+  static const int maxContextSentences = 2; // v0.26.0: 3->2 缩短 prefill
 
   /// 当前句是否已经定稿（定稿后不再接受新文本，直到下一句开始）
   bool _sentenceFinalized = false;
@@ -290,6 +290,24 @@ class TranslationService extends ChangeNotifier {
 
   /// 当前选用的翻译模型
   MtModelVariant get mtModelVariant => _mtModelVariant;
+
+  /// 已下载的 MT 模型变体（v0.26.0）
+  ///
+  /// 每次 inspect / renew 后刷新。主界面的 MT 选择器用它列出
+  /// 「本机已下载的模型」，用户点一下就能切 —— 旧实现只显示
+  /// 「当前选中的那一个」，用户下了 3 个模型却只能看到一个。
+  Set<MtModelVariant> _installedMtVariants = <MtModelVariant>{};
+  Set<MtModelVariant> get installedMtVariants =>
+      Set.unmodifiable(_installedMtVariants);
+
+  /// 从 inspect 结果刷新「哪些 MT 变体已下载」
+  void _refreshInstalledMtVariants(ModelStatus status) {
+    final present = status.presentFiles.toSet();
+    _installedMtVariants = <MtModelVariant>{
+      for (final v in MtModelVariant.values)
+        if (present.contains(ModelCatalog.mtFileFor(v).fileName)) v,
+    };
+  }
 
   /// 用户选定的 VAD 后端（v1.1.0）
   ///
@@ -544,6 +562,7 @@ class TranslationService extends ChangeNotifier {
     var mtReady = false;
     try {
       final status = await ModelStorage.instance.inspect();
+      if (!status.hasError) _refreshInstalledMtVariants(status);
       if (status.hasError) {
         engineNote = '模型检测失败：${status.error}';
       } else {
@@ -962,6 +981,7 @@ class TranslationService extends ChangeNotifier {
 
     try {
       final status = await ModelStorage.instance.inspect();
+      if (!status.hasError) _refreshInstalledMtVariants(status);
       if (status.hasError) {
         engineNote = '模型检测失败：${status.error}';
       } else {
@@ -1681,6 +1701,8 @@ class TranslationService extends ChangeNotifier {
   /// 用来判断「定稿能不能打断它」：定稿可以抢占中间态，
   /// 但两个定稿之间必须排队（抢占只会让最后一次跑一半就被丢）。
   bool _runningIsFinal = false;
+  /// 正在跑的那次翻译的原文（v0.26.0：同文去重）
+  String _runningSourceText = '';
 
   /// 已发出「抢占」请求，等当前推理收尾后立刻开定稿（v0.14.0）
   ///
@@ -1700,6 +1722,14 @@ class TranslationService extends ChangeNotifier {
   void _enqueueTranslation({required bool isFinal}) {
     // 定稿请求一旦入队，后续迟到的中间结果不得覆盖它的文本。
     if (_queuedIsFinal && !isFinal) return;
+    // v0.26.0：同一文本重复入队时直接跳过（ASR 有重复回调，重复跑一次 prefill 是纯浪费）。定稿升级不受此限。
+    final pendingText = _sentenceSource;
+    if (!isFinal && _queuedHasWork && !_queuedIsFinal && _queuedText == pendingText) {
+      return;
+    }
+    if (!isFinal && _mtLoopRunning && _runningSourceText == pendingText) {
+      return;
+    }
 
     // 性能埋点：记录「入队时队列是否已经忙」。
     // busy 且待办槽位已有内容 = 这次请求把上一条待办**覆盖**掉了，
@@ -1774,10 +1804,12 @@ class TranslationService extends ChangeNotifier {
 
         _sentenceSource = text;
         _runningIsFinal = isFinal;
+        _runningSourceText = text;
         try {
           await _translateCurrentSentence(isFinal: isFinal);
         } finally {
           _runningIsFinal = false;
+          _runningSourceText = '';
         }
       }
     } finally {
@@ -2498,6 +2530,35 @@ class TranslationService extends ChangeNotifier {
     _mtModelVariant = variant;
     await AppSettingsStore.instance.saveModelChoice(mtVariant: variant);
     notifyListeners();
+  }
+
+  /// 用户在主界面点选某个已下载的 MT 模型（v0.26.0）
+  ///
+  /// 与 [setMtModelVariant] 的区别：这个入口来自「引擎设置 → MT 引擎」
+  /// 的模型选择器，点一下就应该真的换模型（落盘 + 热重载引擎），
+  /// 而不是只记选择等下次冷启动。
+  ///
+  /// 未下载的模型拒绝切换，原因写在 `_engineNote` 里。
+  Future<bool> selectMtModelVariant(MtModelVariant variant) async {
+    if (_mtModelVariant == variant) return true;
+    final installed = _installedMtVariants.contains(variant) ||
+        _installedMtVariants.isEmpty;
+    if (!installed) {
+      _engineNote =
+          '${ModelCatalog.mtSpec(variant).label} 未下载，请先到「模型管理」下载';
+      notifyListeners();
+      return false;
+    }
+    _mtModelVariant = variant;
+    await AppSettingsStore.instance.saveModelChoice(mtVariant: variant);
+    _updateStatus('正在切换翻译模型...');
+    notifyListeners();
+    if (_installedMtVariants.isEmpty) {
+      // 还没 inspect 过（极少见）：只落盘，下次加载时生效
+      return true;
+    }
+    final ok = await reloadEngines();
+    return ok;
   }
 
   /// 选择 ASR 引擎（v0.20.0）

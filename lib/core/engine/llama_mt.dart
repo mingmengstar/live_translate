@@ -236,7 +236,7 @@ class LlamaMTEngine implements MTEngine {
   /// 3 句仍然能给出跨句语境（代词指代、话题延续通常只需要前 1~2 句），
   /// 但能把 prefill 直接砍掉约 40%。真正需要长上下文的场合极少，
   /// 而「每句都多等 1 秒」是每句都付的代价。
-  static const int maxContextSentences = 3;
+  static const int maxContextSentences = 2; // v0.26.0: 3->2 缩短 prefill
 
   @override
   String get engineId => kEngineId;
@@ -449,6 +449,8 @@ class LlamaMTEngine implements MTEngine {
     return switch (_promptStyle) {
       MtPromptStyle.hyMt2Stream => MtModelVariant.hyMt2StreamRevise,
       MtPromptStyle.hyMt3Stream => MtModelVariant.hyMt3StreamRevise,
+      MtPromptStyle.gemmaChat => MtModelVariant.translateGemma4b,
+      MtPromptStyle.qwenChat => MtModelVariant.indexTranslate2b,
       // 上面已提前返回，这里只为满足穷尽检查
       MtPromptStyle.plamo3Pfml => MtModelVariant.plamo3Translate08b,
     };
@@ -471,6 +473,10 @@ class LlamaMTEngine implements MTEngine {
         return MtModelVariant.plamo3Translate08b;
       case 'plamo-3-translate-2b-q4_k_m.gguf':
         return MtModelVariant.plamo3Translate2b;
+      case 'translategemma-4b-it-q4_k_m.gguf':
+        return MtModelVariant.translateGemma4b;
+      case 'index-translate-2b-q4_k_m.gguf':
+        return MtModelVariant.indexTranslate2b;
     }
     return null;
   }
@@ -573,6 +579,8 @@ class LlamaMTEngine implements MTEngine {
       'hyMt2Stream' => MtPromptStyle.hyMt2Stream,
       'hyMt3Stream' => MtPromptStyle.hyMt3Stream,
       'plamo3Pfml' => MtPromptStyle.plamo3Pfml,
+      'gemmaChat' => MtPromptStyle.gemmaChat,
+      'qwenChat' => MtPromptStyle.qwenChat,
       _ => _promptStyle,
     };
 
@@ -633,12 +641,18 @@ class LlamaMTEngine implements MTEngine {
     // - nBatch / nUbatch 512：prefill 跨核更充分。
     // - nThreads 7 / nThreadsBatch 7：8 核留 1 核给 UI/ASR/VAD，prefill 线性受益线程数。
     // - flashAttn auto：交给 llama.cpp 决定。
+    // v0.26.0：nCtx 512→384、nThreads 7→6。
+    //
+    // - nCtx 384：中间态已不带 context 块，实际 prompt + 输出峰值约 200~300
+    //   token；KV cache 小一圈能省内存带宽，decode 更快。
+    // - nThreads 6：8 核留 2 核给 ASR isolate / UI。7 线程时 MT 一直占满
+    //   CPU，ASR 的识别结果延迟反而拖长了首字。
     final contextParams = ContextParams(
-      nCtx: (config['nCtx'] as num?)?.toInt() ?? 512,
+      nCtx: (config['nCtx'] as num?)?.toInt() ?? 384,
       nBatch: 512,
       nUbatch: 512,
-      nThreads: (config['nThreads'] as num?)?.toInt() ?? 7,
-      nThreadsBatch: (config['nThreads'] as num?)?.toInt() ?? 7,
+      nThreads: (config['nThreads'] as num?)?.toInt() ?? 6,
+      nThreadsBatch: (config['nThreads'] as num?)?.toInt() ?? 6,
       flashAttn: FlashAttention.auto,
     );
 
@@ -1117,14 +1131,34 @@ class LlamaMTEngine implements MTEngine {
     '<|plamo:bos|>',
   ];
 
-  /// 若累计文本里出现 PLaMo 停止标记就把它及之后的内容截掉，返回是否有命中
+  /// 当前生成风格使用的停止标记
+  ///
+  /// `llama_cpp_dart 0.9.0-dev.13` 的 `generate()` 没有 stop 参数，
+  /// 所有「模型输出到标记即停」都要靠这里在流上自己截断。
+  List<String> get _stopMarkers {
+    switch (_promptStyle) {
+      case MtPromptStyle.plamo3Pfml:
+        return _plamoStopMarkers;
+      case MtPromptStyle.gemmaChat:
+        return const ['<end_of_turn>', '<eos>', '<start_of_turn>'];
+      case MtPromptStyle.qwenChat:
+        return const ['<|im_end|>', '<|endoftext|>', '<|im_start|>'];
+      case MtPromptStyle.hyMt2Stream:
+      case MtPromptStyle.hyMt3Stream:
+        return const [];
+    }
+  }
+
+  /// 若累计文本里出现当前风格的停止标记就把它及之后的内容截掉，返回是否有命中
   ///
   /// token 流可能把一个标记拆成几个 token（`<|plamo:` + `tag` + `|>`），
   /// 因此这里对**累计文本**做整串查找，而不是只看当前 token。
   bool _truncateAtStopMarker() {
+    final markers = _stopMarkers;
+    if (markers.isEmpty) return false;
     final text = _buffer.toString();
     var cut = -1;
-    for (final marker in _plamoStopMarkers) {
+    for (final marker in markers) {
       final idx = text.indexOf(marker);
       if (idx >= 0 && (cut < 0 || idx < cut)) cut = idx;
     }
@@ -1140,7 +1174,7 @@ class LlamaMTEngine implements MTEngine {
   ///
   /// 不处理的话，标记的前半截会先上屏再被下一帧抹掉，字幕末尾闪一下乱码。
   String _stripTrailingPartialMarker(String text) {
-    for (final marker in _plamoStopMarkers) {
+    for (final marker in _stopMarkers) {
       // 最多回溯 marker.length - 1 个字符，看它是不是 marker 的前缀
       final max = text.length < marker.length - 1
           ? text.length
@@ -1211,6 +1245,14 @@ class LlamaMTEngine implements MTEngine {
     if (_promptStyle == MtPromptStyle.plamo3Pfml) {
       return _buildPlamo3Prompt(request);
     }
+    // v0.26.0：Gemma 3 系（TranslateGemma）与 Qwen 系（Index-Translate）
+    // 各有自己的官方 chat 模板，不能套 hy wrapper。
+    if (_promptStyle == MtPromptStyle.gemmaChat) {
+      return _buildGemmaPrompt(request);
+    }
+    if (_promptStyle == MtPromptStyle.qwenChat) {
+      return _buildQwenPrompt(request);
+    }
     final body = switch (_promptStyle) {
       // Hy-MT3 要求中文语言名
       MtPromptStyle.hyMt3Stream => _buildHyMt3Prompt(
@@ -1224,10 +1266,11 @@ class LlamaMTEngine implements MTEngine {
       ),
       // 上面已提前返回，这里只为满足穷尽检查
       MtPromptStyle.plamo3Pfml => _buildPlamo3Prompt(request),
+      MtPromptStyle.gemmaChat => _buildGemmaPrompt(request),
+      MtPromptStyle.qwenChat => _buildQwenPrompt(request),
     };
     return wrapAsHyChat(body);
   }
-
   /// 未包装的 prompt 正文（仅诊断 / 测试用，不要喂给模型）
   String buildPromptBody(StreamTranslateRequest request) {
     switch (_promptStyle) {
@@ -1243,7 +1286,72 @@ class LlamaMTEngine implements MTEngine {
         );
       case MtPromptStyle.plamo3Pfml:
         return _buildPlamo3Prompt(request);
+      case MtPromptStyle.gemmaChat:
+        return _buildGemmaPrompt(request);
+      case MtPromptStyle.qwenChat:
+        return _buildQwenPrompt(request);
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // TranslateGemma（Gemma 3 chat 模板）与 Index-Translate（Qwen3 chat 模板）
+  // ---------------------------------------------------------------------------
+
+  /// TranslateGemma 语言代码：`zh` → `zh-Hans`（模板语言表两者都有，用 fine 的）
+  String _gemmaLangCode(String code) {
+    switch (code) {
+      case 'zh':
+        return 'zh-Hans';
+      default:
+        return code;
+    }
+  }
+
+  /// 按 TranslateGemma 官方 chat_template 拼 prompt（gemma3: `<start_of_turn>`）
+  ///
+  /// 模板逐字对齐 GGUF 内嵌 chat_template：
+  /// ```text
+  /// <bos><start_of_turn>user
+  /// You are a professional {srcName} ({src}) to {tgtName} ({tgt}) translator. ...
+  /// Produce only the {tgtName} translation, without any additional explanations
+  /// or commentary. Please translate the following {srcName} text into {tgtName}:
+  ///
+  ///
+  /// {text}<end_of_turn>
+  /// <start_of_turn>model
+  /// ```
+  /// `<bos>` 由 llama.cpp 的 addSpecial 自动补（= true）。
+  String _buildGemmaPrompt(StreamTranslateRequest request) {
+    final src = _gemmaLangCode(sourceLanguage);
+    final tgt = _gemmaLangCode(targetLanguage);
+    final srcName = LanguageRegistry.mtPromptName(sourceLanguage);
+    final tgtName = LanguageRegistry.mtPromptName(targetLanguage);
+    return '<start_of_turn>user\n'
+        'You are a professional $srcName ($src) to $tgtName ($tgt) '
+        'translator. Your goal is to accurately convey the meaning and '
+        'nuances of the original $srcName text while adhering to $tgtName '
+        'grammar, vocabulary, and cultural sensitivities.\n'
+        'Produce only the $tgtName translation, without any additional '
+        'explanations or commentary. Please translate the following '
+        '$srcName text into $tgtName:\n\n\n'
+        '${request.text.trim()}<end_of_turn>\n'
+        '<start_of_turn>model\n';
+  }
+
+  /// 按 Index-Translate 官方推荐提示词 + Qwen3 chat 模板拼 prompt
+  ///
+  /// 官方 README（IndexTeam/Index-Translate-2B-GGUF）：
+  /// - 提示词：`请将以下文本翻译为{target-language}，直接输出翻译结果，不要进行任何解释。`
+  /// - 聊天模板：Qwen3 系 `<|im_start|>user … <|im_end|>\n<|im_start|>assistant\n`
+  /// - `enable_thinking: false` 时 assistant 开头带空 think 前缀
+  ///   `<think>\n\n</think>\n\n`，这里手工写进去，等价于该模板分支。
+  String _buildQwenPrompt(StreamTranslateRequest request) {
+    final tgtName = LanguageRegistry.mtPromptNameZh(targetLanguage);
+    return '<|im_start|>user\n'
+        '请将以下文本翻译为$tgtName，直接输出翻译结果，不要进行任何解释。\n\n'
+        '${request.text.trim()}<|im_end|>\n'
+        '<|im_start|>assistant\n'
+        '<think>\n\n</think>\n\n';
   }
 
   // ---------------------------------------------------------------------------
@@ -1322,7 +1430,10 @@ class LlamaMTEngine implements MTEngine {
         // `parseSpecial` 保持默认 true：wrapper 里的三个标记都是词表中的
         // 独立 special token，必须被识别成 token 而不是普通文本。
         prompt: buildPrompt(request),
-        addSpecial: _promptStyle == MtPromptStyle.plamo3Pfml,
+        // PLaMo（PFML3）与 TranslateGemma 的官方格式要求 llama.cpp 自己补 BOS；
+        // Hy-MT / Index（Qwen）的 prompt 里已含完整模板标记，不能再补。
+        addSpecial: _promptStyle == MtPromptStyle.plamo3Pfml ||
+            _promptStyle == MtPromptStyle.gemmaChat,
         sampler: _sampler,
         // 中间结果可以按原文长度收紧生成预算（见 [StreamTranslateRequest
         // .tokenBudget]）；定稿不传，仍用 `_maxTokens`。
@@ -1358,8 +1469,7 @@ class LlamaMTEngine implements MTEngine {
               // 而 PLaMo 的官方用法是 `stop=["<|plamo:tag|>", "<|plamo:bos|>"]`。
               // 不截的话，模型会把下一个 tag 当正文继续生成到 maxTokens 用光，
               // 字幕尾巴会多出一截无意义内容。
-              if (_promptStyle == MtPromptStyle.plamo3Pfml &&
-                  _truncateAtStopMarker()) {
+              if (_stopMarkers.isNotEmpty && _truncateAtStopMarker()) {
                 if (!done.isCompleted) done.complete();
                 // 主动退订：后续 token 已经没意义，继续收只会浪费
                 sub?.cancel();
@@ -1377,7 +1487,7 @@ class LlamaMTEngine implements MTEngine {
               if (partial.isEmpty) return;
               // PLaMo：模型逐 token 吐出标记时，末尾可能只到了半截
               // （`<|plam`），先剥掉再上屏，避免字幕尾巴闪一下乱码。
-              final visible = _promptStyle == MtPromptStyle.plamo3Pfml
+              final visible = _stopMarkers.isNotEmpty
                   ? _stripTrailingPartialMarker(partial)
                   : partial;
               if (visible.isEmpty) return;
@@ -1421,7 +1531,7 @@ class LlamaMTEngine implements MTEngine {
 
       final translatedRaw = _stripPromptLeakage(_buffer.toString().trim());
       // PLaMo：定稿里同样要清掉「只写了一半的停止标记」
-      final translated = _promptStyle == MtPromptStyle.plamo3Pfml
+      final translated = _stopMarkers.isNotEmpty
           ? _stripTrailingPartialMarker(translatedRaw).trim()
           : translatedRaw;
       final latency = DateTime.now().difference(startTime);

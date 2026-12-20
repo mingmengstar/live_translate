@@ -179,7 +179,7 @@ void main() {
       // 「模板风格数」= 3（hyMt3 / hyMt2 / plamo3Pfml），而不是变体数 4。
       final styles =
           MtModelVariant.values.map((v) => ModelCatalog.mtSpec(v).promptStyle);
-      expect(styles.toSet().length, 3);
+      expect(styles.toSet().length, 5);
       expect(
         ModelCatalog.mtSpec(MtModelVariant.plamo3Translate2b).promptStyle,
         MtPromptStyle.plamo3Pfml,
@@ -187,8 +187,8 @@ void main() {
       );
     });
 
-    test('只保留两个 StreamRevise 模型 + PLaMo 3 Translate（0.8B 与 2B）', () {
-      expect(MtModelVariant.values.length, 4);
+    test('两个 StreamRevise + 4 个专用翻译模型（PLaMo 0.8B/2B、TranslateGemma 4B、Index 2B）', () {
+      expect(MtModelVariant.values.length, 6);
       final names = MtModelVariant.values
           .map((v) => ModelCatalog.mtFileFor(v).fileName)
           .toList();

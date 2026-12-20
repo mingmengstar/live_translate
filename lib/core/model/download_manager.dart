@@ -522,12 +522,16 @@ class DownloadManager extends ChangeNotifier {
   ///
   /// 同 id 的包重复调用：已在下载中则忽略（不重复起任务）；
   /// 已完成则忽略；已取消 / 失败则重新排队续传。
-  Future<void> enqueue(ModelPack pack) async {
+  /// [force] 为 true 时即使任务已完成也重新排队（「重新下载」按钮）。
+  ///
+  /// v0.26.0：旧实现里已完成的任务会被直接 return，于是卡片的「重新下载」
+  /// 按钮点了之后弹完确认框什么也不发生 —— 用户感知就是「按钮按不动」。
+  Future<void> enqueue(ModelPack pack, {bool force = false}) async {
     await load();
     final existing = _tasks[pack.id];
-    // 已完成 → 不重复下；正在下 / 已排队 → 不重复起任务。
+    // 已完成 → 不重复下（除非 force）；正在下 / 已排队 → 不重复起任务。
     if (existing != null) {
-      if (existing.state == DownloadTaskState.completed) return;
+      if (existing.state == DownloadTaskState.completed && !force) return;
       if (existing.isActive) return;
     }
 

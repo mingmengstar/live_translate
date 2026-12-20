@@ -328,13 +328,23 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 现在把「下载全部缺失组件」做成一个动作，一个确认框列出全部待下项。
   ///
   /// 幂等：已在队列里（下载中 / 排队）或已完成的包会被跳过，不会重复起任务。
-  Future<void> _startDownload(List<ModelPack> packs) async {
+  /// [redownload] 为 true 时允许「已安装」的包重新下载（v0.26.0）。
+  ///
+  /// 旧实现一律跳过已完成的包，于是卡片的「重新下载」按钮点完确认框
+  /// 没有任何反应 —— 用户感知就是「按不动 / 灰掉」。
+  Future<void> _startDownload(
+    List<ModelPack> packs, {
+    bool redownload = false,
+  }) async {
     // 过滤掉「没必要再下」的包，确认框里只列真正会下载的。
     final pending = <ModelPack>[];
     for (final pack in packs) {
       final task = _downloads.taskOf(pack.id);
-      if (task != null && (task.isActive || task.state == DownloadTaskState.completed)) {
-        continue;
+      if (task != null) {
+        if (task.isActive) continue;
+        if (task.state == DownloadTaskState.completed && !redownload) {
+          continue;
+        }
       }
       pending.add(pack);
     }
@@ -417,7 +427,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     // v0.22.0：一次可入队多个，队列按并发数同时跑。
     final manager = DownloadManager.instance;
     for (final pack in pending) {
-      await manager.enqueue(pack);
+      await manager.enqueue(pack, force: redownload);
     }
 
     if (!mounted) return;
@@ -770,7 +780,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             height: 46,
             child: FilledButton.icon(
               key: const ValueKey<String>('download-all-missing'),
-              onPressed: _loading ? null : _downloadAllMissing,
+              // v0.26.0：不再因为「正在刷新文件清单」而禁用 —— 刷新只是一瞬间，
+              // 禁用后按钮会闪灰，用户以为按不动。
+              onPressed: _downloadAllMissing,
               icon: const Icon(Icons.download_for_offline_rounded, size: 18),
               label: const Text('下载全部缺失组件'),
               style: FilledButton.styleFrom(
@@ -1043,7 +1055,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       accent: Colors.purple,
       icon: Icons.translate_rounded,
       title: '翻译模型',
-      subtitle: '把识别结果译成目标语言。没有它只能看原文。约 1.0~1.1GB，需 2GB 可用内存。',
+      subtitle: '把识别结果译成目标语言。没有它只能看原文。约 547MB~2.32GB，需 1~3GB 可用内存。',
       done: installed,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1243,7 +1255,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       );
     }
     return FilledButton.icon(
-      onPressed: () => _startDownload([pack]),
+      onPressed: () => _startDownload([pack], redownload: done),
       icon: Icon(
         done ? Icons.refresh_rounded : Icons.download_rounded,
         size: 18,
