@@ -2092,8 +2092,12 @@ class TranslationService extends ChangeNotifier {
       if (runId != _mtRunId) return;
 
       // 更新译文链：下一轮请求要带这一版作为 previousTranslation
-      _sentenceTranslation = translated;
-      _currentTranslatedPartial = translated;
+      //
+      // v0.28.6：**不能**无条件赋成 `translated`。非定稿时 `translated` 可能
+      // 比屏幕上已有的短（见下），那会把前缀基准倒退回半句，模型下一轮又得
+      // 从零重译。正确做法是「屏幕显示什么，译文链就是什么」——
+      // 在下面 `_displayedTranslation` 定稿之后统一同步。
+      //
       // 同步「屏幕上显示的那一版」：这一轮已经完整结束，它的结果就是
       // 下一轮做前缀比对时的基准。
       //
@@ -2103,6 +2107,11 @@ class TranslationService extends ChangeNotifier {
       if (isFinal || translated.length >= _displayedTranslation.length) {
         _displayedTranslation = translated;
       }
+      // 不变量：同一句内 `_sentenceTranslation == _displayedTranslation`
+      _sentenceTranslation = _displayedTranslation;
+      // 主界面预览读的就是它（见 _scheduleDebouncedUpdate 的注释），
+      // 必须与屏幕同一份，否则推理完成那一刻预览会缩回半句。
+      _currentTranslatedPartial = _displayedTranslation;
 
       // 推给悬浮窗与 UI（内部有 100ms 防抖）
       //
@@ -2248,6 +2257,16 @@ class TranslationService extends ChangeNotifier {
       return;
     }
     _displayedTranslation = partial;
+    // v0.28.6：译文链必须与屏幕同步。
+    //
+    // v0.28.5 引入「中间态抢占中间态」后，被抢占的那次推理**可能已经
+    // 把 token 推上屏**（`_displayedTranslation` 变长），但 `_sentenceTranslation`
+    // （= 下一轮的 `previousTranslation`）只在推理**完整跑完**时才更新。
+    // 于是下一轮拿着「旧译文 + 新原文」去问 StreamRevise，前缀对照从
+    // 输入层就错位 —— 模型只能重译，字幕卡在已显示长度直到重译长过它。
+    //
+    // 不变量：同一句内 `_sentenceTranslation == _displayedTranslation`。
+    _sentenceTranslation = partial;
     // 性能埋点：首 token 延迟（只在这次推理的第一次有效 chunk 上记）
     if (runId == _perfRunId && _perfFirstTokenMs == null) {
       _perfFirstTokenMs =
@@ -2359,6 +2378,13 @@ class TranslationService extends ChangeNotifier {
     // 不清的话，停止服务后残余 token 还会往缓冲区里补一条字幕。
     _mtRunId += 1;
     _lastStreamedPartial = '';
+    // v0.28.6：显示基准也必须清。
+    //
+    // `_displayedTranslation` 是「只增不减」的判据（v0.28.4）。若在一句话
+    // 说到一半时停止服务，这一轮的中间译文还留在里面；重新开始后，新句的
+    // 前几版译文全都比它短 → 被当成「回退」整条丢弃 → 字幕空白到新句长过
+    // 旧句为止。它只在 `_commitSentence` 里被清过，停止路径漏了。
+    _displayedTranslation = '';
     _perfFirstTokenMs = null;
     _perfRunId = -1;
     _pendingSourceText = '';
