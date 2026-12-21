@@ -1758,6 +1758,33 @@ class TranslationService extends ChangeNotifier {
   /// 再发起新请求 —— 见 `_drainTranslationQueue` 里的处理。
   bool _preemptRequested = false;
 
+  /// 上一次「中间态抢占中间态」发生的时刻（ms）
+  ///
+  /// v0.28.5：中间态也能抢占，但必须限频。ASR 每 ~300ms 就更新一次，
+  /// 若每次都抢占，每次都在 prefill 刚开始就被 cancel —— 一条都跑不完，
+  /// 屏幕上反而永远没有译文（比慢更糟）。
+  int _lastMidPreemptAtMs = 0;
+
+  /// 中间态抢占的最小间隔（ms）
+  ///
+  /// 取值 700ms 的依据：一次 quickPass 的 prefill 典型在 300~600ms，
+  /// 700ms 保证「被抢占的那次至少跑过一轮 prefill」，不会白烧；
+  /// 同时远小于一句话（2~4s），能保证中后段字幕跟得上。
+  static const int _midPreemptMinGapMs = 700;
+
+  /// 当前这次推理开始的时刻（ms）
+  ///
+  /// v0.28.5：中间态抢占不能只看「距上次抢占多久」，还要看
+  /// **正在跑的那次已经跑了多久**。刚 prefill 到一半就被 cancel，
+  /// 等于一个字都没产出 —— 那比不抢占更糟（字幕彻底不出）。
+  int _runningStartedAtMs = 0;
+
+  /// 正在跑的那次推理是否已经吐出过 token（= prefill 已完成）
+  ///
+  /// v0.28.5：中间态抢占必须看这个。只看时间不够 —— 若 prefill 还没跑完
+  /// 就 cancel，等于这次 prefill 白烧、下一次又从零开始，最后一条译文都出不来。
+  bool _runningProducedToken = false;
+
   /// 待办槽位被写入的时间（ms）；用于统计「排队等了多久才开跑」
   int? _queuedAtMs;
 
@@ -1801,6 +1828,32 @@ class TranslationService extends ChangeNotifier {
       final mt = _engineManager.currentMT;
       if (mt is LlamaMTEngine) {
         unawaited(mt.cancel());
+      }
+    } else if (!isFinal && _mtLoopRunning && !_runningIsFinal) {
+      // ## v0.28.5：中间态也可以抢占（限频）
+      //
+      // 旧实现只允许「定稿抢中间态」。于是中间态一旦开跑（prefill 就要
+      // 300~600ms，decode 到整句完整要 1~2s），期间新到的 ASR 更新只
+      // 能排队等它跑完 —— 用户看到的就是「字幕总是落后半句多」。
+      //
+      // 实时字幕的语义是「屏幕上永远显示最新那句的译文」，被取代的那次
+      // 推理本来就要丢（runId 已经过期），继续跑完纯属浪费 CPU。
+      // 但必须限频：ASR 300ms 一更，若每次都抢占就永远是「刚 prefill
+      // 就被 cancel」，一条都跑不完。
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      // 只有当**这次推理已经吐出过 token**（= prefill 已完成）才值得抢占。
+      // 如果它连首字都还没出，抢占只会让这次 prefill 白烧、下一次又从零开始，
+      // 结果就是「永远在 prefill，屏幕上一条译文都没有」。
+      final producedToken = _runningProducedToken;
+      if (producedToken &&
+          nowMs - _lastMidPreemptAtMs >= _midPreemptMinGapMs &&
+          nowMs - _runningStartedAtMs >= _midPreemptMinGapMs) {
+        _lastMidPreemptAtMs = nowMs;
+        _preemptRequested = true;
+        final mt = _engineManager.currentMT;
+        if (mt is LlamaMTEngine) {
+          unawaited(mt.cancel());
+        }
       }
     }
     unawaited(_drainTranslationQueue());
@@ -1848,11 +1901,15 @@ class TranslationService extends ChangeNotifier {
         _sentenceSource = text;
         _runningIsFinal = isFinal;
         _runningSourceText = text;
+        _runningStartedAtMs = DateTime.now().millisecondsSinceEpoch;
+        _runningProducedToken = false;
         try {
           await _translateCurrentSentence(isFinal: isFinal);
         } finally {
           _runningIsFinal = false;
           _runningSourceText = '';
+          _runningStartedAtMs = 0;
+          _runningProducedToken = false;
         }
       }
     } finally {
@@ -2161,6 +2218,13 @@ class TranslationService extends ChangeNotifier {
     }
     final partial = chunk.text.trim();
     if (partial.isEmpty) return;
+    // v0.28.5：**只要收到第一个非空 chunk = prefill 已完成**，就标记「这次
+    // 推理已经产出了内容」，允许下一个中间态抢占它。
+    //
+    // 必须放在下面「更短即丢弃」之前：那一步只是**不上屏**，模型确实已经
+    // 吐字了。放在后面的话，被丢弃的 chunk 不会置位 → 抢占永远不触发
+    // （而「短 chunk 被丢弃」正是常态）。
+    if (runId == _mtRunId) _runningProducedToken = true;
     if (partial == _lastStreamedPartial) return;
 
     // ## 防止「已经翻出来的内容重新再出现一次」
@@ -2318,6 +2382,9 @@ class TranslationService extends ChangeNotifier {
     _queuedIsFinal = false;
     // v0.14.0：抢占标志也要清，否则下一轮第一次翻译会白等一次 cancel
     _preemptRequested = false;
+    _lastMidPreemptAtMs = 0;
+    _runningStartedAtMs = 0;
+    _runningProducedToken = false;
     _runningIsFinal = false;
 
     // 让仍在跑的那次推理彻底作废。

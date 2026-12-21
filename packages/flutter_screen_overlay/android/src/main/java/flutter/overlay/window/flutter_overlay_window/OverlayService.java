@@ -516,6 +516,27 @@ public class OverlayService extends Service implements View.OnTouchListener {
      * - CENTER_HORIZONTAL / CENTER_VERTICAL：0 就在正中间 ⇒ `[-span/2, span/2]`
      *
      * `span = 屏幕边长 - 窗口边长`。窗口比屏幕还大时 span ≤ 0，固定回 0。
+     *
+     * ## v0.28.5：`Gravity.BOTTOM` / `Gravity.TOP` 其实是**水平居中**
+     *
+     * 用户实测：字幕条只能往右拖，往左拖到一半就推不动（左边缘露在屏幕外）。
+     *
+     * 根因：`SubtitlePosition.bottom/top` 传给插件的是 `bottomCenter` /
+     * `topCenter`，`WindowSetup.setGravityFromAlignment` 却写成
+     * `Gravity.BOTTOM` 与 `Gravity.TOP` —— **没有 HORIZONTAL 分量**。
+     * Android 的 `Gravity.apply` 对缺省的水平分量按 **CENTER_HORIZONTAL**
+     * 处理（位置 = 屏幕中点 + params.x），可旧 clamp 只看
+     * `params.gravity & HORIZONTAL_GRAVITY_MASK == CENTER_HORIZONTAL` 才走
+     * 居中区间，否则按「左对齐、区间 [0, spanX]」处理。
+     *
+     * 于是同一个 x 被两套坐标系各读一遍：
+     * - 系统：x=0 → 居中；x=spanX → 右偏 spanX 像素，左边缘直接出屏；
+     * - clamp：x<0 一律判越界推进 0，而 0 在系统里正是**居中**位置。
+     * 结果就是「能往右（x 增大到 spanX 出屏）、不能往左（clamp 死守 0，
+     * 而 0 不是左边界）」，与真机现象逐点吻合。
+     *
+     * 修法：缺省水平分量按 CENTER_HORIZONTAL 处理，用系统**实际**的
+     * 水平重力判定，而不是要求 mask 恰好等于某个常量。
      */
     private void clampToScreen(WindowManager.LayoutParams params) {
         if (params == null || windowManager == null || flutterView == null) return;
@@ -551,7 +572,10 @@ public class OverlayService extends Service implements View.OnTouchListener {
         final int oldX = params.x;
         final int oldY = params.y;
 
-        if ((params.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.CENTER_HORIZONTAL) {
+        if ((params.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.CENTER_HORIZONTAL
+                || (params.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == 0) {
+            // 0 == 缺省水平分量：Android 按 CENTER_HORIZONTAL 处理
+            // （`Gravity.BOTTOM` / `Gravity.TOP` 就是这种写法）。
             final int half = spanX / 2;
             params.x = clampInt(params.x, -half, half);
         } else {
@@ -795,12 +819,14 @@ public class OverlayService extends Service implements View.OnTouchListener {
                 }
                 lastX = event.getRawX();
                 lastY = event.getRawY();
-                boolean invertX = WindowSetup.gravity == (Gravity.TOP | Gravity.RIGHT)
-                        || WindowSetup.gravity == (Gravity.CENTER | Gravity.RIGHT)
-                        || WindowSetup.gravity == (Gravity.BOTTOM | Gravity.RIGHT);
-                boolean invertY = WindowSetup.gravity == (Gravity.BOTTOM | Gravity.LEFT)
-                        || WindowSetup.gravity == Gravity.BOTTOM
-                        || WindowSetup.gravity == (Gravity.BOTTOM | Gravity.RIGHT);
+                // v0.28.5：必须按**掩码**判断，不能整值比较。
+                // 居中档现在是 `BOTTOM | CENTER_HORIZONTAL`，整值不再等于
+                // `Gravity.BOTTOM` —— 旧写法会让 invertY 变成 false，
+                // 拖动方向上下颠倒。
+                final int vg = WindowSetup.gravity & Gravity.VERTICAL_GRAVITY_MASK;
+                final int hg = WindowSetup.gravity & Gravity.HORIZONTAL_GRAVITY_MASK;
+                boolean invertX = hg == Gravity.RIGHT;
+                boolean invertY = vg == Gravity.BOTTOM;
                 int xx = params.x + ((int) dx * (invertX ? -1 : 1));
                 int yy = params.y + ((int) dy * (invertY ? -1 : 1));
                 params.x = xx;

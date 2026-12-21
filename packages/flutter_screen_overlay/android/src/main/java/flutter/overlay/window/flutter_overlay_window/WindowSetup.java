@@ -59,7 +59,12 @@ public abstract class WindowSetup {
             return;
         }
         if (alignment.equalsIgnoreCase("topCenter")) {
-            gravity = Gravity.TOP;
+            // v0.28.5：必须显式带 CENTER_HORIZONTAL。
+            // 旧写法 `Gravity.TOP` 的水平分量是 0，Android 虽然会按居中处理，
+            // 但 OverlayService.clampToScreen 是按 `gravity & HORIZONTAL_MASK`
+            // 判定的 —— 0 不等于 CENTER_HORIZONTAL，于是被当成「左对齐」去
+            // clamp，结果字幕条能往右拖出屏幕、却永远拖不回左边。
+            gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         }
         if (alignment.equalsIgnoreCase("topRight")) {
             gravity = Gravity.TOP | Gravity.RIGHT;
@@ -83,7 +88,8 @@ public abstract class WindowSetup {
             return;
         }
         if (alignment.equalsIgnoreCase("bottomCenter")) {
-            gravity = Gravity.BOTTOM;
+            // 同上（见 topCenter 的说明）
+            gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         }
         if (alignment.equalsIgnoreCase("bottomRight")) {
             gravity = Gravity.BOTTOM | Gravity.RIGHT;
