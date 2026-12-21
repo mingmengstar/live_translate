@@ -1,0 +1,48 @@
+name: Quick Test (analyze + flutter test)
+
+# 用途：不构建 APK 的快速验证门禁（workflow_dispatch 手动触发）。
+# 用于只改了 Dart 代码、想快速确认 `flutter analyze` + 全量 `flutter test` 是否通过。
+# 不产出任何产物，不创建 Release，与 build_debug.yml / build_and_release.yml 完全独立。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Analyze and Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || 'master' }}
+          fetch-depth: 1
+
+      - name: Remove desktop directories
+        run: rm -rf linux macos windows 2>/dev/null || true
+
+      - name: Setup Flutter manually
+        run: |
+          cd $HOME
+          for i in 1 2 3; do
+            git clone -b stable --depth 1 https://github.com/flutter/flutter.git && break
+            echo "flutter clone failed (attempt $i), retrying in 5s..."
+            sleep 5
+          done
+          echo "$HOME/flutter/bin" >> $GITHUB_PATH
+          export PATH="$PATH:$HOME/flutter/bin"
+          flutter config --no-enable-linux-desktop --no-enable-macos-desktop --no-enable-windows-desktop
+          flutter --version
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Analyze code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run all tests
+        run: flutter test
