@@ -1455,11 +1455,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           const SizedBox(height: 16),
 
           // v0.27.0：全部选择器改为二级菜单
+          // v0.28.0：二级菜单改为**浮层面板**（原地展开 = 错的方向）
           //
           // 用户反馈：选项平铺太长太乱 —— 5 个 ASR 引擎 + 6 个翻译模型 +
           // 2 个计算后端 + 2 个 VAD 后端全铺在卡片里，一屏放不下，
           // 也看不出「现在用的是哪个」。
-          // 现在收起时只显示当前值，点一下在下方展开选项列表。
+          // 收起时只显示当前值，点一下在控件下方浮出面板，点外面关闭。
           _buildEngineMenu(
             id: 'asr',
             label: 'ASR 引擎',
@@ -1468,10 +1469,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             currentText:
                 asrDisplayNames[asrCurrentId] ?? asrCurrentId ?? '未选择',
             accent: Colors.blue,
-            child: _buildEngineChips(
+            listenable: service,
+            contentBuilder: (close) => _buildEngineChips(
               currentEngine: asrCurrentId,
               availableEngines: service.engineManager.getRegisteredASREngines(),
               engineDisplayNames: asrDisplayNames,
+              onPicked: close,
               onChanged: (engineId) async {
                 await service.selectAsrEngine(engineId);
                 if (!mounted) return;
@@ -1493,12 +1496,14 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             hint: '把识别出的文字翻译成目标语言的组件。模型未就绪时显示「未加载」。',
             currentText: '$mtCurrentLabel · 本地翻译',
             accent: Colors.blue,
-            child: _buildEngineChips(
+            listenable: service,
+            contentBuilder: (close) => _buildEngineChips(
               currentEngine: service.engineManager.currentMTId,
               availableEngines: service.engineManager.getRegisteredMTEngines(),
               engineDisplayNames: {
                 LlamaMTEngine.kEngineId: '$mtCurrentLabel · 本地翻译',
               },
+              onPicked: close,
               onChanged: (engineId) => service.switchMTEngine(engineId),
             ),
           ),
@@ -1511,7 +1516,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             label: '翻译模型（本机已下载 $installedCount 个）',
             currentText: mtCurrentLabel,
             accent: Colors.purple,
-            child: _buildMtModelChips(service),
+            listenable: service,
+            contentBuilder: (close) => _buildMtModelChips(service, onPicked: close),
           ),
 
           const Divider(color: Colors.white10, height: 24),
@@ -1522,7 +1528,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             label: '翻译计算后端',
             currentText: service.mtAcceleration.label,
             accent: Colors.deepPurple,
-            child: _buildMtAccelerationOptions(service),
+            listenable: service,
+            contentBuilder: (close) => _buildMtAccelerationOptions(service, onPicked: close),
           ),
 
           const SizedBox(height: 16),
@@ -1532,37 +1539,136 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             label: 'VAD 后端',
             currentText: vadBackendLabel(service.vadBackend),
             accent: Colors.teal,
-            child: _buildVadBackendOptions(service),
+            listenable: service,
+            contentBuilder: (close) => _buildVadBackendOptions(service, onPicked: close),
           ),
         ],
       ),
     );
   }
 
-  /// 当前展开的二级菜单 id（不在集合内 = 收起）
-  final Set<String> _expandedEngineMenus = <String>{};
+  /// 打开二级菜单浮层面板（v0.28.0）
+  ///
+  /// v0.27.0 做的是「原地展开」：点一下把卡片往下撑开、页面被拉长、还得滚动，
+  /// 用户已明确否决这个方向 —— 要的是**浮在内容之上的圆角面板**：
+  /// 点控件后在它下方浮出，点面板外空白处关闭，卡片高度不变。
+  Future<void> _openEngineMenu({
+    required BuildContext anchorContext,
+    required String label,
+    required Widget Function(VoidCallback close) contentBuilder,
+    Listenable? listenable,
+    Color accent = Colors.blue,
+    Key? panelKey,
+  }) async {
+    final anchorBox = anchorContext.findRenderObject() as RenderBox?;
+    final overlayState = Overlay.maybeOf(anchorContext, rootOverlay: true);
+    final overlayBox = overlayState?.context.findRenderObject() as RenderBox?;
+    if (anchorBox == null || !anchorBox.hasSize || overlayBox == null) return;
 
-  void _toggleEngineMenu(String id) {
-    setState(() {
-      if (!_expandedEngineMenus.remove(id)) {
-        _expandedEngineMenus.add(id);
-      }
-    });
+    final origin = anchorBox.localToGlobal(Offset.zero, ancestor: overlayBox);
+    final screenSize = overlayBox.size;
+    const edge = 12.0;
+    const gap = 6.0;
+
+    final anchorRect = Rect.fromLTWH(
+      origin.dx,
+      origin.dy,
+      anchorBox.size.width,
+      anchorBox.size.height,
+    );
+    final width = anchorBox.size.width
+        .clamp(160.0, screenSize.width - edge * 2)
+        .toDouble();
+    final left = origin.dx
+        .clamp(edge, screenSize.width - edge - width)
+        .toDouble();
+    final spaceBelow = screenSize.height - anchorRect.bottom - gap - edge;
+    final spaceAbove = anchorRect.top - gap - edge;
+    final openBelow = spaceBelow >= spaceAbove;
+    final maxHeight = (openBelow ? spaceBelow : spaceAbove)
+        .clamp(140.0, 460.0)
+        .toDouble();
+
+    await showGeneralDialog<void>(
+      context: anchorContext,
+      useRootNavigator: true,
+      barrierDismissible: true,
+      barrierLabel: '关闭 $label',
+      barrierColor: Colors.black.withValues(alpha: 0.28),
+      transitionDuration: const Duration(milliseconds: 120),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        Widget buildPanel() {
+          final body = contentBuilder(
+            () => Navigator.of(dialogContext).maybePop(),
+          );
+          return Container(
+            key: panelKey,
+            decoration: BoxDecoration(
+              color: const Color(0xFF232323),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.35),
+                width: 1.2,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.45),
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(14),
+              child: body,
+            ),
+          );
+        }
+
+        final panel = listenable == null
+            ? buildPanel()
+            : AnimatedBuilder(
+                animation: listenable,
+                builder: (_, __) => buildPanel(),
+              );
+
+        return Stack(
+          children: [
+            Positioned(
+              left: left,
+              width: width,
+              top: openBelow ? anchorRect.bottom + gap : null,
+              bottom: openBelow
+                  ? null
+                  : screenSize.height - anchorRect.top + gap,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxHeight),
+                child: panel,
+              ),
+            ),
+          ],
+        );
+      },
+      transitionBuilder: (context, animation, _, child) => FadeTransition(
+        opacity: animation,
+        child: child,
+      ),
+    );
   }
 
-  /// 二级菜单容器（v0.27.0）
+  /// 二级菜单触发器（v0.28.0：点一下浮出面板，不再把卡片撑开）
   ///
-  /// 收起时只显示「当前选中的那一项」，点一下才在下方展开选项列表。
-  /// 这样引擎卡片默认高度大幅缩小，也不会一屏全是 chip。
+  /// 收起态只显示「当前选中的那一项」，点一下在控件下方浮出圆角面板，
+  /// 面板覆盖在页面内容之上，点面板外任意处关闭。卡片高度恒定。
   Widget _buildEngineMenu({
     required String id,
     required String label,
     required String currentText,
-    required Widget child,
+    required Widget Function(VoidCallback close) contentBuilder,
+    Listenable? listenable,
     String? hint,
     Color accent = Colors.blue,
   }) {
-    final expanded = _expandedEngineMenus.contains(id);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1586,89 +1692,165 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           ),
         ],
         const SizedBox(height: 8),
-        InkWell(
-          key: ValueKey<String>('engine-menu-$id'),
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => _toggleEngineMenu(id),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: const Color(0xFF2A2A2A),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: accent.withValues(alpha: 0.35),
-                width: 1.2,
-              ),
+        Builder(
+          builder: (anchorContext) => InkWell(
+            key: ValueKey<String>('engine-menu-$id'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => _openEngineMenu(
+              anchorContext: anchorContext,
+              label: label,
+              contentBuilder: contentBuilder,
+              listenable: listenable,
+              accent: accent,
+              panelKey: ValueKey<String>('engine-menu-panel-$id'),
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    currentText,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF2A2A2A),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: accent.withValues(alpha: 0.35),
+                  width: 1.2,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      currentText,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
-                Icon(
-                  expanded
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
-                  size: 20,
-                  color: Colors.grey[400],
-                ),
-              ],
+                  Icon(
+                    Icons.expand_more_rounded,
+                    size: 20,
+                    color: Colors.grey[400],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
-        if (expanded) ...[const SizedBox(height: 8), child],
       ],
     );
   }
 
-  /// ASR / MT 引擎选项 chip（二级菜单展开后的内容）
+  /// 浮层面板里的一行选项（v0.28.0）
+  ///
+  /// 参照用户给的样式：整行可点、左侧标题、右侧副标题/勾选；
+  /// 选中项整行高亮（深灰底 + 强调色文字 + 右侧对勾），未选中透明。
+  /// 禁用时整行变暗且不可点。
+  Widget _engineMenuRow({
+    required String title,
+    String? subtitle,
+    required bool selected,
+    required VoidCallback? onTap,
+    Color accent = Colors.blue,
+    Key? key,
+  }) {
+    final disabled = onTap == null;
+    return Container(
+      key: key,
+      decoration: BoxDecoration(
+        color: selected ? accent.withValues(alpha: 0.16) : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: TextStyle(
+                          color: disabled
+                              ? Colors.grey[700]
+                              : (selected
+                                    ? accent.withValues(alpha: 0.95)
+                                    : Colors.grey[200]),
+                          fontSize: 13,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                        ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            color: Colors.grey[600],
+                            fontSize: 11,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (selected)
+                  Icon(Icons.check_rounded, size: 16, color: accent)
+                else if (disabled)
+                  Icon(
+                    Icons.lock_outline_rounded,
+                    size: 14,
+                    color: Colors.grey[700],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// ASR / MT 引擎选项（v0.28.0：浮层面板里的行式列表）
   Widget _buildEngineChips({
     required String? currentEngine,
     required List<String> availableEngines,
     required Map<String, String> engineDisplayNames,
     required ValueChanged<String> onChanged,
+    VoidCallback? onPicked,
+    Color accent = Colors.blue,
   }) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: availableEngines.map((engineId) {
-        final isSelected = engineId == currentEngine;
-        final displayName = engineDisplayNames[engineId] ?? engineId;
-        return FilterChip(
-          label: Text(
-            displayName,
-            style: TextStyle(
-              color: isSelected ? Colors.white : Colors.grey[300],
-              fontSize: 13,
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final engineId in availableEngines)
+          _engineMenuRow(
+            title: engineDisplayNames[engineId] ?? engineId,
+            selected: engineId == currentEngine,
+            accent: accent,
+            onTap: () {
+              onChanged(engineId);
+              onPicked?.call();
+            },
           ),
-          selected: isSelected,
-          onSelected: (_) => onChanged(engineId),
-          selectedColor: Colors.blue.withValues(alpha: 0.3),
-          checkmarkColor: Colors.blue,
-          backgroundColor: const Color(0xFF2A2A2A),
-          side: BorderSide(
-            color: isSelected ? Colors.blue : Colors.white10,
-            width: 1.5,
-          ),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-        );
-      }).toList(),
+      ],
     );
   }
 
   /// MT 计算后端选项（v0.27.0：收进二级菜单，只返回选项内容）
-  Widget _buildMtAccelerationOptions(TranslationService service) {
+  Widget _buildMtAccelerationOptions(
+    TranslationService service, {
+    VoidCallback? onPicked,
+  }) {
     final note = service.mtComputeBackendNote;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1678,34 +1860,20 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: MtAccelerationBackend.values.map((backend) {
-            final selected = service.mtAcceleration == backend;
-            return FilterChip(
-              label: Text(
-                backend.label,
-                style: TextStyle(
-                  color: selected ? Colors.white : Colors.grey[300],
-                ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final backend in MtAccelerationBackend.values)
+              _engineMenuRow(
+                key: ValueKey<String>('mt-accel-${backend.name}'),
+                title: backend.label,
+                selected: service.mtAcceleration == backend,
+                accent: Colors.deepPurpleAccent,
+                onTap: service.isReloadingEngines
+                    ? null
+                    : () => service.setMtAcceleration(backend),
               ),
-              selected: selected,
-              onSelected: service.isReloadingEngines
-                  ? null
-                  : (_) => service.setMtAcceleration(backend),
-              selectedColor: Colors.deepPurple.withValues(alpha: 0.35),
-              checkmarkColor: Colors.deepPurpleAccent,
-              backgroundColor: const Color(0xFF2A2A2A),
-              side: BorderSide(
-                color: selected ? Colors.deepPurpleAccent : Colors.white10,
-                width: 1.5,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-            );
-          }).toList(),
+          ],
         ),
         if (note != null) ...[
           const SizedBox(height: 6),
@@ -1746,6 +1914,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         duration: Duration(seconds: ok ? 6 : 4),
                       ),
                     );
+                    onPicked?.call();
                   },
             icon: const Icon(Icons.restart_alt_rounded, size: 16),
             label: const Text('应用并重新加载翻译引擎'),
@@ -1760,7 +1929,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   /// 只列出 [kVadSelectableBackends]：能量 VAD 是「两个模型都没有」时的
   /// 自动兜底，不应该让用户主动选它 —— 它的切分精度差一个量级，
   /// 摆进选项只会让人误以为它是「轻量版好选择」。
-  Widget _buildVadBackendOptions(TranslationService service) {
+  Widget _buildVadBackendOptions(
+    TranslationService service, {
+    VoidCallback? onPicked,
+  }) {
     final selected = service.vadBackend;
     // 实际生效的后端以 note 为准：选了 Ten 但没下 Ten 时会降级，
     // 这里必须把降级结论显式展示，否则用户会以为「切了没反应」。
@@ -1774,34 +1946,20 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: kVadSelectableBackends.map((backend) {
-            final isSelected = backend == selected;
-            return FilterChip(
-              label: Text(
-                vadBackendLabel(backend),
-                style: TextStyle(
-                  color: isSelected ? Colors.white : Colors.grey[300],
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                ),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final backend in kVadSelectableBackends)
+              _engineMenuRow(
+                title: vadBackendLabel(backend),
+                selected: backend == selected,
+                accent: Colors.tealAccent,
+                onTap: () {
+                  service.setVadBackend(backend);
+                  onPicked?.call();
+                },
               ),
-              selected: isSelected,
-              onSelected: (_) => service.setVadBackend(backend),
-              selectedColor: Colors.teal.withValues(alpha: 0.3),
-              checkmarkColor: Colors.tealAccent,
-              backgroundColor: const Color(0xFF2A2A2A),
-              side: BorderSide(
-                color: isSelected ? Colors.tealAccent : Colors.white10,
-                width: 1.5,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-            );
-          }).toList(),
+          ],
         ),
         const SizedBox(height: 6),
         Text(
@@ -1827,56 +1985,43 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   ///
   /// 列出 [MtModelVariant.values] 全部模型：已下载的可点切换，
   /// 未下载的置灰并提示去「模型管理」下载。旧实现只显示「当前那一个」。
-  Widget _buildMtModelChips(TranslationService service) {
+  Widget _buildMtModelChips(TranslationService service, {VoidCallback? onPicked}) {
     final installed = service.installedMtVariants;
     final current = service.mtModelVariant;
     final hasScan = installed.isNotEmpty;
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: MtModelVariant.values.map((v) {
-        final spec = ModelCatalog.mtSpec(v);
-        final isInstalled = !hasScan || installed.contains(v);
-        final isSelected = v == current;
-        return FilterChip(
-          key: ValueKey<String>('mt-variant-${v.name}'),
-          label: Text(
-            isInstalled ? spec.label : '${spec.label} · 未下载',
-            style: TextStyle(
-              color: !isInstalled
-                  ? Colors.grey[600]
-                  : (isSelected ? Colors.white : Colors.grey[300]),
-              fontSize: 12,
-              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-            ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final v in MtModelVariant.values)
+          _engineMenuRow(
+            key: ValueKey<String>('mt-variant-${v.name}'),
+            title: ModelCatalog.mtSpec(v).label,
+            subtitle: (!hasScan || installed.contains(v))
+                ? null
+                : '未下载 · 请先到「模型管理」下载',
+            selected: v == current,
+            accent: Colors.purpleAccent,
+            onTap: service.isReloadingEngines
+                ? null
+                : () async {
+                    final spec = ModelCatalog.mtSpec(v);
+                    final ok = await service.selectMtModelVariant(v);
+                    if (!mounted) return;
+                    if (!ok) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            service.engineNote ??
+                                '${spec.label} 未下载，请先到「模型管理」下载',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    onPicked?.call();
+                  },
           ),
-          selected: isSelected,
-          onSelected: service.isReloadingEngines
-              ? null
-              : (_) async {
-                  final ok = await service.selectMtModelVariant(v);
-                  if (!mounted || ok) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        service.engineNote ??
-                            '${spec.label} 未下载，请先到「模型管理」下载',
-                      ),
-                    ),
-                  );
-                },
-          selectedColor: Colors.purple.withValues(alpha: 0.35),
-          checkmarkColor: Colors.purpleAccent,
-          backgroundColor: const Color(0xFF2A2A2A),
-          side: BorderSide(
-            color: isSelected ? Colors.purpleAccent : Colors.white10,
-            width: 1.5,
-          ),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-        );
-      }).toList(),
+      ],
     );
   }
 

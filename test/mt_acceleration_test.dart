@@ -167,16 +167,23 @@ void main() {
           child: const MaterialApp(home: MainScreen()),
         ),
       );
-      // v0.27.0：计算后端选项收进了二级菜单 —— 必须先点开菜单再找 chip
+      // v0.28.0：计算后端选项收进**浮层面板** —— 先点开菜单，再找选项行
       final menu = find.byKey(const ValueKey('engine-menu-mt-backend'));
       await tester.ensureVisible(menu);
       await tester.pumpAndSettle();
       await tester.tap(menu);
       await tester.pumpAndSettle();
-      final chip = find.widgetWithText(FilterChip, 'Hexagon NPU');
-      await tester.ensureVisible(chip);
+
+      // 浮层出现：面板本身有 key，且覆盖在页面之上（不撑高卡片）
+      expect(
+        find.byKey(const ValueKey('engine-menu-panel-mt-backend')),
+        findsOneWidget,
+      );
+
+      final npuRow = find.byKey(const ValueKey('mt-accel-hexagonNpu'));
+      await tester.ensureVisible(npuRow);
       await tester.pumpAndSettle();
-      await tester.tap(chip);
+      await tester.tap(npuRow);
       await tester.pumpAndSettle();
       expect(service.mtAcceleration, MtAccelerationBackend.hexagonNpu);
       expect(store.mtAcceleration, MtAccelerationBackend.hexagonNpu);
@@ -184,26 +191,25 @@ void main() {
       expect(engine.disposed, false);
       expect(service.mtComputeBackendNote, contains('尚未应用'));
       expect(service.mtComputeBackendNote, contains('当前加载：CPU'));
-      expect(tester.widget<FilterChip>(chip).selected, true);
+
+      // 选中的行显示对勾
       expect(
-        tester
-            .widget<Text>(
-              find.descendant(of: chip, matching: find.text('Hexagon NPU')),
-            )
-            .style
-            ?.color,
-        Colors.white,
+        find.descendant(
+          of: find.byKey(const ValueKey('mt-accel-hexagonNpu')),
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsOneWidget,
       );
-      final cpuChip = find.widgetWithText(FilterChip, 'CPU');
+      // 未选中的行没有对勾
       expect(
-        tester
-            .widget<Text>(
-              find.descendant(of: cpuChip, matching: find.text('CPU')),
-            )
-            .style
-            ?.color,
-        Colors.grey[300],
+        find.descendant(
+          of: find.byKey(const ValueKey('mt-accel-cpu')),
+          matching: find.byIcon(Icons.check_rounded),
+        ),
+        findsNothing,
       );
+
+      // 面板内仍可「应用并重新加载」
       expect(
         find.byKey(const ValueKey('apply-mt-compute-backend')),
         findsOneWidget,

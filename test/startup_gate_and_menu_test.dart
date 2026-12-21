@@ -128,10 +128,8 @@ void main() {
     });
   });
 
-  group('引擎选择二级菜单（v0.27.0）', () {
-    testWidgets('默认收起：页面上没有任何引擎 chip；点开菜单后才出现选项', (
-      tester,
-    ) async {
+  group('引擎选择二级菜单（v0.28.0：浮层面板）', () {
+    testWidgets('默认收起：页面上没有任何选项行；点开菜单后浮出面板', (tester) async {
       final service = TranslationService();
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -141,11 +139,15 @@ void main() {
       );
       await tester.pump();
 
-      // 收起态：5 组选择器全部只显示当前值，不铺 chip
+      // 收起态：5 组选择器全部只显示当前值，不铺选项
       expect(
         find.byType(FilterChip),
         findsNothing,
-        reason: '默认应收起，chip 全铺开正是用户反馈的「太乱」',
+        reason: '默认应收起，选项全铺开正是用户反馈的「太乱」',
+      );
+      expect(
+        find.byKey(const ValueKey('engine-menu-panel-mt-model')),
+        findsNothing,
       );
 
       final menu = find.byKey(const ValueKey('engine-menu-mt-model'));
@@ -161,21 +163,48 @@ void main() {
         findsOneWidget,
       );
 
+      // 记录点开前菜单触发器的位置：浮层不能把页面撑长
+      final beforeY = tester.getTopLeft(menu).dy;
+
       await tester.tap(menu);
       await tester.pumpAndSettle();
 
-      // 展开后：6 个翻译模型变体全部出现
-      expect(find.byType(FilterChip), findsNWidgets(6));
+      // 浮层面板出现，6 个翻译模型变体全部在里面
+      final panel = find.byKey(const ValueKey('engine-menu-panel-mt-model'));
+      expect(panel, findsOneWidget);
+      expect(
+        find.descendant(of: panel, matching: find.byType(FilterChip)),
+        findsNothing,
+        reason: 'v0.28.0 改成行式列表，不再是 chip',
+      );
+      // 6 个模型行都在面板里（用 mt-variant-* 的 key 定位）
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey<String> &&
+                (w.key! as ValueKey<String>).value.startsWith('mt-variant-'),
+          ),
+        ),
+        findsNWidgets(6),
+      );
 
-      // 再点一次收起
-      await tester.tap(menu);
+      // 触发器没被顶走（页面没被撑开）
+      expect(tester.getTopLeft(menu).dy, beforeY);
+
+      // 点面板外空白处关闭
+      await tester.tapAt(const Offset(4, 4));
       await tester.pumpAndSettle();
-      expect(find.byType(FilterChip), findsNothing);
+      expect(
+        find.byKey(const ValueKey('engine-menu-panel-mt-model')),
+        findsNothing,
+      );
 
       service.dispose();
     });
 
-    testWidgets('四组菜单行（ASR/MT/翻译模型/计算后端/VAD）都以当前值展示', (
+    testWidgets('五组菜单行（ASR/MT/翻译模型/计算后端/VAD）都以当前值展示', (
       tester,
     ) async {
       final service = TranslationService();
