@@ -40,6 +40,23 @@ class OverlayMessageType {
   static const String command = 'command';
 }
 
+/// 主 → overlay：字幕消息里的**附加字段名**（v0.28.7）
+///
+/// 与 [OverlayMessageType] 同样的道理：字段名只写一处，两边 import 同一个常量。
+/// 改一边漏一边编译器不会报错，表现是「这个功能莫名不生效」。
+class OverlaySubtitleField {
+  OverlaySubtitleField._();
+
+  /// 这条字幕是「对**最后一张卡片**的原地修订」，不是新句子
+  ///
+  /// 定稿二遍校正专用：流式原文 `DENの発酵豆腐…` 与校正结果
+  /// `秘伝の発酵豆腐…` 的公共前缀是 0，overlay 的「续写判定」会把它当成
+  /// 新句子追加一张卡片 —— 屏幕上就同时留着错的那张。
+  ///
+  /// 带了这个标记，overlay 无条件覆盖最后一张卡片。
+  static const String replaceLast = 'replaceLast';
+}
+
 /// 用户能触发的动作
 ///
 /// 命名刻意区分「谁执行」：

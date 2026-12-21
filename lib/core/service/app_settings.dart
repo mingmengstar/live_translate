@@ -64,6 +64,12 @@ class AppSettingsStore {
   /// 用户必须能切到镜像源才能把模型下下来。
   static const String _kDownloadMirror = 'app.download_mirror';
 
+  /// 定稿二遍校正开关（v0.28.7）
+  ///
+  /// 开 = 定稿时用离线模型（SenseVoice）重跑这一句，用更准的结果覆盖
+  /// 流式原文。需要用户已下载 SenseVoice 权重；没下就自动降级不生效。
+  static const String _kSecondPass = 'app.second_pass';
+
   /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
   static const String kFileName = 'app_settings.json';
 
@@ -105,6 +111,13 @@ class AppSettingsStore {
   static const DownloadMirrorMode defaultDownloadMirror =
       DownloadMirrorMode.auto;
 
+  /// 默认关闭二遍校正
+  ///
+  /// 不开的原因：它要多加载一个 229MB 的离线模型、多占一份内存与 CPU，
+  /// 且只在用户已下载 SenseVoice 时才有意义。默认开会让没下模型的人
+  /// 白等一次加载失败。
+  static const bool defaultSecondPass = false;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -116,6 +129,7 @@ class AppSettingsStore {
   MtAccelerationBackend _mtAcceleration = defaultMtAcceleration;
   String _asrEngine = defaultAsrEngine;
   DownloadMirrorMode _downloadMirror = defaultDownloadMirror;
+  bool _secondPass = defaultSecondPass;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -136,6 +150,9 @@ class AppSettingsStore {
 
   /// 模型下载源策略（默认「先官方，失败自动换镜像」）
   DownloadMirrorMode get downloadMirror => _downloadMirror;
+
+  /// 定稿二遍校正开关（v0.28.7）
+  bool get secondPass => _secondPass;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -202,6 +219,7 @@ class AppSettingsStore {
       _downloadMirror = _downloadMirrorFromWire(
         prefs.getString(_kDownloadMirror),
       );
+      _secondPass = prefs.getBool(_kSecondPass) ?? defaultSecondPass;
       _loaded = true;
     } catch (_) {
       // 保持默认值，但**不**置 _loaded，下次还能再试一次
@@ -319,6 +337,22 @@ class AppSettingsStore {
     }
   }
 
+  /// 保存定稿二遍校正开关（v0.28.7）
+  Future<void> saveSecondPass(bool enabled) async {
+    _secondPass = enabled;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kSecondPass, enabled);
+    } catch (_) {
+      // 同 saveModelChoice：落盘失败只影响下次启动
+    }
+    if (!_snapshot.write(toMap())) {
+      await prepare();
+      _snapshot.write(toMap());
+    }
+  }
+
   /// 序列化为 JSON 快照
   ///
   /// 字段名沿用 prefs 的短名（不带 `app.` 前缀）：快照文件自己就属于这个 Store，
@@ -334,6 +368,7 @@ class AppSettingsStore {
     'mtAcceleration': _mtAcceleration.name,
     'asrEngine': _asrEngine,
     'downloadMirror': _downloadMirror.name,
+    'secondPass': _secondPass,
   };
 
   /// 从快照恢复
@@ -373,6 +408,8 @@ class AppSettingsStore {
     _mtAcceleration = _mtAccelerationFromWire(asString(raw('mtAcceleration')));
     _asrEngine = _asrEngineFromWire(asString(raw('asrEngine')));
     _downloadMirror = _downloadMirrorFromWire(asString(raw('downloadMirror')));
+    final rawSecondPass = raw('secondPass');
+    _secondPass = rawSecondPass is bool ? rawSecondPass : defaultSecondPass;
   }
 
   /// 启动时调用一次，解析快照目录
@@ -401,6 +438,7 @@ class AppSettingsStore {
     _mtAcceleration = defaultMtAcceleration;
     _asrEngine = defaultAsrEngine;
     _downloadMirror = defaultDownloadMirror;
+    _secondPass = defaultSecondPass;
     _loaded = false;
     // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
     // 「重置」等于没做（测试之间互相污染更难查）。

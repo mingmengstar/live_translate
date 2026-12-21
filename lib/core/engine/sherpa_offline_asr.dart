@@ -253,6 +253,15 @@ class SherpaOfflineASREngine implements ASREngine {
               _decodedBytes += (msg['bytes'] as num?)?.toInt() ?? 0;
               break;
 
+            case 'decoded':
+              final id = (msg['id'] as num?)?.toInt();
+              final text = (msg['text'] as String?) ?? '';
+              final waiter = id == null ? null : _decodeWaiters[id];
+              if (waiter != null && !waiter.isCompleted) {
+                waiter.complete(text.trim().isEmpty ? null : text.trim());
+              }
+              break;
+
             case 'done':
               break;
 
@@ -352,6 +361,39 @@ class SherpaOfflineASREngine implements ASREngine {
       log('[OfflineASR] pushAudio 失败: $e', name: 'OfflineASR');
     }
   }
+
+  /// 整段音频一次解码（定稿二遍校正用，v0.28.7）
+  ///
+  /// 与 [pushAudio] 的 `feed` 路径不同：这里**绕开能量切句**，把整段
+  /// PCM 直接交给离线 recognizer 解一次，返回整段文本。
+  ///
+  /// 不依赖 [isRunning]（校正器不需要「启动识别」这个语义），
+  /// 但需要 worker 已就绪。超时/失败返回 null。
+  Future<String?> decodeOnce(
+    Uint8List pcm, {
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final port = _workerPort;
+    if (!_modelReady || port == null || pcm.isEmpty) return null;
+    final id = ++_decodeOnceSeq;
+    final completer = Completer<String?>();
+    _decodeWaiters[id] = completer;
+    try {
+      port.send({'type': 'decodeOnce', 'pcm': pcm, 'id': id});
+      return await completer.future.timeout(timeout, onTimeout: () => null);
+    } catch (e) {
+      log('[OfflineASR] decodeOnce 失败: $e', name: 'OfflineASR');
+      return null;
+    } finally {
+      _decodeWaiters.remove(id);
+    }
+  }
+
+  /// decodeOnce 的请求序号（区分迟到结果）
+  int _decodeOnceSeq = 0;
+
+  /// 等待 decodeOnce 结果的 completer 表
+  final Map<int, Completer<String?>> _decodeWaiters = {};
 
   @override
   Future<void> switchLanguage(String language) async {

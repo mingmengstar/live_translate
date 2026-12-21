@@ -1466,8 +1466,71 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             listenable: service,
             contentBuilder: (close) => _buildVadBackendOptions(service, onPicked: close),
           ),
+
+          const SizedBox(height: 16),
+
+          // v0.28.7：定稿二遍校正
+          // 流式识别快但整句容易错字（真机：秘伝→DEN、一口食べる→気に），
+          // 打开后用离线模型（SenseVoice）在定稿时重跑这一句。
+          _buildEngineMenu(
+            id: 'second-pass',
+            label: '定稿二遍校正',
+            currentText: service.secondPassEnabled ? '开' : '关',
+            accent: Colors.amber,
+            listenable: service,
+            contentBuilder: (close) => _buildSecondPassOptions(service, onPicked: close),
+          ),
         ],
       ),
+    );
+  }
+
+  /// 定稿二遍校正选项（v0.28.7）
+  Widget _buildSecondPassOptions(
+    TranslationService service, {
+    VoidCallback? onPicked,
+  }) {
+    final enabled = service.secondPassEnabled;
+    final note = service.secondPassNote;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '定稿那一句再用离线模型（SenseVoice）重跑一遍，用更准的结果替换'
+          '流式原文。需要先在「模型管理」下载 SenseVoice。',
+          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+        ),
+        const SizedBox(height: 8),
+        _engineMenuRow(
+          title: '关（只用流式识别）',
+          selected: !enabled,
+          accent: Colors.amberAccent,
+          onTap: () {
+            service.setSecondPassEnabled(false);
+            onPicked?.call();
+          },
+        ),
+        _engineMenuRow(
+          title: '开（定稿再校正一次）',
+          selected: enabled,
+          accent: Colors.amberAccent,
+          onTap: () {
+            service.setSecondPassEnabled(true);
+            onPicked?.call();
+          },
+        ),
+        if (note != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            '当前实际：$note',
+            style: TextStyle(
+              color: Colors.amberAccent.withValues(alpha: 0.75),
+              fontSize: 10,
+              height: 1.5,
+            ),
+          ),
+        ],
+      ],
     );
   }
 

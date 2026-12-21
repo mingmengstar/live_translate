@@ -113,6 +113,29 @@ void sherpaOfflineAsrWorkerEntry(SendPort parent) {
         state?.flush(sender!);
         break;
 
+      // ## v0.28.7：整段一次解码（定稿二遍校正用）
+      //
+      // 与 `feed` 的区别：`feed` 走「能量切句 + 半句解码」的流式模拟，
+      // 一段音频会被切成多条结果。校正器要的是「这一句整段解一次」，
+      // 必须绕开切句逻辑，直接拿整段波形跑一次离线解码。
+      //
+      // 结果带 `id` 原样回传，调用方用它把「这次请求」与「上次请求」
+      // 分开（单飞调度下可能有迟到的旧结果）。
+      case 'decodeOnce':
+        final pcm = msg['pcm'];
+        final id = msg['id'];
+        if (pcm is Uint8List && state != null) {
+          final text = state!.decodeWhole(pcm);
+          sender!.send({
+            'type': 'decoded',
+            'id': id,
+            'text': text,
+          });
+        } else {
+          sender!.send({'type': 'decoded', 'id': id, 'text': ''});
+        }
+        break;
+
       case 'reset':
         state?.reset();
         break;
@@ -362,6 +385,34 @@ class _OfflineAsrState {
     if (text.isNotEmpty && text != _lastPartial) {
       _lastPartial = text;
       out.send({'type': 'result', 'text': text, 'isFinal': false});
+    }
+  }
+
+  /// 整段解码一次（不切句、不改缓冲）—— 定稿二遍校正专用
+  ///
+  /// 与 [_decode] 的差别：[_decode] 用当前累积的 `_buffer`，
+  /// 这里直接吃传进来的整段 PCM，**不碰**流式模拟的任何状态
+  /// （缓冲、静音计数、半句间隔），所以不会干扰正在跑的实时字幕。
+  ///
+  /// 失败返回空串（调用方保留流式原文）。
+  String decodeWhole(Uint8List pcm) {
+    if (pcm.isEmpty) return '';
+    sherpa.OfflineStream? stream;
+    try {
+      final samples = _pcm16ToFloat32(pcm);
+      if (samples.isEmpty) return '';
+      stream = _recognizer.createStream();
+      stream.acceptWaveform(samples: samples, sampleRate: kOfflineSampleRate);
+      _recognizer.decode(stream);
+      return _recognizer.getResult(stream).text.trim();
+    } catch (e) {
+      return '';
+    } finally {
+      try {
+        stream?.free();
+      } catch (_) {
+        // 忽略
+      }
     }
   }
 

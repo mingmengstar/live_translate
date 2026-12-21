@@ -17,6 +17,8 @@ import 'package:live_translate/core/overlay/overlay_controller.dart';
 import 'package:live_translate/core/overlay/overlay_protocol.dart';
 import 'package:live_translate/core/overlay/overlay_settings.dart';
 import 'package:live_translate/core/service/app_settings.dart';
+import 'package:live_translate/core/service/asr_audio_ring.dart';
+import 'package:live_translate/core/service/asr_second_pass.dart';
 import 'package:live_translate/core/service/translation_perf_stats.dart';
 
 class TranslationService extends ChangeNotifier {
@@ -25,6 +27,42 @@ class TranslationService extends ChangeNotifier {
   final EngineManager _engineManager = EngineManager();
   final AudioCaptureService _audioCapture = AudioCaptureService();
   final OverlayController _overlay = OverlayController.instance;
+
+  // ---- 定稿二遍校正（v0.28.7）----
+  //
+  // 流式 zipformer 逐帧出字最快，但整句准确率明显不如离线模型
+  // （真机实测：`秘伝`→`DEN`、`一口食べる`→`気に`、噪声吐出泰文）。
+  // 所以「中间字幕照旧快、定稿那句更准」：定稿时拿这一句的音频
+  // 再跑一次离线模型，用它的结果覆盖定稿文本。
+  //
+  // 校正器是**可选增强**：模型没下 / 加载失败 → 静默降级，流式原文照旧。
+  final AsrSecondPass _secondPass = AsrSecondPass();
+
+  /// 最近音频的环形缓冲（给二遍校正提供「这一句的音频」）
+  ///
+  /// 只读不写：`_onAudioChunk` 顺手写一份，校正时按句起点取区间。
+  /// 不参与流式识别（流式拿到的还是原始块，一个字节不少）。
+  final AsrAudioRing _audioRing = AsrAudioRing();
+
+  /// 二遍校正是否启用（设置项，默认关）
+  ///
+  /// 默认关的依据：多加载一个 229MB 的离线模型、多占一份内存与 CPU。
+  /// 用户在「模型管理」下载了 SenseVoice 并打开开关才会生效。
+  bool _secondPassEnabled = false;
+
+  /// 二遍校正的句起点（= 这一句开始时的环形缓冲总写入量）
+  ///
+  /// -1 表示「还没记过起点」—— 下一条 ASR 结果到来时按「往前回退
+  /// 1.5 秒」来估算（见 `_onASRResult`）。
+  int _secondPassStartBytes = -1;
+
+  /// 正在进行的二遍校正序号（单飞 + 迟到结果丢弃）
+  int _secondPassSeq = 0;
+
+  /// 二遍校正状态说明（UI/日志可展示）
+  String? get secondPassNote => _secondPass.note;
+
+  bool get secondPassEnabled => _secondPassEnabled;
 
   // 状态
   bool _isServiceRunning = false;
@@ -61,6 +99,13 @@ class TranslationService extends ChangeNotifier {
   String _pendingSourceText = '';
   String _pendingTranslatedText = '';
   bool _pendingIsFinal = false;
+
+  /// 这条待推送字幕是「对最后一张卡片的原地修订」（v0.28.7）
+  ///
+  /// 只在定稿二遍校正时置 true —— 校正后的原文与流式原文的公共前缀可能为 0
+  /// （`DENの発酵豆腐` → `秘伝の発酵豆腐`），overlay 的续写判定会当成新句子，
+  /// 屏幕上就同时留着错的那张。带这个标记 overlay 无条件覆盖最后一张。
+  bool _pendingReplaceLast = false;
 
   // ---- v0.17.0：原文 / 译文共用同一份推送基准 ----
   //
@@ -963,6 +1008,7 @@ class TranslationService extends ChangeNotifier {
     _mtAcceleration = AppSettingsStore.instance.mtAcceleration;
     _vadBackend = AppSettingsStore.instance.vadBackend;
     _asrEngine = AppSettingsStore.instance.asrEngine;
+    _secondPassEnabled = AppSettingsStore.instance.secondPass;
 
     // 注册真实引擎（需要模型文件；initialize 失败会被 EngineManager 捕获）
     _registerASREngines();
@@ -1110,6 +1156,12 @@ class TranslationService extends ChangeNotifier {
     // 订阅悬浮窗反向控制通道
     _subscribeOverlayCommands();
 
+    // v0.28.7：二遍校正（若用户打开了开关且模型已下载）
+    //
+    // 放在最后：它是一个 229MB 离线模型的加载，不能让它的耗时拖慢
+    // 主 ASR / MT 的就绪。失败静默（校正器是可选增强）。
+    unawaited(_syncSecondPassEngine());
+
     // 预热悬浮窗引擎
     //
     // 冷启动 overlayMain 大约要 5s（插件文档也提到这一点），
@@ -1117,6 +1169,34 @@ class TranslationService extends ChangeNotifier {
     // 的体感延迟。这里在 App 初始化阶段就建好引擎（此时用户还在首页），
     // 点开始时是热的。失败不影响功能，warmUp() 内部已吞掉异常。
     unawaited(_overlay.warmUp());
+  }
+
+  // ---------------------------------------------------------------------------
+  // 定稿二遍校正（v0.28.7）
+  // ---------------------------------------------------------------------------
+
+  /// 按开关状态初始化/释放二遍校正器
+  ///
+  /// 关 → 释放离线引擎（把 229MB 的内存还回去）；
+  /// 开 → 加载 SenseVoice 离线引擎（失败静默降级，note 里写明原因）。
+  Future<void> _syncSecondPassEngine() async {
+    if (!_secondPassEnabled) {
+      await _secondPass.dispose();
+      return;
+    }
+    // 语言取当前「识别语种」：SenseVoice 用它决定解码语言
+    final lang = _asrLanguage == 'auto' ? 'auto' : _asrLanguage;
+    await _secondPass.initialize(language: lang);
+    notifyListeners();
+  }
+
+  /// 打开/关闭定稿二遍校正（落盘 + 立即生效）
+  Future<void> setSecondPassEnabled(bool enabled) async {
+    if (_secondPassEnabled == enabled) return;
+    _secondPassEnabled = enabled;
+    await AppSettingsStore.instance.saveSecondPass(enabled);
+    await _syncSecondPassEngine();
+    notifyListeners();
   }
 
   /// 订阅「overlay → 主 App」的控制命令
@@ -1340,6 +1420,8 @@ class TranslationService extends ChangeNotifier {
     _pendingSourceText = last.sourceText;
     _pendingTranslatedText = last.translatedText;
     _pendingIsFinal = last.isFinal;
+    // 补发的是「当前这一条」，不是校正修订（窗口刚重建，卡片是空的）
+    _pendingReplaceLast = false;
     _sendToOverlay();
   }
 
@@ -1350,6 +1432,9 @@ class TranslationService extends ChangeNotifier {
   void _onAudioChunk(Uint8List audioData) {
     if (_isServiceRunning) {
       _engineManager.pushAudioToASR(audioData);
+      // v0.28.7：顺手留一份最近音频给二遍校正（定稿时取「这一句」用）。
+      // 只在启用校正时写，省掉无用的 memcpy。
+      if (_secondPassEnabled) _audioRing.add(audioData);
     }
   }
 
@@ -1627,8 +1712,49 @@ class TranslationService extends ChangeNotifier {
       return;
     }
 
+    // v0.28.7：新句开始时记下「这一句的音频起点」
+    //
+    // ASR 结果相对音频有滞后（流式 zipformer 的右看窗口约 0.6~1.0s），
+    // 所以起点要往前回退一点，否则这一句的头几个字会被切掉。
+    // 用「首次收到本句结果」作为触发点：_secondPassStartBytes 为负
+    // 表示「上一句刚定稿，还没记过起点」。
+    if (_secondPassStartBytes < 0) {
+      const lookbackMs = 1500;
+      final lookbackBytes = lookbackMs * 32; // 16kHz×16bit = 32 B/ms
+      final start = _audioRing.totalWritten - lookbackBytes;
+      _secondPassStartBytes = start < 0 ? 0 : start;
+    }
+
     _currentPartialText = text;
     _sentenceSource = text;
+
+    // ## v0.28.7：定稿噪声门槛（真机截图「说。」「帕拉纳语。」的直接来源）
+    //
+    // 真机实测（v0.28.5）字幕历史里出现：
+    //   `うっ` → 「说。」
+    //   `ภาษๆ` → 「帕拉纳语。」
+    // 端点检测把咳嗽 / 键盘声 / 背景人声切成了独立句子，模型硬着头皮
+    // 吐出 1~2 个字符，这条「定稿」又触发一次完整 MT prefill ——
+    // 屏幕上多一条垃圾字幕，还要白烧一次推理。
+    //
+    // 这类碎片有个共同特征：**长度极短**（1~2 字符），而且几乎都是
+    // 定稿（isFinal）。中间态短是正常的（刚开口），不能拦；定稿短就是
+    // 噪声。所以门槛只作用于 isFinal，且必须在 `_pairSourceText = text`
+    // 与 `_scheduleDebouncedUpdate` 之前返回 —— 否则垃圾原文照样上屏。
+    //
+    // 注意：这里是「**不上屏、不翻译**」，不是「不识别」。ASR 侧照常
+    // 解完这一句，只是我们决定这条不值得给用户看。
+    if (result.isFinal && _isTooShortFinal(text)) {
+      log(
+        '[TranslationService] 定稿噪声（<$_minFinalChars 字符或非中英日文字），'
+        '已丢弃: "$text"',
+        name: 'TranslationService',
+      );
+      // v0.28.7：丢弃的这条定稿也算「这一句结束了」——句起点必须复位，
+      // 否则下一句会沿用上一句的起点，把这两段音频一起送去校正。
+      _discardNoiseSentence();
+      return;
+    }
 
     // ## v0.16.6：原文必须**立刻**上屏，不能陪着 MT 一起等
     //
@@ -1693,7 +1819,143 @@ class TranslationService extends ChangeNotifier {
       return;
     }
 
-    _enqueueTranslation(isFinal: result.isFinal);
+    // v0.28.7：**定稿先校正、再翻译**
+    //
+    // 流式 zipformer 的整句准确率明显不如离线模型（真机实测：
+    // `秘伝`→`DEN`、`一口食べる`→`気に`）。定稿是「这句话说完了」的
+    // 权威时刻，也是用户真正会看的那一行，值得多等一次离线解码。
+    //
+    // 流程：定稿到达 → 取这一句的音频 → 离线模型整段解一次 →
+    //      用校正结果替换 `_sentenceSource` → 照常走翻译/上屏。
+    // 校正有 3s 超时；超时/失败/未启用 → 原样用流式原文，行为与旧版一致。
+    if (result.isFinal) {
+      _handleFinalWithSecondPass(text);
+      return;
+    }
+
+    _enqueueTranslation(isFinal: false);
+  }
+
+  /// 定稿：先尝试二遍校正，再走正常的定稿翻译
+  ///
+  /// ## 时序（关键：不能让用户干等）
+  ///
+  /// 1. 定稿到达 → **立刻**用流式原文走一遍定稿（上屏 + 翻译），
+  ///    用户看到的就是旧版行为，零额外延迟；
+  /// 2. 同时发起离线校正；校正回来后，如果结果与流式原文不同，
+  ///    用校正文本**重译这一条**（字幕原地更新，不新增一条）。
+  ///
+  /// 这样「准一点」不会变成「慢一点」：最坏情况是校正超时/失败，
+  /// 用户拿到的就是原本那一条；最好情况是几秒后同一行文字被更准的
+  /// 版本替换掉。
+  ///
+  /// 若期间下一句已经定稿（[_secondPassSeq] 变了），旧的校正结果丢弃。
+  void _handleFinalWithSecondPass(String streamedText) {
+    // 1) 先用流式原文走正常定稿（不等校正）
+    _applyFinalText(streamedText);
+
+    if (!_secondPassEnabled || !_secondPass.isReady) return;
+
+    final pcm = _audioRing.snapshotSince(_secondPassStartBytes);
+    _secondPassStartBytes = -1;
+    if (pcm.isEmpty) return;
+
+    final seq = ++_secondPassSeq;
+    unawaited(() async {
+      final corrected = await _secondPass.correct(pcm);
+      if (seq != _secondPassSeq) return;
+      if (_disposing || !_isServiceRunning) return;
+      if (corrected == null || corrected.isEmpty) return;
+      if (corrected == streamedText) return;
+      log(
+        '[TranslationService] 二遍校正: "$streamedText" → "$corrected"',
+        name: 'TranslationService',
+      );
+      _applyCorrectedFinal(streamedText, corrected);
+    }());
+  }
+
+  /// 校正结果先到、定稿翻译还没结束时，暂存在这里（v0.28.7）
+  ///
+  /// ## 为什么必须暂存（时序算一下就明白）
+  ///
+  /// 离线校正一次约 300~800ms，而定稿翻译要 1~2s —— **校正通常先回来**。
+  /// 那一刻 `_subtitleBuffer.first.isFinal` 还是 false（定稿那条还没落盘），
+  /// 直接 return 就把校正结果丢了 → 功能等于永远不生效。
+  ///
+  /// 所以先存起来，等 `_commitSentence` 落盘后再走 `_applyCorrectedFinal`。
+  String? _pendingCorrection;
+
+  /// 暂存的那条校正对应哪一句流式原文（防止套到下一句上）
+  String? _pendingCorrectionFor;
+
+  /// 校正结果回来后，替换刚定稿那一条的原文并重译
+  ///
+  /// 只在「那条定稿还挂在缓冲顶部」时才替换 —— 否则说明用户已经往下
+  /// 说了新句子，这时候改旧条目会让屏幕上的内容对不上号。
+  void _applyCorrectedFinal(String streamedText, String corrected) {
+    // 离线模型也可能吐极短碎片：宁可保留流式原文，也不要拿 1 个字符去替换
+    if (_isTooShortFinal(corrected)) return;
+
+    if (_subtitleBuffer.isEmpty) return;
+    final top = _subtitleBuffer.first;
+    if (!top.isFinal || top.sourceText != streamedText) {
+      // 定稿那条还没落盘（校正比定稿翻译快，这是常态）→ 暂存，等落盘后补
+      if (_sentenceSource == streamedText) {
+        _pendingCorrection = corrected;
+        _pendingCorrectionFor = streamedText;
+      }
+      return;
+    }
+
+    // 原地换掉原文（译文随后由重新翻译覆盖）
+    _subtitleBuffer[0] = SubtitleEntry(
+      sourceText: corrected,
+      translatedText: top.translatedText,
+      timestamp: top.timestamp,
+      isFinal: true,
+      sourceLang: top.sourceLang,
+      targetLang: top.targetLang,
+      sessionSeq: top.sessionSeq,
+    );
+    _currentPartialText = corrected;
+    _sentenceSource = corrected;
+    _pairBindSession();
+    _pairSourceText = corrected;
+    // v0.28.7：`_commitSentence` 落盘时把配对正文清空了，这里必须把译文那一半
+    // 填回「刚才定稿的那一版译文」。不填的话这次推送的 translatedText 是空串，
+    // 字幕缓冲里那条的译文会被刷没 —— 用户会看到译文空白 1~2 秒直到重译回来。
+    _pairTranslatedText = top.translatedText;
+    // v0.28.7：校正后的原文与流式原文公共前缀可能为 0（`DEN…` → `秘伝…`），
+    // overlay 的续写判定会当成新句子 → 屏幕上同时留着错的那张。
+    // replaceLast 让它无条件覆盖最后一张卡片。
+    _scheduleDebouncedUpdate(isFinal: true, scope: 'src', replaceLast: true);
+    // v0.28.7：这是「校正后的重译」，不是新句子 —— fromCorrection 让它
+    // 不再往 `_recentSources` 里塞第二份同样的前文上下文。
+    _enqueueTranslation(isFinal: true, fromCorrection: true);
+    notifyListeners();
+  }
+
+  /// 用（可能已校正的）定稿文本走完整的定稿翻译流程
+  void _applyFinalText(String text) {
+    if (text.isEmpty) return;
+    // 校正结果同样要过噪声门槛（离线模型也可能吐极短碎片）
+    if (_isTooShortFinal(text)) {
+      log(
+        '[TranslationService] 定稿噪声（<$_minFinalChars 字符或非中英日文字），'
+        '已丢弃: "$text"',
+        name: 'TranslationService',
+      );
+      return;
+    }
+    _currentPartialText = text;
+    _sentenceSource = text;
+    _pairBindSession();
+    _pairSourceText = text;
+    // 与旧路径保持一致：原文先上屏（isFinal=false，译文还没出来），
+    // 定稿的 isFinal=true 由翻译完成时那条 `_scheduleDebouncedUpdate` 负责。
+    _scheduleDebouncedUpdate(isFinal: false, scope: 'src');
+    _enqueueTranslation(isFinal: true);
   }
 
   /// 服务启动时刻（ms）—— 启动门槛的时间锚点（v0.27.0）
@@ -1706,6 +1968,92 @@ class TranslationService extends ChangeNotifier {
   /// 头几块 PCM 可能是空帧/半帧。门槛之内不翻译，避免「无意义的半句」
   /// 反复触发 prefill（真机上就是开头几条乱码字幕 + 卡顿）。
   static const int _startupTranslationGraceMs = 1200;
+
+  /// 定稿文本的最小有效长度（字符数）—— 低于它的定稿视为噪声（v0.28.7）
+  ///
+  /// 3 的依据来自真机字幕历史：噪声碎片都是 1~2 个字符
+  /// （`うっ` 正好 2 字符 → 「说。」、`ภาษๆ` → 「帕拉纳语。」、单个假名）。
+  /// 正常一句话最少也有 3~4 个字符，所以取 3：**1~2 字符的定稿一律丢弃**。
+  ///
+  /// 代价：英文 `ok`、中文「好嘞」这类 2 字符短句也会被丢。
+  /// 这是刻意的取舍 —— 噪声字幕的伤害（多一条垃圾 + 白烧一次 prefill）
+  /// 远大于偶尔少显示一条两字短句。
+  static const int _minFinalChars = 3;
+
+  /// 定稿文本是否应当丢弃（噪声门槛，v0.28.7）
+  ///
+  /// 两道判据，任一命中就丢：
+  /// 1. 非空白字符数 < [_minFinalChars]（`うっ` 2 字符 → 「说。」）；
+  /// 2. 整段文本里**一个中/英/日字符都没有** → 别的语种的幻觉
+  ///    （真机 `ภาษๆ` → 「帕拉纳语。」，泰文根本不在产品语种内）。
+  bool _isTooShortFinal(String text) {
+    final visible = text.replaceAll(RegExp(r'\s+'), '');
+    if (visible.length < _minFinalChars) return true;
+    if (!_hasSupportedScript(visible)) return true;
+    return false;
+  }
+
+  /// 文本里是否至少有一个属于「中 / 英 / 日」的字符
+  ///
+  /// 产品范围只有这 3 个语种（6 个方向），所以码点只认：
+  /// 拉丁字母、平假名 / 片假名、汉字、数字（半角与全角）。
+  /// 别的语种（泰文、西里尔、阿拉伯…）全是 ASR 的幻觉产物。
+  bool _hasSupportedScript(String text) {
+    for (final rune in text.runes) {
+      if (rune >= 0x30 && rune <= 0x39) return true; // 0-9
+      if (rune >= 0x41 && rune <= 0x5A) return true; // A-Z
+      if (rune >= 0x61 && rune <= 0x7A) return true; // a-z
+      if (rune >= 0x3040 && rune <= 0x30FF) return true; // 假名
+      if (rune >= 0x4E00 && rune <= 0x9FFF) return true; // 汉字
+      if (rune >= 0xFF10 && rune <= 0xFF19) return true; // 全角数字
+      if (rune >= 0xFF21 && rune <= 0xFF3A) return true; // 全角 A-Z
+      if (rune >= 0xFF41 && rune <= 0xFF5A) return true; // 全角 a-z
+    }
+    return false;
+  }
+
+  /// 丢弃一条噪声定稿（v0.28.7）
+  ///
+  /// 噪声句在「中间态」阶段可能已经上过屏（ASR 首个字符就是 1 个假名），
+  /// 所以不能只是 `return` —— 必须把这一句的全部痕迹收干净：
+  ///
+  /// 1. 句起点复位（下一句不能沿用这一句的音频区间）；
+  /// 2. 译文链基准清零（`_sentenceTranslation` 是下一句的
+  ///    `previousTranslation`，留着噪声译文会把新句带偏）；
+  /// 3. 让仍在飞的推理作废（它的 token 已经不该上屏）；
+  /// 4. 把顶部那条未定稿的噪声字幕从缓冲里摘掉
+  ///    （否则主界面的字幕历史里就留着「うっ / 说。」这一行）。
+  ///
+  /// **不动** `_recentSources`：噪声句从没进过前文上下文。
+  void _discardNoiseSentence() {
+    _secondPassStartBytes = -1;
+    _currentPartialText = '';
+    _currentTranslatedPartial = '';
+    _sentenceSource = '';
+    _sentencePreviousSource = '';
+    _sentenceTranslation = '';
+    _displayedTranslation = '';
+    _lastStreamedPartial = '';
+    _pairSourceText = '';
+    _pairTranslatedText = '';
+    // 让仍在飞的那次推理彻底作废
+    _mtRunId += 1;
+    _isTranslating = false;
+    // 队列里排着的就是这一句，一起作废
+    _queuedHasWork = false;
+    _queuedText = '';
+    _queuedIsFinal = false;
+    _queuedFromCorrection = false;
+    // v0.28.7：暂存的校正结果也作废（它是给这条噪声句的）
+    _pendingCorrection = null;
+    _pendingCorrectionFor = null;
+
+    // 摘掉顶部那条未定稿的噪声字幕
+    if (_subtitleBuffer.isNotEmpty && !_subtitleBuffer.first.isFinal) {
+      _subtitleBuffer.removeAt(0);
+      notifyListeners();
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // 单飞翻译调度（v0.9.1）
@@ -1738,6 +2086,12 @@ class TranslationService extends ChangeNotifier {
   bool _queuedHasWork = false;
   String _queuedText = '';
   bool _queuedIsFinal = false;
+
+  /// 排队中的这次请求是不是「二遍校正后的重译」（v0.28.7）
+  ///
+  /// 校正重译与普通定稿的唯一区别：前文上下文里已经有这一句了，
+  /// 不能再 `_recentSources.add` 一次（见 `_commitSentence`）。
+  bool _queuedFromCorrection = false;
 
   /// 正在跑的那次推理是不是「定稿」请求（v0.14.0）
   ///
@@ -1789,7 +2143,7 @@ class TranslationService extends ChangeNotifier {
   int? _queuedAtMs;
 
   /// 把「翻译当前句」排进待办（最新优先，不打断在跑的推理）
-  void _enqueueTranslation({required bool isFinal}) {
+  void _enqueueTranslation({required bool isFinal, bool fromCorrection = false}) {
     // 定稿请求一旦入队，后续迟到的中间结果不得覆盖它的文本。
     if (_queuedIsFinal && !isFinal) return;
     // v0.26.0：同一文本重复入队时直接跳过（ASR 有重复回调，重复跑一次 prefill 是纯浪费）。定稿升级不受此限。
@@ -1813,6 +2167,9 @@ class TranslationService extends ChangeNotifier {
     _queuedHasWork = true;
     _queuedAtMs = DateTime.now().millisecondsSinceEpoch;
     if (isFinal) _queuedIsFinal = true;
+    // v0.28.7：校正重译标记随请求一起排队（见 `_commitSentence` 的
+    // `fromCorrection` —— 前文上下文里已经有这一句了，不能再 add 一次）
+    _queuedFromCorrection = fromCorrection;
 
     // ## 定稿抢占中间态（v0.14.0）
     //
@@ -1869,6 +2226,8 @@ class TranslationService extends ChangeNotifier {
         final text = _queuedText;
         final isFinal = _queuedIsFinal;
         _queuedIsFinal = false;
+        final fromCorrection = _queuedFromCorrection;
+        _queuedFromCorrection = false;
         // 性能埋点：从入队到真正开始推理的等待（就是用户感知的「排队延迟」）
         final queuedAt = _queuedAtMs;
         _queuedAtMs = null;
@@ -1904,7 +2263,10 @@ class TranslationService extends ChangeNotifier {
         _runningStartedAtMs = DateTime.now().millisecondsSinceEpoch;
         _runningProducedToken = false;
         try {
-          await _translateCurrentSentence(isFinal: isFinal);
+          await _translateCurrentSentence(
+            isFinal: isFinal,
+            fromCorrection: fromCorrection,
+          );
         } finally {
           _runningIsFinal = false;
           _runningSourceText = '';
@@ -1936,7 +2298,13 @@ class TranslationService extends ChangeNotifier {
   ///
   /// [isFinal] 为 true 表示 ASR 已定稿，本轮翻译完成后要把这句
   /// 归入「前文上下文」并开启新句。
-  Future<void> _translateCurrentSentence({required bool isFinal}) async {
+  ///
+  /// [fromCorrection] 为 true 表示这次定稿来自二遍校正后的重译
+  /// （同一句已经进过前文上下文，不能再加一次）。
+  Future<void> _translateCurrentSentence({
+    required bool isFinal,
+    bool fromCorrection = false,
+  }) async {
     // ## 本次翻译的「代号」
     //
     // 必须**同步**自增（在任何 await 之前）：ASR 每 ~300ms 就可能来一次新结果，
@@ -2138,10 +2506,16 @@ class TranslationService extends ChangeNotifier {
           translated.length >= _pairTranslatedText.length) {
         _pairTranslatedText = translated;
       }
-      _scheduleDebouncedUpdate(isFinal: isFinal, scope: 'mt');
+      _scheduleDebouncedUpdate(
+        isFinal: isFinal,
+        scope: 'mt',
+        // v0.28.7：校正重译的整条链（token / 定稿）都作用在**同一张卡片**上，
+        // 不能因为原文公共前缀为 0 就追加新卡片
+        replaceLast: fromCorrection,
+      );
 
       if (isFinal) {
-        _commitSentence(text, translated);
+        _commitSentence(text, translated, fromCorrection: fromCorrection);
       }
     } catch (e, stack) {
       // 「被更新的识别结果打断」是实时字幕的**正常节奏**，不是错误。
@@ -2287,12 +2661,26 @@ class TranslationService extends ChangeNotifier {
   }
 
   /// 定稿一句：归入前文上下文 + 清空本句状态
-  void _commitSentence(String source, String translation) {
+  ///
+  /// [fromCorrection] 为 true 表示这是「二遍校正后的重译定稿」：
+  /// 同一句已经在流式定稿时进过 [_recentSources]，不能再加一次
+  /// （否则上下文里会出现两条一模一样的句子，prefill 白烧还带偏模型）。
+  void _commitSentence(
+    String source,
+    String translation, {
+    bool fromCorrection = false,
+  }) {
     _sentenceFinalized = true;
 
     // 前文上下文只保留最近 N 句原文（模型卡建议最多 5 句）
     if (source.trim().isNotEmpty) {
-      _recentSources.add(source.trim());
+      if (!fromCorrection) {
+        _recentSources.add(source.trim());
+      } else if (_recentSources.isNotEmpty &&
+          _recentSources.last != source.trim()) {
+        // 校正后原文变了：把最后一条换成更准的那份
+        _recentSources[_recentSources.length - 1] = source.trim();
+      }
       while (_recentSources.length > maxContextSentences) {
         _recentSources.removeAt(0);
       }
@@ -2323,6 +2711,20 @@ class TranslationService extends ChangeNotifier {
     // 注意这里**不**动 `_sessionSeq` / `_pairSessionSeq`：仍在同一会话。
     _pairSourceText = '';
     _pairTranslatedText = '';
+
+    // v0.28.7：校正结果可能比定稿翻译先回来（离线解码 300~800ms，
+    // 定稿翻译 1~2s），那种情况它被暂存在 _pendingCorrection 里等这一刻。
+    // 落盘之后立刻补发 —— 不补的话，校正功能在最常见的时序下永远不生效。
+    final pendingCorrected = _pendingCorrection;
+    final pendingFor = _pendingCorrectionFor;
+    _pendingCorrection = null;
+    _pendingCorrectionFor = null;
+    if (pendingCorrected != null &&
+        pendingFor != null &&
+        !fromCorrection &&
+        pendingFor == source) {
+      _applyCorrectedFinal(source, pendingCorrected);
+    }
   }
 
   /// 前文上下文（供引擎读取，测试也用它做断言）
@@ -2406,12 +2808,24 @@ class TranslationService extends ChangeNotifier {
     _queuedHasWork = false;
     _queuedText = '';
     _queuedIsFinal = false;
+    // v0.28.7：校正标记也要清（否则下一轮第一句会被当成「校正重译」，
+    // 跳过前文上下文写入）
+    _queuedFromCorrection = false;
     // v0.14.0：抢占标志也要清，否则下一轮第一次翻译会白等一次 cancel
     _preemptRequested = false;
     _lastMidPreemptAtMs = 0;
     _runningStartedAtMs = 0;
     _runningProducedToken = false;
     _runningIsFinal = false;
+
+    // v0.28.7：二遍校正的句起点与音频缓冲也要清。
+    // 不清的话，上一轮留下的起点会让新一轮第一句取到上一轮的音频。
+    _secondPassStartBytes = -1;
+    _secondPassSeq++;
+    _audioRing.clear();
+    // 暂存的校正结果同样作废（它是给上一轮那一句的）
+    _pendingCorrection = null;
+    _pendingCorrectionFor = null;
 
     // 让仍在跑的那次推理彻底作废。
     // 不能 await：本方法被同步路径（stopService 的 catch 分支）调用。
@@ -2469,11 +2883,15 @@ class TranslationService extends ChangeNotifier {
   void _scheduleDebouncedUpdate({
     required bool isFinal,
     required String scope,
+    bool replaceLast = false,
   }) {
     // 合成「配对正文」：两半都从共用基准里取，谁也不许自带私货。
     _pendingSourceText = _pairSourceText;
     _pendingTranslatedText = _pairTranslatedText;
     _pendingIsFinal = isFinal;
+    // v0.28.7：校正重译是「原地改最后一张卡片」，不是新句子
+    // （`_sendToOverlay` 读完这个标记就复位，是一次性的）
+    _pendingReplaceLast = replaceLast;
 
     // 定稿：无条件即时推送（最高优先级）
     if (isFinal) {
@@ -2632,8 +3050,13 @@ class TranslationService extends ChangeNotifier {
         'sourceText': _pendingSourceText,
         'translatedText': _pendingTranslatedText,
         'isFinal': _pendingIsFinal,
+        // v0.28.7：校正重译要覆盖最后一张卡片，而不是追加一张
+        if (_pendingReplaceLast)
+          OverlaySubtitleField.replaceLast: true,
         'timestamp': DateTime.now().millisecondsSinceEpoch,
       });
+      // 一次性标记：这一拍推完就复位，别让后面的正常字幕也被当成校正
+      _pendingReplaceLast = false;
       sending.catchError((Object e) {
         debugPrint('[Overlay] Send failed (async): $e');
         return null;
@@ -2840,6 +3263,29 @@ class TranslationService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 直接喂一条 ASR 结果，走与真实链路完全相同的入口（v0.28.7）
+  ///
+  /// 用于断言「定稿噪声门槛」：1 字符定稿必须被丢弃（不上屏、不翻译），
+  /// 2 字符以上照常走完定稿链路。
+  void debugFeedAsr({
+    required String text,
+    required bool isFinal,
+  }) {
+    _onASRResult(
+      ASRResult(
+        text: text,
+        isFinal: isFinal,
+        timestamp: Duration.zero,
+      ),
+    );
+  }
+
+  /// 定稿噪声门槛的口径（测试断言用）
+  static int get debugMinFinalChars => _minFinalChars;
+
+  /// 直接调一次「丢弃噪声句」的收尾逻辑（测试断言用）
+  void debugDiscardNoiseSentence() => _discardNoiseSentence();
+
   @override
   void dispose() {
     _disposing = true;
@@ -2855,6 +3301,7 @@ class TranslationService extends ChangeNotifier {
     stopService();
     _engineManager.disposeAll();
     _audioCapture.dispose();
+    unawaited(_secondPass.dispose());
     super.dispose();
   }
 }

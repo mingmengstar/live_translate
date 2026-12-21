@@ -258,6 +258,12 @@ class _OverlayScreenState extends State<OverlayScreen>
   bool _pendingFinal = false;
   int _pendingTimestamp = 0;
 
+  /// 这条推送是「对最后一张卡片的原地修订」（v0.28.7 定稿二遍校正）
+  ///
+  /// 校正后的原文与流式原文公共前缀可能为 0，续写判定会当成新句子。
+  /// 带了这个标记就无条件覆盖最后一张，不追加。
+  bool _pendingReplaceLast = false;
+
   /// 上一次真正收到字幕的**本机**时刻（ms）
   ///
   /// 不能用主侧给的 `timestamp`：那是识别侧的时间基，可能整段不变
@@ -420,6 +426,9 @@ class _OverlayScreenState extends State<OverlayScreen>
     _pendingTranslated = data['translatedText'] as String? ?? '';
     _pendingFinal = data['isFinal'] as bool? ?? false;
     _pendingTimestamp = data['timestamp'] as int? ?? DateTime.now().millisecondsSinceEpoch;
+    // v0.28.7：定稿二遍校正的「原地修订」标记
+    _pendingReplaceLast =
+        data[OverlaySubtitleField.replaceLast] as bool? ?? false;
 
     // 立即应用到卡片结构，无防抖，保证首字即显、逐字即显
     if (!mounted) return;
@@ -432,6 +441,9 @@ class _OverlayScreenState extends State<OverlayScreen>
     final translated = _pendingTranslated;
     final isFinal = _pendingFinal;
     final timestamp = _pendingTimestamp;
+    // v0.28.7：定稿二遍校正 —— 无条件覆盖最后一张，不判续写
+    final replaceLast = _pendingReplaceLast;
+    _pendingReplaceLast = false;
 
     if (source.isEmpty && translated.isEmpty) {
       // 空内容不处理
@@ -456,6 +468,11 @@ class _OverlayScreenState extends State<OverlayScreen>
     bool isNewSentence = false;
     if (_cards.isEmpty) {
       isNewSentence = true;
+    } else if (replaceLast) {
+      // v0.28.7：定稿二遍校正的原地修订 —— 不判续写、不追加卡片。
+      // 校正后的原文与流式原文公共前缀可能为 0（`DEN…` → `秘伝…`），
+      // 走续写判定会开一张新卡，屏幕上就同时留着错的那张。
+      isNewSentence = false;
     } else {
       final lastCard = _cards.last;
       final prev = lastCard.sourceText;
@@ -490,6 +507,11 @@ class _OverlayScreenState extends State<OverlayScreen>
     }
 
     setState(() {
+      // v0.28.7：原地修订必须落在最后一张上（空闲隐藏会把索引清成 null，
+      // 那时下面的兜底分支会追加新卡片 —— 校正就变成了多出一条）
+      if (replaceLast && _cards.isNotEmpty) {
+        _streamingCardIndex = _cards.length - 1;
+      }
       if (isNewSentence) {
         // 新句子：追加卡片，译文为占位
         _cards.add(_SentenceCard(
