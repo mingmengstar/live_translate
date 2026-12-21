@@ -1422,6 +1422,9 @@ class TranslationService extends ChangeNotifier {
       // 不清的话，上一轮的译文链会作为 previousTranslation 传给模型，
       // 导致新一句话被"嫁接"到旧字幕上。
       _resetStreamingState();
+      // v0.27.0：启动门槛的时间锚点（见 _onASRResult 里的 suppressEarlyTranslation）。
+      // ⚠️ 必须放在 _resetStreamingState() 之后：那个函数会把锚点清成 null。
+      _serviceStartMs = DateTime.now().millisecondsSinceEpoch;
       // 把「用户主动收起」的意图清掉，
       // 否则上一轮收起过，这一轮点了开始却看不到悬浮窗。
       _overlayDismissedByUser = false;
@@ -1661,8 +1664,48 @@ class TranslationService extends ChangeNotifier {
     _pairSourceText = text;
     _scheduleDebouncedUpdate(isFinal: false, scope: 'src');
 
+    // v0.27.0：**开头短句不翻译**。
+    //
+    // 用户真机反馈：「语音一开始播放的时候，可能没反应过来或者还在初始化，
+    // 识别引擎准确率极低，还会产生重复的无意义内容。」
+    //
+    // worker 侧已经加了启动门槛（warmup + 稳定性），但 ASR isolate 与
+    // MT 抢同一个 CPU 时，门槛之后的头几条结果仍可能是「半截音」——
+    // 如果每条都去翻译，就是一次 prefill 换一条无意义字幕。
+    //
+    // 判定：服务刚启动的头 `_startupTranslationGraceMs` 里，**非定稿**
+    // 结果照常上屏（原文链不动，首字撑开的体感保留），但**不入队翻译**。
+    // 定稿（isFinal）永远放行 —— 它是「这句话说完了」的权威信号。
+    bool suppressEarlyTranslation = false;
+    if (!result.isFinal && _serviceStartMs != null) {
+      final elapsed =
+          DateTime.now().millisecondsSinceEpoch - _serviceStartMs!;
+      if (elapsed < _startupTranslationGraceMs) {
+        suppressEarlyTranslation = true;
+      }
+    }
+    if (suppressEarlyTranslation) {
+      log(
+        '[TranslationService] 启动初期（<${_startupTranslationGraceMs}ms）'
+        '中间结果只上屏不翻译: len=${text.length}',
+        name: 'TranslationService',
+      );
+      return;
+    }
+
     _enqueueTranslation(isFinal: result.isFinal);
   }
+
+  /// 服务启动时刻（ms）—— 启动门槛的时间锚点（v0.27.0）
+  int? _serviceStartMs;
+
+  /// 启动后多少毫秒内，非定稿识别结果只上屏、不发起翻译（v0.27.0）
+  ///
+  /// 1200ms 的依据：流式 zipformer 的编码器/解码器要攒约 1 秒音频上下文
+  /// 才稳定；再加上内录（MediaProjection → AudioRecord）刚起流时
+  /// 头几块 PCM 可能是空帧/半帧。门槛之内不翻译，避免「无意义的半句」
+  /// 反复触发 prefill（真机上就是开头几条乱码字幕 + 卡顿）。
+  static const int _startupTranslationGraceMs = 1200;
 
   // ---------------------------------------------------------------------------
   // 单飞翻译调度（v0.9.1）
@@ -2244,6 +2287,8 @@ class TranslationService extends ChangeNotifier {
     _pairSourceText = '';
     _pairTranslatedText = '';
     _pairSessionSeq = -1;
+    // v0.27.0：启动门槛的时间锚点也要清（停止后下一轮重新计时）
+    _serviceStartMs = null;
     _debounceTimer?.cancel();
     _debounceTimer = null;
 

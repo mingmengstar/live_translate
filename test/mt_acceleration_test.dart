@@ -167,6 +167,12 @@ void main() {
           child: const MaterialApp(home: MainScreen()),
         ),
       );
+      // v0.27.0：计算后端选项收进了二级菜单 —— 必须先点开菜单再找 chip
+      final menu = find.byKey(const ValueKey('engine-menu-mt-backend'));
+      await tester.ensureVisible(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
       final chip = find.widgetWithText(FilterChip, 'Hexagon NPU');
       await tester.ensureVisible(chip);
       await tester.pumpAndSettle();
@@ -180,11 +186,22 @@ void main() {
       expect(service.mtComputeBackendNote, contains('当前加载：CPU'));
       expect(tester.widget<FilterChip>(chip).selected, true);
       expect(
-        tester.widget<Text>(find.text('Hexagon NPU')).style?.color,
+        tester
+            .widget<Text>(
+              find.descendant(of: chip, matching: find.text('Hexagon NPU')),
+            )
+            .style
+            ?.color,
         Colors.white,
       );
+      final cpuChip = find.widgetWithText(FilterChip, 'CPU');
       expect(
-        tester.widget<Text>(find.text('CPU')).style?.color,
+        tester
+            .widget<Text>(
+              find.descendant(of: cpuChip, matching: find.text('CPU')),
+            )
+            .style
+            ?.color,
         Colors.grey[300],
       );
       expect(

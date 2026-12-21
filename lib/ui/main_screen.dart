@@ -1433,6 +1433,15 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   ///
   /// 模型没下载时这里会显示「未加载」，配合上面的 `engineNote` 说明原因。
   Widget _buildEngineCard(BuildContext context, TranslationService service) {
+    final asrDisplayNames = <String, String>{
+      for (final spec in ModelCatalog.engineSpecs)
+        if (spec.isAvailable) spec.engineId: spec.label,
+      SherpaASREngine.kEngineId: 'Sherpa-ONNX 流式（zipformer）',
+    };
+    final asrCurrentId = service.engineManager.currentASRId;
+    final mtCurrentLabel = ModelCatalog.mtSpec(service.mtModelVariant).label;
+    final installedCount = service.installedMtVariants.length;
+
     return _buildCard(
       title: '引擎选择',
       icon: Icons.memory_rounded,
@@ -1445,106 +1454,225 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           ),
           const SizedBox(height: 16),
 
-          // ASR 引擎选择
+          // v0.27.0：全部选择器改为二级菜单
           //
-          // v0.20.0：选项来自「引擎清单」而不是写死的一张表。
-          // 写死的坏处：新增 SenseVoice / Whisper / Paraformer / WeNet 后
-          // 界面上只会有流式一项，等于「多引擎接了一半」。
-          _buildEngineSelector(
+          // 用户反馈：选项平铺太长太乱 —— 5 个 ASR 引擎 + 6 个翻译模型 +
+          // 2 个计算后端 + 2 个 VAD 后端全铺在卡片里，一屏放不下，
+          // 也看不出「现在用的是哪个」。
+          // 现在收起时只显示当前值，点一下在下方展开选项列表。
+          _buildEngineMenu(
+            id: 'asr',
             label: 'ASR 引擎',
             hint: '把声音转成文字的组件。流式延迟最低；离线家族更准但首字慢。'
                 '模型未就绪时显示「未加载」。',
-            currentEngine: service.engineManager.currentASRId,
-            availableEngines: service.engineManager.getRegisteredASREngines(),
-            engineDisplayNames: {
-              for (final spec in ModelCatalog.engineSpecs)
-                if (spec.isAvailable) spec.engineId: spec.label,
-              SherpaASREngine.kEngineId: 'Sherpa-ONNX 流式（zipformer）',
-            },
-            onChanged: (engineId) async {
-              await service.selectAsrEngine(engineId);
-              if (!mounted) return;
-              final note = service.lastAsrSwitchNote;
-              if (note != null) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(note)),
-                );
-              }
-            },
+            currentText:
+                asrDisplayNames[asrCurrentId] ?? asrCurrentId ?? '未选择',
+            accent: Colors.blue,
+            child: _buildEngineChips(
+              currentEngine: asrCurrentId,
+              availableEngines: service.engineManager.getRegisteredASREngines(),
+              engineDisplayNames: asrDisplayNames,
+              onChanged: (engineId) async {
+                await service.selectAsrEngine(engineId);
+                if (!mounted) return;
+                final note = service.lastAsrSwitchNote;
+                if (note != null) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(note)),
+                  );
+                }
+              },
+            ),
           ),
 
           const Divider(color: Colors.white10, height: 24),
 
-          // MT 引擎选择
-          //
-          // ## 显示名必须跟随「当前选中的模型变体」（不是硬编码）
-          //
-          // 旧实现把标签写死成 `Hy-MT1.5 本地翻译`。那个模型在 v0.8.0
-          // 已经被删掉了，但界面文案没跟着改 —— 用户看到的是
-          // 「引擎选择里写着 Hy-MT1.5」，而实际跑的是 Hy-MT2/MT3。
-          // 这类「界面说的和实际做的不一致」会直接把排错带偏
-          // （本次用户就是据此怀疑「引擎是不是写死了数值」）。
-          //
-          // 现在从 [ModelCatalog] 取当前变体的 label，并附带所选变体名，
-          // 让用户一眼看出「引擎 = 哪个模型」。
-          _buildEngineSelector(
+          _buildEngineMenu(
+            id: 'mt',
             label: 'MT 引擎',
             hint: '把识别出的文字翻译成目标语言的组件。模型未就绪时显示「未加载」。',
-            currentEngine: service.engineManager.currentMTId,
-            availableEngines: service.engineManager.getRegisteredMTEngines(),
-            engineDisplayNames: {
-              LlamaMTEngine.kEngineId:
-                  '${ModelCatalog.mtSpec(service.mtModelVariant).label} · 本地翻译',
-            },
-            onChanged: (engineId) => service.switchMTEngine(engineId),
+            currentText: '$mtCurrentLabel · 本地翻译',
+            accent: Colors.blue,
+            child: _buildEngineChips(
+              currentEngine: service.engineManager.currentMTId,
+              availableEngines: service.engineManager.getRegisteredMTEngines(),
+              engineDisplayNames: {
+                LlamaMTEngine.kEngineId: '$mtCurrentLabel · 本地翻译',
+              },
+              onChanged: (engineId) => service.switchMTEngine(engineId),
+            ),
           ),
-
-          // v0.26.0：MT 模型选择器（列出已下载的模型，点一下就能切）
-          //
-          // 旧实现只有一个 engineId=llama_mt 的 chip，标签里写的是「当前
-          // 选中的那一个变体」—— 用户本机下了 0.8B / 2B / Hy-MT3 三个模型，
-          // 界面上却只显示当前在用的那一个，根本切不了别的。
-          const SizedBox(height: 12),
-          _buildMtModelSelector(service),
 
           const Divider(color: Colors.white10, height: 24),
 
-          // VAD 后端选择（v1.1.0）
-          //
-          // ## 为什么用 Chip 而不是 DropdownButton
-          //
-          // ① 选项只有两个，点一下就切，下拉框反而多一步；
-          // ② `ui_regression_test.dart` 把 `DropdownButton<String>` 的数量
-          //    锁死为 3（三个语言下拉框），新增一个下拉框会直接让守护测试红。
-          //    这里用 Chip 既避免破守护，也不和「语言下拉框」的样式混淆。
-          //
-          // ## 切换是「记下选择」而不是「立即重建」
-          //
-          // 重建 VAD isolate 有 8s 超时兜底，在点按钮的瞬间做会让界面卡住。
-          // 选择会落盘，下次 initialize / 下载完成后 reloadEngines 时生效。
-          _buildMtAccelerationSelector(service),
-          const SizedBox(height: 18),
-          _buildVadBackendSelector(service),
+          // 翻译模型（v0.26.0 起列出全部变体；v0.27.0 收进二级菜单）
+          _buildEngineMenu(
+            id: 'mt-model',
+            label: '翻译模型（本机已下载 $installedCount 个）',
+            currentText: mtCurrentLabel,
+            accent: Colors.purple,
+            child: _buildMtModelChips(service),
+          ),
+
+          const Divider(color: Colors.white10, height: 24),
+
+          // 翻译计算后端（NPU / CPU）+ VAD 后端，同样收进二级菜单
+          _buildEngineMenu(
+            id: 'mt-backend',
+            label: '翻译计算后端',
+            currentText: service.mtAcceleration.label,
+            accent: Colors.deepPurple,
+            child: _buildMtAccelerationOptions(service),
+          ),
+
+          const SizedBox(height: 16),
+
+          _buildEngineMenu(
+            id: 'vad',
+            label: 'VAD 后端',
+            currentText: vadBackendLabel(service.vadBackend),
+            accent: Colors.teal,
+            child: _buildVadBackendOptions(service),
+          ),
         ],
       ),
     );
   }
 
-  /// MT 计算后端选择器：NPU 模式通过运行时设备探测确认，不作虚假性能承诺。
-  Widget _buildMtAccelerationSelector(TranslationService service) {
-    final note = service.mtComputeBackendNote;
+  /// 当前展开的二级菜单 id（不在集合内 = 收起）
+  final Set<String> _expandedEngineMenus = <String>{};
+
+  void _toggleEngineMenu(String id) {
+    setState(() {
+      if (!_expandedEngineMenus.remove(id)) {
+        _expandedEngineMenus.add(id);
+      }
+    });
+  }
+
+  /// 二级菜单容器（v0.27.0）
+  ///
+  /// 收起时只显示「当前选中的那一项」，点一下才在下方展开选项列表。
+  /// 这样引擎卡片默认高度大幅缩小，也不会一屏全是 chip。
+  Widget _buildEngineMenu({
+    required String id,
+    required String label,
+    required String currentText,
+    required Widget child,
+    String? hint,
+    Color accent = Colors.blue,
+  }) {
+    final expanded = _expandedEngineMenus.contains(id);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '翻译计算后端',
+          label,
           style: TextStyle(
             color: Colors.grey[400],
             fontSize: 13,
             fontWeight: FontWeight.w500,
           ),
         ),
-        const SizedBox(height: 4),
+        if (hint != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            hint,
+            style: TextStyle(
+              color: Colors.grey[600],
+              fontSize: 11,
+              height: 1.5,
+            ),
+          ),
+        ],
+        const SizedBox(height: 8),
+        InkWell(
+          key: ValueKey<String>('engine-menu-$id'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _toggleEngineMenu(id),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF2A2A2A),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: accent.withValues(alpha: 0.35),
+                width: 1.2,
+              ),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    currentText,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Icon(
+                  expanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 20,
+                  color: Colors.grey[400],
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (expanded) ...[const SizedBox(height: 8), child],
+      ],
+    );
+  }
+
+  /// ASR / MT 引擎选项 chip（二级菜单展开后的内容）
+  Widget _buildEngineChips({
+    required String? currentEngine,
+    required List<String> availableEngines,
+    required Map<String, String> engineDisplayNames,
+    required ValueChanged<String> onChanged,
+  }) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: availableEngines.map((engineId) {
+        final isSelected = engineId == currentEngine;
+        final displayName = engineDisplayNames[engineId] ?? engineId;
+        return FilterChip(
+          label: Text(
+            displayName,
+            style: TextStyle(
+              color: isSelected ? Colors.white : Colors.grey[300],
+              fontSize: 13,
+              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+          selected: isSelected,
+          onSelected: (_) => onChanged(engineId),
+          selectedColor: Colors.blue.withValues(alpha: 0.3),
+          checkmarkColor: Colors.blue,
+          backgroundColor: const Color(0xFF2A2A2A),
+          side: BorderSide(
+            color: isSelected ? Colors.blue : Colors.white10,
+            width: 1.5,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+        );
+      }).toList(),
+    );
+  }
+
+  /// MT 计算后端选项（v0.27.0：收进二级菜单，只返回选项内容）
+  Widget _buildMtAccelerationOptions(TranslationService service) {
+    final note = service.mtComputeBackendNote;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
         Text(
           '默认 CPU 保持现有运行方式；选择 Hexagon NPU 后需重新加载翻译引擎。',
           style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
@@ -1627,12 +1755,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// VAD 后端选择器（Silero / Ten）
+  /// VAD 后端选项（Silero / Ten）—— v0.27.0 收进二级菜单，只返回选项内容
   ///
   /// 只列出 [kVadSelectableBackends]：能量 VAD 是「两个模型都没有」时的
   /// 自动兜底，不应该让用户主动选它 —— 它的切分精度差一个量级，
   /// 摆进选项只会让人误以为它是「轻量版好选择」。
-  Widget _buildVadBackendSelector(TranslationService service) {
+  Widget _buildVadBackendOptions(TranslationService service) {
     final selected = service.vadBackend;
     // 实际生效的后端以 note 为准：选了 Ten 但没下 Ten 时会降级，
     // 这里必须把降级结论显式展示，否则用户会以为「切了没反应」。
@@ -1641,15 +1769,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'VAD 后端',
-          style: TextStyle(
-            color: Colors.grey[400],
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(height: 4),
         Text(
           '判断「现在有没有人在说话」的模型。不参与喂给识别引擎的音频路径。',
           style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
@@ -1704,142 +1823,60 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// MT 模型选择器（v0.26.0）
+  /// MT 模型选项 chip（v0.26.0 列出全部变体；v0.27.0 收进二级菜单）
   ///
   /// 列出 [MtModelVariant.values] 全部模型：已下载的可点切换，
   /// 未下载的置灰并提示去「模型管理」下载。旧实现只显示「当前那一个」。
-  Widget _buildMtModelSelector(TranslationService service) {
+  Widget _buildMtModelChips(TranslationService service) {
     final installed = service.installedMtVariants;
     final current = service.mtModelVariant;
     final hasScan = installed.isNotEmpty;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          '翻译模型（本机已下载 ${hasScan ? installed.length : 0} 个）',
-          style: TextStyle(
-            color: Colors.grey[400],
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: MtModelVariant.values.map((v) {
-            final spec = ModelCatalog.mtSpec(v);
-            final isInstalled = !hasScan || installed.contains(v);
-            final isSelected = v == current;
-            return FilterChip(
-              key: ValueKey<String>('mt-variant-${v.name}'),
-              label: Text(
-                isInstalled ? spec.label : '${spec.label} · 未下载',
-                style: TextStyle(
-                  color: !isInstalled
-                      ? Colors.grey[600]
-                      : (isSelected ? Colors.white : Colors.grey[300]),
-                  fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                ),
-              ),
-              selected: isSelected,
-              onSelected: service.isReloadingEngines
-                  ? null
-                  : (_) async {
-                      final ok =
-                          await service.selectMtModelVariant(v);
-                      if (!mounted || ok) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            service.engineNote ??
-                                '${spec.label} 未下载，请先到「模型管理」下载',
-                          ),
-                        ),
-                      );
-                    },
-              selectedColor: Colors.purple.withValues(alpha: 0.35),
-              checkmarkColor: Colors.purpleAccent,
-              backgroundColor: const Color(0xFF2A2A2A),
-              side: BorderSide(
-                color: isSelected
-                    ? Colors.purpleAccent
-                    : (isInstalled ? Colors.white10 : Colors.white10),
-                width: 1.5,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-            );
-          }).toList(),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildEngineSelector({
-    required String label,
-    required String? currentEngine,
-    required List<String> availableEngines,
-    required Map<String, String> engineDisplayNames,
-    required ValueChanged<String> onChanged,
-    String? hint,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: Colors.grey[400],
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        if (hint != null) ...[
-          const SizedBox(height: 4),
-          Text(
-            hint,
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: MtModelVariant.values.map((v) {
+        final spec = ModelCatalog.mtSpec(v);
+        final isInstalled = !hasScan || installed.contains(v);
+        final isSelected = v == current;
+        return FilterChip(
+          key: ValueKey<String>('mt-variant-${v.name}'),
+          label: Text(
+            isInstalled ? spec.label : '${spec.label} · 未下载',
             style: TextStyle(
-              color: Colors.grey[600],
-              fontSize: 11,
-              height: 1.5,
+              color: !isInstalled
+                  ? Colors.grey[600]
+                  : (isSelected ? Colors.white : Colors.grey[300]),
+              fontSize: 12,
+              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
-        ],
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: availableEngines.map((engineId) {
-            final isSelected = engineId == currentEngine;
-            final displayName = engineDisplayNames[engineId] ?? engineId;
-            return FilterChip(
-              label: Text(
-                displayName,
-                style: TextStyle(
-                  color: isSelected ? Colors.white : Colors.grey[300],
-                  fontSize: 13,
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                ),
-              ),
-              selected: isSelected,
-              onSelected: (_) => onChanged(engineId),
-              selectedColor: Colors.blue.withValues(alpha: 0.3),
-              checkmarkColor: Colors.blue,
-              backgroundColor: const Color(0xFF2A2A2A),
-              side: BorderSide(
-                color: isSelected ? Colors.blue : Colors.white10,
-                width: 1.5,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-            );
-          }).toList(),
-        ),
-      ],
+          selected: isSelected,
+          onSelected: service.isReloadingEngines
+              ? null
+              : (_) async {
+                  final ok = await service.selectMtModelVariant(v);
+                  if (!mounted || ok) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        service.engineNote ??
+                            '${spec.label} 未下载，请先到「模型管理」下载',
+                      ),
+                    ),
+                  );
+                },
+          selectedColor: Colors.purple.withValues(alpha: 0.35),
+          checkmarkColor: Colors.purpleAccent,
+          backgroundColor: const Color(0xFF2A2A2A),
+          side: BorderSide(
+            color: isSelected ? Colors.purpleAccent : Colors.white10,
+            width: 1.5,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+        );
+      }).toList(),
     );
   }
 

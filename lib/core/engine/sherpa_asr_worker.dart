@@ -124,6 +124,39 @@ class _AsrSender {
     /// 是否已经终结过一个完整句子（供宿主判断是否需要新建字幕条目）
     bool _utteranceClosed = false;
 
+    /// ---- 启动门槛（v0.27.0，修「一开始播放时识别乱、重复、意义不明」）----
+    ///
+    /// ## 为什么开头几十帧出来的文本不能信
+    ///
+    /// 流式 zipformer 的 stateful decoder 在**刚建流**的头几十帧里还没攒够
+    /// 上下文：此时 encoder 看到的是一小截没有前文的声音，decoder 的初始
+    /// 状态也是零。它照样会给出「文本」—— 但那是一个**猜测**，而且会在
+    /// 后续每来一帧新音频时被整体改写。
+    ///
+    /// 旧实现没有这道闸：`_drain()` 里只要 `text != _lastText` 就立刻上报。
+    /// 于是开头那一串抖动（「あ」「ああ」「あの」「あの、」…）被逐条当成
+    /// 正式结果：翻译服务每一条都入队、都去 prefill，屏幕上就出现
+    /// 一串重复、无意义的短句，还把 MT 的 CPU 全占掉。
+    ///
+    /// 两道闸：
+    /// 1. **[warmupFrames] 之内完全不上报**（只解码、不输出）；
+    /// 2. 过了 warmup 之后，中间结果还要**连续两次解码完全相同**
+    ///    才放行（[stableStrikes]）—— 抖动的文本每次都在变，过不了这道闸。
+    ///
+    /// 端点定稿（isFinal）不受这两道闸限制：那天是「这句话说完了」的
+    /// 权威信号，晚一帧都会丢字。
+    int _framesSinceReset = 0;
+
+    /// 新建流后多少帧内不上报（20ms/帧 → 10 帧 ≈ 200ms）
+    static const int _warmupFrames = 10;
+
+    /// 中间结果需要连续多少次解码保持相同才上报
+    static const int _stableStrikes = 2;
+
+    /// 上一帧看到的中间文本 / 已连续相同次数
+    String _pendingStableText = '';
+    int _pendingStableCount = 0;
+
     _SherpaAsrState._(this._recognizer, this._stream);
 
     /// 创建并初始化。失败时抛异常，由调用方转成 `ready:false`。
@@ -256,6 +289,9 @@ class _AsrSender {
     final text = result.text.trim();
     final isEndpoint = _recognizer.isEndpoint(_stream);
 
+    // 记录「这条流已经吃了多少帧」（每帧 20ms）
+    _framesSinceReset++;
+
     if (text.isEmpty && !isEndpoint) return;
 
     // 端点：本句说话结束
@@ -270,12 +306,29 @@ class _AsrSender {
       return;
     }
 
-    // 中间结果：只在文本真正变化时上报，避免刷屏与重复翻译
-    if (text.isNotEmpty && text != _lastText) {
-      _lastText = text;
-      _utteranceClosed = false;
-      out.send({'type': 'result', 'text': text, 'isFinal': false});
+    // v0.27.0 启动门槛①：刚建流的前 200ms 里文本还没定型，
+    // 逐帧上报只会把抖动（「あ」→「ああ」→「あの」…）当作正式结果
+    // 推给翻译服务（每条都会入队 prefill，既刷屏又抢 CPU）。
+    if (_framesSinceReset <= _warmupFrames) return;
+
+    if (text.isEmpty) return;
+    // 去重：与上一次已上报的文本相同则跳过
+    if (text == _lastText) return;
+
+    // v0.27.0 启动门槛②：中间结果必须连续两帧完全相同才放行。
+    // 真正的「这句就是这么说的」在相邻帧之间是稳定的；而开头那种
+    // 抖动每帧都在变，永远攒不到 _stableStrikes。
+    if (text == _pendingStableText) {
+      _pendingStableCount++;
+    } else {
+      _pendingStableText = text;
+      _pendingStableCount = 1;
     }
+    if (_pendingStableCount < _stableStrikes) return;
+
+    _lastText = text;
+    _utteranceClosed = false;
+    out.send({'type': 'result', 'text': text, 'isFinal': false});
   }
 
   /// 重建 stream（端点后调用）
@@ -293,6 +346,11 @@ class _AsrSender {
     _stream = _recognizer.createStream();
     _lastText = '';
     _utteranceClosed = false;
+    // v0.27.0：新流必须重新走一遍启动门槛（连端点后的新句也一样 ——
+    // 端点后的新流同样会先抖几帧，只是幅度比最开始那次小）。
+    _framesSinceReset = 0;
+    _pendingStableText = '';
+    _pendingStableCount = 0;
   }
 
   /// 停止前吐出尾包（用户刚说完就点停止时，最后一句不能丢）
