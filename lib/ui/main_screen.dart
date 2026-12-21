@@ -1582,12 +1582,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     final left = origin.dx
         .clamp(edge, screenSize.width - edge - width)
         .toDouble();
-    final spaceBelow = screenSize.height - anchorRect.bottom - gap - edge;
-    final spaceAbove = anchorRect.top - gap - edge;
-    final openBelow = spaceBelow >= spaceAbove;
-    final maxHeight = (openBelow ? spaceBelow : spaceAbove)
-        .clamp(140.0, 460.0)
-        .toDouble();
+    // v0.28.1：固定向下弹出（用户要求：所有二级菜单一律往下，不往上翻）
+    final maxHeight = spaceBelow.clamp(120.0, 460.0).toDouble();
 
     await showGeneralDialog<void>(
       context: anchorContext,
@@ -1618,9 +1614,23 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 ),
               ],
             ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(14),
-              child: body,
+            // v0.28.1：必须包一层 Material —— 否则 Text 找不到 Material 祖先，
+            // debug 模式下会画出黄色双下划线（用户截图里那条黄线）。
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(14),
+                child: DefaultTextStyle(
+                  style: const TextStyle(
+                    color: Color(0xFFE6E6E6),
+                    fontSize: 13,
+                    decoration: TextDecoration.none,
+                  ),
+                  child: body,
+                ),
+              ),
             ),
           );
         }
@@ -1637,10 +1647,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             Positioned(
               left: left,
               width: width,
-              top: openBelow ? anchorRect.bottom + gap : null,
-              bottom: openBelow
-                  ? null
-                  : screenSize.height - anchorRect.top + gap,
+              top: anchorRect.bottom + gap,
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: maxHeight),
                 child: panel,
