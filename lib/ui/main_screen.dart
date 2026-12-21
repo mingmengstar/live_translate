@@ -1249,42 +1249,48 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           const SizedBox(height: 16),
 
           // ASR 语言选择
-          _buildDropdownSetting(
+          _buildLanguageSetting(
+            keyId: 'lang-asr',
+            service: service,
             label: '识别语言 (ASR)',
             hint:
                 '告诉语音识别引擎：音频里说的是哪种语言。'
                 '选错会直接导致识别结果是乱码或无输出。',
             value: service.asrLanguage,
-            items: _languageItems(),
-            onChanged: (value) => service.setASRLanguage(value!),
+            excludeCode: null,
+            onChanged: (value) => service.setASRLanguage(value),
           ),
 
           const Divider(color: Colors.white10, height: 24),
 
           // MT 源语言
-          _buildDropdownSetting(
+          _buildLanguageSetting(
+            keyId: 'lang-mt-source',
+            service: service,
             label: '源语言 (MT)',
             hint:
                 '告诉翻译引擎：它拿到的文本原本是什么语言。'
                 '通常应与上面的识别语言保持一致，不一致会造成「中文再翻成中文」。',
             value: service.mtSourceLang,
-            items: _languageItems(excludeCode: service.mtTargetLang),
+            excludeCode: service.mtTargetLang,
             onChanged: (value) =>
-                service.setMTLanguagePair(value!, service.mtTargetLang),
+                service.setMTLanguagePair(value, service.mtTargetLang),
           ),
 
           const Divider(color: Colors.white10, height: 24),
 
           // MT 目标语言
-          _buildDropdownSetting(
+          _buildLanguageSetting(
+            keyId: 'lang-mt-target',
+            service: service,
             label: '目标语言 (MT)',
             hint:
                 '告诉翻译引擎：要把文本翻译成哪种语言。'
                 '字幕与悬浮窗显示的就是这个语言的结果。',
             value: service.mtTargetLang,
-            items: _languageItems(excludeCode: service.mtSourceLang),
+            excludeCode: service.mtSourceLang,
             onChanged: (value) =>
-                service.setMTLanguagePair(service.mtSourceLang, value!),
+                service.setMTLanguagePair(service.mtSourceLang, value),
           ),
         ],
       ),
@@ -1312,108 +1318,46 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// 语言下拉框条目（三个选择器共用）
+  /// 语言下拉设置（v0.28.3：与引擎选择器统一为同一套浮层面板）
   ///
-  /// v0.7.0 起从 [LanguageRegistry] 生成，不再各自硬编码 `en/ja/zh/ko`。
-  /// 旧实现只有 4 种语言，而模型清单已经扩到 12 种 —— 用户下载了
-  /// 法语 / 德语 / 西班牙语 / 俄语模型，界面上却**根本选不到**，
-  /// 等于白下几百 MB。
-  ///
-  /// [excludeCode]：要从列表里剔除的语言代码。
-  ///
-  /// 源语言与目标语言永远不能相同（`LanguageRegistry.mtPairs` 不包含
-  /// 自我翻译方向），所以两个下拉框必须互斥 —— 选源语言时把当前目标语言
-  /// 剔掉，反之亦然。不做互斥的话，用户随手就能选出 `en → en`，
-  /// 而 `switchLanguagePair` 会抛 `ArgumentError`（调用方没 try/catch，
-  /// 直接变成未捕获异步异常 + 界面卡在上一个状态）。
-  ///
-  /// `const` 不能加：`LanguageRegistry.all` 虽然是 `const` 列表，
-  /// 但这里要 `map` 成 widget，生成的必然是运行期列表。
-  static List<DropdownMenuItem<String>> _languageItems({String? excludeCode}) {
-    return LanguageRegistry.all
-        .where((language) => language.code != excludeCode)
-        .map(
-          (language) => DropdownMenuItem<String>(
-            value: language.code,
-            // 必须限制单行 + 省略：下拉项高度被 `itemHeight` 固定为
-            // [kDropdownItemHeight]，长标签（如「西班牙语 (Español)」）
-            // 在窄屏上换行会直接溢出。
-            child: Text(
-              language.displayLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        )
-        .toList(growable: false);
-  }
-
-  Widget _buildDropdownSetting({
+  /// 旧实现用 Material 的 `DropdownButton`，展开出来是系统样式的黑底菜单，
+  /// 和引擎选择器的浮层面板完全不搭 —— 用户明确要求「全部统一成那样子」。
+  /// 现在改成同一套 `_openEngineMenu` + `_engineMenuRow`：
+  /// 收起只显示当前语言，点一下向下浮出圆角面板，选中项高亮 + 对勾。
+  Widget _buildLanguageSetting({
+    required String keyId,
+    required TranslationService service,
     required String label,
+    required String hint,
     required String value,
-    required List<DropdownMenuItem<String>> items,
-    required ValueChanged<String?> onChanged,
-    String? hint,
+    required String? excludeCode,
+    required ValueChanged<String> onChanged,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            color: Colors.grey[400],
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        if (hint != null) ...[
-          const SizedBox(height: 4),
-          Text(
-            hint,
-            style: TextStyle(
-              color: Colors.grey[600],
-              fontSize: 11,
-              height: 1.5,
-            ),
-          ),
-        ],
-        const SizedBox(height: 8),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            color: const Color(0xFF2A2A2A),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: Colors.white10),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<String>(
-              value: value,
-              isExpanded: true,
-              dropdownColor: const Color(0xFF2A2A2A),
-              style: const TextStyle(color: Colors.white, fontSize: 15),
-              icon: Icon(
-                Icons.keyboard_arrow_down_rounded,
-                color: Colors.grey[400],
+    final current = LanguageRegistry.byCode(value);
+    return _buildEngineMenu(
+      id: keyId,
+      label: label,
+      hint: hint,
+      currentText: current?.displayLabel ?? value,
+      accent: Colors.lightBlueAccent,
+      listenable: service,
+      contentBuilder: (close) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final language in LanguageRegistry.all)
+            if (language.code != excludeCode)
+              _engineMenuRow(
+                key: ValueKey<String>('$keyId-${language.code}'),
+                title: language.displayLabel,
+                selected: language.code == value,
+                accent: Colors.lightBlueAccent,
+                onTap: () {
+                  onChanged(language.code);
+                  close();
+                },
               ),
-              items: items,
-              onChanged: onChanged,
-              borderRadius: BorderRadius.circular(12),
-              // ---- BUG-1 修复（v0.7.1）----
-              //
-              // 12 个语种全部展开时，菜单高度由内容撑开，会顶到屏幕边缘
-              // 并把每项压扁，且没有稳定的滚动约束 —— 真机表现为
-              // 「菜单出来了但滑不动，下面的语言根本选不到」。
-              //
-              // `itemHeight`：固定每项高度，是 `menuMaxHeight` 生效的前提
-              // （两者都不设时 DropdownButton 会退化成「按内容撑满」）。
-              // `menuMaxHeight`：把菜单限制在约 6 项高，超出部分内部滚动。
-              itemHeight: kDropdownItemHeight,
-              menuMaxHeight: kDropdownMenuMaxHeight,
-            ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

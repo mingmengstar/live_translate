@@ -20,8 +20,8 @@ import 'package:live_translate/ui/main_screen.dart';
 import 'package:live_translate/ui/overlay_settings_screen.dart';
 
 void main() {
-  group('BUG-1 语言下拉框必须可滚动', () {
-    testWidgets('三个下拉框都设置了 menuMaxHeight 与 itemHeight', (
+  group('BUG-1 语言选择器可滚动（v0.28.3 起为浮层面板）', () {
+    testWidgets('三个语言选择器都以浮层面板的行式列表呈现，可滚动', (
       WidgetTester tester,
     ) async {
       final service = TranslationService();
@@ -34,34 +34,60 @@ void main() {
       );
       await tester.pump();
 
-      final buttons = tester
-          .widgetList<DropdownButton<String>>(
-            find.byType(DropdownButton<String>),
-          )
-          .toList();
+      // v0.28.3：语言选择器不再用 DropdownButton，改为与引擎选择器
+      // 同一套浮层面板（收起显示当前值，点一下向下浮出）。
+      expect(find.byType(DropdownButton<String>), findsNothing);
 
-      // ASR 识别语言 / MT 源语言 / MT 目标语言
-      expect(buttons.length, 3);
-
-      for (final button in buttons) {
-        // 不设 itemHeight 时 Flutter 会按内容撑高，menuMaxHeight 也就失效，
-        // 12 个语种会把菜单顶出屏幕 —— 真机现象就是「滑不动」。
-        expect(button.itemHeight, kDropdownItemHeight);
-        expect(button.menuMaxHeight, kDropdownMenuMaxHeight);
+      for (final id in ['lang-asr', 'lang-mt-source', 'lang-mt-target']) {
+        expect(
+          find.byKey(ValueKey('engine-menu-$id')),
+          findsOneWidget,
+          reason: '缺少语言选择器入口 $id',
+        );
       }
 
-      // 参数本身也要合理：菜单最多显示约 6 项，且必须矮于常见竖屏可视区。
-      expect(kDropdownItemHeight, greaterThan(0));
+      // 展开识别语言：面板出现、3 个语种全部在面板里
+      final menu = find.byKey(const ValueKey('engine-menu-lang-asr'));
+      await tester.ensureVisible(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+
+      final panel = find.byKey(const ValueKey('engine-menu-panel-lang-asr'));
+      expect(panel, findsOneWidget);
       expect(
-        kDropdownMenuMaxHeight,
-        greaterThanOrEqualTo(kDropdownItemHeight * 4),
+        find.descendant(
+          of: panel,
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+        reason: '面板必须可滚动，否则语种多了会溢出屏幕',
       );
-      expect(kDropdownMenuMaxHeight, lessThan(500));
+      // 3 个语种（中/英/日）
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey<String> &&
+                (w.key! as ValueKey<String>).value.startsWith('lang-asr-'),
+          ),
+        ),
+        findsNWidgets(3),
+      );
+
+      // 点面板外关闭
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('engine-menu-panel-lang-asr')),
+        findsNothing,
+      );
 
       service.dispose();
     });
 
-    testWidgets('长语言标签在固定项高下不溢出', (WidgetTester tester) async {
+    testWidgets('长语言标签在行式列表里不溢出', (WidgetTester tester) async {
       final service = TranslationService();
 
       await tester.pumpWidget(
@@ -72,39 +98,14 @@ void main() {
       );
       await tester.pump();
 
-      // 语言卡片在首屏之外，必须先滚到可见位置再点。
-      //
-      // 不做这一步的后果（本轮实测踩到）：tap 的坐标落在渲染树之外，
-      // Flutter 只打一条 warning 就跳过，菜单根本没打开 —— 断言看似通过，
-      // 实际什么都没验证。这正是 HANDOVER 第 5 节记的「假阳性」那类问题。
-      final dropdown = find.byType(DropdownButton<String>).first;
-      await tester.ensureVisible(dropdown);
+      final menu = find.byKey(const ValueKey('engine-menu-lang-mt-target'));
+      await tester.ensureVisible(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(menu);
       await tester.pumpAndSettle();
 
-      // 注意：`DropdownButton` 内部用 `IndexedStack` 承载了**全部** items，
-      // 所以即使菜单没打开，页面上也已经存在一批 `DropdownMenuItem`。
-      // 想判断「菜单真的展开了」，只能比对数量是否变多 ——
-      // 展开时 `_DropdownRoute` 会把选中的那份 items 再渲染一遍到 Overlay 上。
-      final before = find.byType(DropdownMenuItem<String>).evaluate().length;
-
-      await tester.tap(dropdown, warnIfMissed: true);
-      await tester.pumpAndSettle();
-
-      final after = find.byType(DropdownMenuItem<String>).evaluate().length;
-      expect(after, greaterThan(before), reason: '下拉菜单未真正展开，后续断言会变成假阳性');
-
-      // 菜单项必须是单行 + 省略，否则在 itemHeight 固定高度下会溢出。
-      final itemTexts = tester.widgetList<Text>(
-        find.descendant(
-          of: find.byType(DropdownMenuItem<String>),
-          matching: find.byType(Text),
-        ),
-      );
-      expect(itemTexts, isNotEmpty);
-      for (final text in itemTexts) {
-        expect(text.maxLines, 1);
-        expect(text.overflow, TextOverflow.ellipsis);
-      }
+      // 行内文本不设 maxLines 也会自动换行；这里只要求不抛溢出异常
+      expect(tester.takeException(), isNull);
 
       service.dispose();
     });
