@@ -1583,6 +1583,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         .clamp(edge, screenSize.width - edge - width)
         .toDouble();
     // v0.28.1：固定向下弹出（用户要求：所有二级菜单一律往下，不往上翻）
+    final spaceBelow = screenSize.height - anchorRect.bottom - gap - edge;
     final maxHeight = spaceBelow.clamp(120.0, 460.0).toDouble();
 
     await showGeneralDialog<void>(
