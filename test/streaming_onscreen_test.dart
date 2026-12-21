@@ -200,6 +200,44 @@ void main() {
       service.dispose();
     });
 
+    test('同一句内译文只增不减（v0.28.4 字幕不闪）', () {
+      final service = TranslationService();
+      final current = service.debugCurrentRunId;
+
+      // 先来一版较长译文
+      service.debugFeedChunk(
+        runId: current,
+        text: '这是比较长的一版译文内容',
+        sourceText: 'きょうはいい天気です',
+      );
+      expect(service.currentTranslatedPartial, '这是比较长的一版译文内容');
+
+      // 新一轮推理早期 chunk 更短（且不是前缀）—— 必须丢弃，
+      // 否则真机就是「一下消失不见，一下又涨出来一大堆」。
+      service.debugFeedChunk(
+        runId: current,
+        text: '这是短',
+        sourceText: 'きょうはいい天気です',
+      );
+      expect(
+        service.currentTranslatedPartial,
+        '这是比较长的一版译文内容',
+        reason: '同一句内更短的译文绝不能上屏（否则字幕缩回去）',
+      );
+
+      // 更长的照常放行
+      service.debugFeedChunk(
+        runId: current,
+        text: '这是比较长的一版译文内容，而且更长了',
+        sourceText: 'きょうはいい天気です',
+      );
+      expect(
+        service.currentTranslatedPartial,
+        '这是比较长的一版译文内容，而且更长了',
+      );
+      service.dispose();
+    });
+
     test('空 chunk 不上屏', () {
       final service = TranslationService();
       service.debugFeedChunk(

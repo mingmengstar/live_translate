@@ -216,7 +216,8 @@ void main() {
       );
       await tester.pump();
 
-      for (final id in ['asr', 'mt', 'mt-model', 'mt-backend', 'vad']) {
+      // v0.28.4：MT 引擎栏已删除（与翻译模型冲突），不再有 engine-menu-mt
+      for (final id in ['asr', 'mt-model', 'mt-backend', 'vad']) {
         expect(
           find.byKey(ValueKey('engine-menu-$id')),
           findsOneWidget,

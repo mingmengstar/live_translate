@@ -2039,7 +2039,13 @@ class TranslationService extends ChangeNotifier {
       _currentTranslatedPartial = translated;
       // 同步「屏幕上显示的那一版」：这一轮已经完整结束，它的结果就是
       // 下一轮做前缀比对时的基准。
-      _displayedTranslation = translated;
+      //
+      // v0.28.4：非定稿结果同样「只增不减」—— 否则一轮推理跑完时
+      // 返回的短译文会把屏幕上的长译文盖掉，字幕又缩回去（用户看到的
+      // 「一下消失、一下涨很多」）。只有 isFinal 才允许覆盖成更短。
+      if (isFinal || translated.length >= _displayedTranslation.length) {
+        _displayedTranslation = translated;
+      }
 
       // 推给悬浮窗与 UI（内部有 100ms 防抖）
       //
@@ -2060,7 +2066,12 @@ class TranslationService extends ChangeNotifier {
       if (isFinal || _pairSourceText.isEmpty || _pairSourceText == text) {
         _pairSourceText = text;
       }
-      _pairTranslatedText = translated;
+      // v0.28.4：非定稿且更短时不覆盖上屏译文 —— 否则字幕会缩回去。
+      if (isFinal ||
+          _pairTranslatedText.isEmpty ||
+          translated.length >= _pairTranslatedText.length) {
+        _pairTranslatedText = translated;
+      }
       _scheduleDebouncedUpdate(isFinal: isFinal, scope: 'mt');
 
       if (isFinal) {
@@ -2154,15 +2165,22 @@ class TranslationService extends ChangeNotifier {
 
     // ## 防止「已经翻出来的内容重新再出现一次」
     //
-    // 新一轮推理的累计文本从空开始，所以早期的 chunk 是上一版译文的
-    // **前缀**。直接上屏会让字幕从整句瞬间缩成两三个字，再慢慢长回来，
-    // 观感就是「同一段被重复翻译了一遍」。详见 [_displayedTranslation]。
+    // 新一轮推理的累计文本从空开始（每来一次 ASR 就开新一轮），所以早期
+    // 的 chunk 是上一版译文的**前缀**。直接上屏会让字幕从整句瞬间缩成
+    // 两三个字，再慢慢长回来 —— 真机观感就是「一下消失不见，
+    // 一下又涨出来一大堆」。详见 [_displayedTranslation]。
     //
-    // 判据刻意用「严格更短 + 是前缀」两条同时成立：
-    // - 只判前缀不判长度：等长的重复内容已被 `_lastStreamedPartial` 挡掉；
-    // - 只判长度不判前缀：模型改写时会误判成「回退」而把正确的新译文吞掉。
-    if (partial.length < _displayedTranslation.length &&
-        _displayedTranslation.startsWith(partial)) {
+    // v0.28.4：判据从「严格更短 + 是前缀」放宽成「只要更短就拒绝」。
+    // 真机实测（用户原话）：「输入三个字，有一个能组成词，因为日语翻成
+    // 中文不一样，字幕就来回跳，一下不见，一下涨很多」。
+    // 原因就在这里：新译文常常**不是**上一版的前缀（StreamRevise 修订过
+    // 词），但长度更短 —— 旧判据放它上屏，屏幕就倒退成半句。
+    //
+    // 现在的规矩：**同一句之内，屏幕上的译文只增不减**。
+    // - 新译文比当前显示的短 → 丢弃（不管是前缀还是改写）；
+    // - 新译文不短于当前显示的 → 采用（允许改写措辞，这是 StreamRevise 的价值）；
+    // 只有整句定稿（isFinal）才允许用完整结果替换，哪怕更短。
+    if (partial.length < _displayedTranslation.length) {
       return;
     }
     _displayedTranslation = partial;

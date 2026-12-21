@@ -1434,26 +1434,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
           const Divider(color: Colors.white10, height: 24),
 
-          _buildEngineMenu(
-            id: 'mt',
-            label: 'MT 引擎',
-            hint: '把识别出的文字翻译成目标语言的组件。模型未就绪时显示「未加载」。',
-            currentText: '$mtCurrentLabel · 本地翻译',
-            accent: Colors.blue,
-            listenable: service,
-            contentBuilder: (close) => _buildEngineChips(
-              currentEngine: service.engineManager.currentMTId,
-              availableEngines: service.engineManager.getRegisteredMTEngines(),
-              engineDisplayNames: {
-                LlamaMTEngine.kEngineId: '$mtCurrentLabel · 本地翻译',
-              },
-              onPicked: close,
-              onChanged: (engineId) => service.switchMTEngine(engineId),
-            ),
-          ),
-
-          const Divider(color: Colors.white10, height: 24),
-
           // 翻译模型（v0.26.0 起列出全部变体；v0.27.0 收进二级菜单）
           _buildEngineMenu(
             id: 'mt-model',
