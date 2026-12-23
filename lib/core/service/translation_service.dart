@@ -2003,7 +2003,7 @@ class TranslationService extends ChangeNotifier {
       // v0.28.10：先试**抢占**（把还在跑/还在排队的那次「用错误流式原文
       // 做的定稿翻译」直接取消，换成校正版翻一次），抢不到才退回暂存。
       if (_sentenceSource == streamedText) {
-        if (_applyCorrectionToInFlightFinal(streamedText, corrected)) return;
+        if (_applyCorrectionToInFlightFinal(corrected)) return;
         _pendingCorrection = corrected;
         _pendingCorrectionFor = streamedText;
       }
