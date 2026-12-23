@@ -174,7 +174,7 @@ class SherpaASREngine implements ASREngine {
   }
 
   /// 启动 isolate 并投递 init，等待 ready 消息
-  Future<bool> _spawnWorker({required int numThreads}) async {
+  Future<bool> _spawnWorker({required int numThreads, required String provider}) async {
     final hostPort = ReceivePort();
     final completer = Completer<bool>();
 
