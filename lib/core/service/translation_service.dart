@@ -77,10 +77,11 @@ class TranslationService extends ChangeNotifier {
       return 'ASR 引擎未加载，无法判定计算后端';
     }
     final note = asrBackendNote ?? '';
+    final lower = note.toLowerCase();
     final requested = _asrNpu ? 'NPU（NNAPI）' : 'CPU';
-    final actual = note.contains('nnapi', caseSensitive: false)
+    final actual = lower.contains('nnapi')
         ? 'NPU（NNAPI）'
-        : (note.contains('cpu', caseSensitive: false) ? 'CPU' : '未知');
+        : (lower.contains('cpu') ? 'CPU' : '未知');
     final matched = requested == actual ? '' : '（已回落）';
     return 'ASR 计算后端：$actual$matched';
   }
