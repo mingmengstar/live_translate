@@ -169,6 +169,7 @@ class _AsrSender {
       final joiner = (msg['joiner'] as String?) ?? '';
       final tokens = (msg['tokens'] as String?) ?? '';
       final numThreads = (msg['numThreads'] as num?)?.toInt() ?? 2;
+      final provider = (msg['provider'] as String?) ?? 'cpu';
 
       if (encoder.isEmpty || decoder.isEmpty || joiner.isEmpty || tokens.isEmpty) {
         throw StateError('模型路径不完整（需要 encoder / decoder / joiner / tokens）');
