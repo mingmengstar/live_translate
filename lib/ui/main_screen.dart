@@ -534,6 +534,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             service.engineManager.currentASR?.displayName ?? '未选择',
           ),
           _buildStatusRow(
+            'ASR 计算后端',
+            service.asrBackendStatusLine,
+          ),
+          _buildStatusRow(
             'MT 引擎',
             service.engineManager.currentMT?.displayName ?? '未选择',
           ),
@@ -1434,6 +1438,20 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
           const Divider(color: Colors.white10, height: 24),
 
+          // v0.28.9：ASR 计算后端（NPU / CPU）
+          // 把 sherpa-onnx 的 provider 从 cpu 换成 nnapi，流式与离线 ASR 都生效。
+          // 加载失败会自动回退 CPU，不会让用户失去识别能力。
+          _buildEngineMenu(
+            id: 'asr-npu',
+            label: 'ASR 计算后端',
+            currentText: service.asrNpu ? 'NPU（NNAPI）' : 'CPU',
+            accent: Colors.lightBlue,
+            listenable: service,
+            contentBuilder: (close) => _buildAsrNpuOptions(service, onPicked: close),
+          ),
+
+          const Divider(color: Colors.white10, height: 24),
+
           // 翻译模型（v0.26.0 起列出全部变体；v0.27.0 收进二级菜单）
           _buildEngineMenu(
             id: 'mt-model',
@@ -1482,6 +1500,44 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           ),
         ],
       ),
+    );
+  }
+
+  /// ASR 计算后端选项（v0.28.9）
+  Widget _buildAsrNpuOptions(
+    TranslationService service, {
+    VoidCallback? onPicked,
+  }) {
+    final enabled = service.asrNpu;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '把语音识别的推理放到 NPU（Android NNAPI）上跑。'
+          '支持不佳的机型会自动回退 CPU，不会影响识别。'
+          '切换会重新加载 ASR 引擎。',
+          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+        ),
+        const SizedBox(height: 8),
+        _engineMenuRow(
+          title: 'CPU（默认，最稳）',
+          selected: !enabled,
+          accent: Colors.lightBlueAccent,
+          onTap: () {
+            service.setAsrNpu(false);
+            onPicked?.call();
+          },
+        ),
+        _engineMenuRow(
+          title: 'NPU（NNAPI 加速）',
+          selected: enabled,
+          accent: Colors.lightBlueAccent,
+          onTap: () {
+            service.setAsrNpu(true);
+            onPicked?.call();
+          },
+        ),
+      ],
     );
   }
 

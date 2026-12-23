@@ -70,6 +70,15 @@ class AppSettingsStore {
   /// 流式原文。需要用户已下载 SenseVoice 权重；没下就自动降级不生效。
   static const String _kSecondPass = 'app.second_pass';
 
+  /// ASR 计算后端走 NPU（NNAPI）开关（v0.28.9）
+  ///
+  /// 开 = 把 sherpa-onnx 的 `provider` 从 `cpu` 换成 `nnapi`，
+  /// 流式 zipformer 与离线 SenseVoice 都会尝试走 NNAPI。
+  /// 真机若不支持（API < 27 / 算子不兼容），sherpa 会打印
+  /// 「Fallback to cpu!」，引擎侧也会在初始化失败时**自动回退 CPU**，
+  /// 不会让用户失去识别能力。
+  static const String _kAsrNpu = 'app.asr_npu';
+
   /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
   static const String kFileName = 'app_settings.json';
 
@@ -118,6 +127,13 @@ class AppSettingsStore {
   /// 白等一次加载失败。
   static const bool defaultSecondPass = false;
 
+  /// 默认 ASR 计算后端走 CPU
+  ///
+  /// 不默认开 NNAPI：不同厂商 NPU 对 zipformer 算子的支持参差，
+  /// 有的机型会「加载成功但推理变慢」或直接回落 CPU。
+  /// 默认 CPU 保住已验证的路径，由用户显式开启再试 NPU。
+  static const bool defaultAsrNpu = false;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -130,6 +146,7 @@ class AppSettingsStore {
   String _asrEngine = defaultAsrEngine;
   DownloadMirrorMode _downloadMirror = defaultDownloadMirror;
   bool _secondPass = defaultSecondPass;
+  bool _asrNpu = defaultAsrNpu;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -153,6 +170,9 @@ class AppSettingsStore {
 
   /// 定稿二遍校正开关（v0.28.7）
   bool get secondPass => _secondPass;
+
+  /// ASR 是否尝试走 NPU（NNAPI）执行后端（v0.28.9）
+  bool get asrNpu => _asrNpu;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -353,6 +373,22 @@ class AppSettingsStore {
     }
   }
 
+  /// 保存 ASR 计算后端（CPU / NNAPI）开关（v0.28.9）
+  Future<void> saveAsrNpu(bool enabled) async {
+    _asrNpu = enabled;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kAsrNpu, enabled);
+    } catch (_) {
+      // 同上：落盘失败只影响下次启动
+    }
+    if (!_snapshot.write(toMap())) {
+      await prepare();
+      _snapshot.write(toMap());
+    }
+  }
+
   /// 序列化为 JSON 快照
   ///
   /// 字段名沿用 prefs 的短名（不带 `app.` 前缀）：快照文件自己就属于这个 Store，
@@ -369,6 +405,7 @@ class AppSettingsStore {
     'asrEngine': _asrEngine,
     'downloadMirror': _downloadMirror.name,
     'secondPass': _secondPass,
+    'asrNpu': _asrNpu,
   };
 
   /// 从快照恢复
@@ -410,6 +447,8 @@ class AppSettingsStore {
     _downloadMirror = _downloadMirrorFromWire(asString(raw('downloadMirror')));
     final rawSecondPass = raw('secondPass');
     _secondPass = rawSecondPass is bool ? rawSecondPass : defaultSecondPass;
+    final rawAsrNpu = raw('asrNpu');
+    _asrNpu = rawAsrNpu is bool ? rawAsrNpu : defaultAsrNpu;
   }
 
   /// 启动时调用一次，解析快照目录
@@ -439,6 +478,7 @@ class AppSettingsStore {
     _asrEngine = defaultAsrEngine;
     _downloadMirror = defaultDownloadMirror;
     _secondPass = defaultSecondPass;
+    _asrNpu = defaultAsrNpu;
     _loaded = false;
     // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
     // 「重置」等于没做（测试之间互相污染更难查）。

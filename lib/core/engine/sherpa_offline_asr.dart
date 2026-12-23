@@ -148,9 +148,27 @@ class SherpaOfflineASREngine implements ASREngine {
     }
 
     // 2) 起 isolate 并等待 ready
-    final ready = await _spawnWorker(
-      numThreads: (config['numThreads'] as num?)?.toInt() ?? spec.numThreads,
+    //
+    // v0.28.9：支持请求 NPU（NNAPI）。请求了非 CPU 后端而加载失败时，
+    // **自动回退 CPU 重试一次**。
+    final wantProvider = (config['asrProvider'] as String?) ?? 'cpu';
+    final threads =
+        (config['numThreads'] as num?)?.toInt() ?? spec.numThreads;
+    var ready = await _spawnWorker(
+      numThreads: threads,
+      provider: wantProvider,
     );
+    if (!ready && wantProvider != 'cpu') {
+      log(
+        '[OfflineASR/${spec.engineId}] provider=$wantProvider 加载失败'
+        '（${_lastError ?? '未知原因'}），回退 CPU 重试',
+        name: 'OfflineASR',
+      );
+      await _teardown();
+      _modelReady = false;
+      _lastError = null;
+      ready = await _spawnWorker(numThreads: threads, provider: 'cpu');
+    }
     if (!ready) {
       throw StateError(_lastError ?? '${spec.label} 加载失败');
     }
@@ -211,6 +229,7 @@ class SherpaOfflineASREngine implements ASREngine {
                   'tokens': _tokensPath ?? '',
                   'language': currentLanguage,
                   'numThreads': numThreads,
+                  'provider': provider,
                 });
               }
               break;
@@ -359,6 +378,26 @@ class SherpaOfflineASREngine implements ASREngine {
     } catch (e) {
       _lastError = '推送音频失败: $e';
       log('[OfflineASR] pushAudio 失败: $e', name: 'OfflineASR');
+    }
+  }
+
+  /// 结束当前这一句（音频流中断时调用，v0.28.8）
+  ///
+  /// 离线 worker 的 `flush` 会把当前缓冲解码并以 isFinal 上报，
+  /// 然后清空缓冲 —— 断流后的新音频不会和旧缓冲拼成一句。
+  @override
+  Future<void> flushUtterance() async {
+    if (!isRunning) return;
+    final port = _workerPort;
+    if (port == null) return;
+    try {
+      port.send({'type': 'flush'});
+      log(
+        '[OfflineASR/${spec.engineId}] 音频中断：已请求收尾当前句',
+        name: 'OfflineASR',
+      );
+    } catch (e) {
+      log('[OfflineASR] flushUtterance 失败: $e', name: 'OfflineASR');
     }
   }
 

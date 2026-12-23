@@ -79,6 +79,8 @@ void main() {
         'downloadMirror',
         // v0.28.7：定稿二遍校正开关（用离线模型重跑定稿那一句）
         'secondPass',
+        // v0.28.9：ASR 计算后端（NPU/NNAPI）开关
+        'asrNpu',
       }, reason: '键名是磁盘格式的一部分，改动必须配迁移逻辑');
     });
   });

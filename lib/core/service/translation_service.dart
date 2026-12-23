@@ -19,6 +19,7 @@ import 'package:live_translate/core/overlay/overlay_settings.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/service/asr_audio_ring.dart';
 import 'package:live_translate/core/service/asr_second_pass.dart';
+import 'package:live_translate/core/service/target_language_guard.dart';
 import 'package:live_translate/core/service/translation_perf_stats.dart';
 
 class TranslationService extends ChangeNotifier {
@@ -49,6 +50,40 @@ class TranslationService extends ChangeNotifier {
   /// 默认关的依据：多加载一个 229MB 的离线模型、多占一份内存与 CPU。
   /// 用户在「模型管理」下载了 SenseVoice 并打开开关才会生效。
   bool _secondPassEnabled = false;
+
+  /// ASR 是否尝试走 NPU（NNAPI）执行后端（v0.28.9）
+  ///
+  /// 默认关（CPU）：不同厂商 NPU 对 zipformer/SenseVoice 算子支持参差，
+  /// 默认 CPU 保住已验证路径。打开后 `_selectASREngine` 会把
+  /// `asrProvider: 'nnapi'` 传给引擎；引擎加载失败会自动回退 CPU。
+  bool _asrNpu = false;
+
+  /// ASR 计算后端是否请求 NPU（NNAPI）
+  bool get asrNpu => _asrNpu;
+
+  /// 当前 ASR 引擎的计算后端说明（来自 worker ready 消息的 note 字段）
+  ///
+  /// 如「Sherpa-ONNX zipformer2 已加载 (threads=2, provider=nnp
+  /// api)」或「已回退 CPU」。引擎未加载时为 null。
+  String? get asrBackendNote {
+    final status = _engineManager.currentASR?.getStatus();
+    return status?['note'] as String?;
+  }
+
+  /// 当前 ASR 计算后端的实际运行结论（供 UI 状态行与监控卡片使用）
+  String get asrBackendStatusLine {
+    final engine = _engineManager.currentASR;
+    if (engine == null || !engine.isInitialized) {
+      return 'ASR 引擎未加载，无法判定计算后端';
+    }
+    final note = asrBackendNote ?? '';
+    final requested = _asrNpu ? 'NPU（NNAPI）' : 'CPU';
+    final actual = note.contains('nnapi', caseSensitive: false)
+        ? 'NPU（NNAPI）'
+        : (note.contains('cpu', caseSensitive: false) ? 'CPU' : '未知');
+    final matched = requested == actual ? '' : '（已回落）';
+    return 'ASR 计算后端：$actual$matched';
+  }
 
   /// 二遍校正的句起点（= 这一句开始时的环形缓冲总写入量）
   ///
@@ -689,6 +724,7 @@ class TranslationService extends ChangeNotifier {
         tenVadModelPath: paths.ten,
         preferredBackend: _vadBackend,
         onAudioChunk: _onAudioChunk,
+        onStreamStateChanged: _onAudioStreamStateChanged,
       );
       _vadBackendNote = _audioCapture.vadBackendNote;
     } catch (e) {
@@ -808,7 +844,10 @@ class TranslationService extends ChangeNotifier {
 
     return _engineManager.switchASREngine(
       engineId: spec.engineId,
-      config: {'language': _asrLanguage},
+      config: {
+        'language': _asrLanguage,
+        'asrProvider': _asrNpu ? 'nnapi' : 'cpu',
+      },
     );
   }
 
@@ -1009,6 +1048,7 @@ class TranslationService extends ChangeNotifier {
     _vadBackend = AppSettingsStore.instance.vadBackend;
     _asrEngine = AppSettingsStore.instance.asrEngine;
     _secondPassEnabled = AppSettingsStore.instance.secondPass;
+    _asrNpu = AppSettingsStore.instance.asrNpu;
 
     // 注册真实引擎（需要模型文件；initialize 失败会被 EngineManager 捕获）
     _registerASREngines();
@@ -1116,6 +1156,7 @@ class TranslationService extends ChangeNotifier {
       tenVadModelPath: vadPaths.ten,
       preferredBackend: _vadBackend,
       onAudioChunk: _onAudioChunk,
+      onStreamStateChanged: _onAudioStreamStateChanged,
     );
 
     // 把 VAD 后端结论暴露给 UI（首页 / 控制台可展示当前用的是 Silero 还是能量）
@@ -1186,7 +1227,7 @@ class TranslationService extends ChangeNotifier {
     }
     // 语言取当前「识别语种」：SenseVoice 用它决定解码语言
     final lang = _asrLanguage == 'auto' ? 'auto' : _asrLanguage;
-    await _secondPass.initialize(language: lang);
+    await _secondPass.initialize(language: lang, npu: _asrNpu);
     notifyListeners();
   }
 
@@ -1196,6 +1237,20 @@ class TranslationService extends ChangeNotifier {
     _secondPassEnabled = enabled;
     await AppSettingsStore.instance.saveSecondPass(enabled);
     await _syncSecondPassEngine();
+    notifyListeners();
+  }
+
+  /// 打开/关闭 ASR 的 NPU（NNAPI）计算后端（v0.28.9）
+  ///
+  /// 落盘 + 立即重载引擎：ASR 的 provider 只在 `initialize()` 时传给
+  /// sherpa-onnx，运行中改不了，所以必须重建 isolate。
+  /// 重载期间服务若在运行会自动「停 → 起」（见 [reloadEngines]）。
+  Future<void> setAsrNpu(bool enabled) async {
+    if (_asrNpu == enabled) return;
+    _asrNpu = enabled;
+    await AppSettingsStore.instance.saveAsrNpu(enabled);
+    notifyListeners();
+    await reloadEngines();
     notifyListeners();
   }
 
@@ -1437,6 +1492,59 @@ class TranslationService extends ChangeNotifier {
       if (_secondPassEnabled) _audioRing.add(audioData);
     }
   }
+
+  /// 音频流状态变化（v0.28.8）
+  ///
+  /// ## 为什么断流必须主动收尾（用户真机反馈）
+  ///
+  /// 「说到中断，或者切后台导致音频断了之后，后面那一小段都在乱翻译」。
+  ///
+  /// 流式 zipformer 的定稿靠**句尾静音**触发端点。流一断，音频不再进
+  /// 识别器，端点永远等不到 —— 半句停在「未定稿」状态；等链路恢复，
+  /// 新音频接在旧解码器状态上，模型把两段不连续的声音当成同一句，
+  /// 于是吐出一截既不是前句也不是新句的乱码。
+  ///
+  /// 这里在断流那一刻做两件事：
+  /// 1. 让识别器把已收到的半句**立即定稿**（`flushUtterance`）——
+  ///    哪怕只剩最后一个字，也要按用户要求翻出来；
+  /// 2. 清掉待办队列里的中间态与句起点：断流时正在飞的中间态已经
+  ///    没有意义，半句定稿会以 isFinal 重新入队。
+  ///
+  /// 链路恢复（`connected == true`）时只清标记：下一句从头开始，
+  /// 句起点复位（断流期间没有音频，旧起点已无意义）。
+  void _onAudioStreamStateChanged(bool connected) {
+    if (!_isServiceRunning) return;
+    if (!connected) {
+      if (_audioStreamBroken) return;
+      _audioStreamBroken = true;
+      log(
+        '[TranslationService] 音频流中断：收尾当前句并重置识别器状态',
+        name: 'TranslationService',
+      );
+      // 1) 识别器侧：把已收到的半句当句子收尾（若已有文本会走 isFinal）
+      unawaited(_engineManager.flushASRUtterance());
+      // 2) 服务侧：清掉「这一句的音频起点」，恢复后按新句重新记
+      _secondPassStartBytes = -1;
+      // 3) 让仍在飞的翻译作废：断流那一刻的中间态不该再上屏
+      _mtRunId += 1;
+      _queuedHasWork = false;
+      _queuedText = '';
+      _queuedIsFinal = false;
+      _queuedFromCorrection = false;
+      return;
+    }
+    if (!_audioStreamBroken) return;
+    _audioStreamBroken = false;
+    _secondPassStartBytes = -1;
+    _audioRing.clear();
+    log(
+      '[TranslationService] 音频流已恢复：识别状态重置，等待新句',
+      name: 'TranslationService',
+    );
+  }
+
+  /// 音频流是否处于断流状态（v0.28.8）
+  bool _audioStreamBroken = false;
 
   /// 把引擎的失败原因压成一句能塞进 UI 的短文本
   ///
@@ -1728,29 +1836,19 @@ class TranslationService extends ChangeNotifier {
     _currentPartialText = text;
     _sentenceSource = text;
 
-    // ## v0.28.7：定稿噪声门槛（真机截图「说。」「帕拉纳语。」的直接来源）
+    // ## v0.28.8：定稿门槛只剩「非中/英/日文字」一道
     //
-    // 真机实测（v0.28.5）字幕历史里出现：
-    //   `うっ` → 「说。」
-    //   `ภาษๆ` → 「帕拉纳语。」
-    // 端点检测把咳嗽 / 键盘声 / 背景人声切成了独立句子，模型硬着头皮
-    // 吐出 1~2 个字符，这条「定稿」又触发一次完整 MT prefill ——
-    // 屏幕上多一条垃圾字幕，还要白烧一次推理。
-    //
-    // 这类碎片有个共同特征：**长度极短**（1~2 字符），而且几乎都是
-    // 定稿（isFinal）。中间态短是正常的（刚开口），不能拦；定稿短就是
-    // 噪声。所以门槛只作用于 isFinal，且必须在 `_pairSourceText = text`
-    // 与 `_scheduleDebouncedUpdate` 之前返回 —— 否则垃圾原文照样上屏。
-    //
-    // 注意：这里是「**不上屏、不翻译**」，不是「不识别」。ASR 侧照常
-    // 解完这一句，只是我们决定这条不值得给用户看。
-    if (result.isFinal && _isTooShortFinal(text)) {
+    // v0.28.7 曾按长度丢弃 1~2 字符定稿（`うっ` → 「说。」）。
+    // 用户明确要求反过来：**哪怕最后一个字组不成词，也要把它翻出来**
+    // —— 短句是真实语音，不是噪声。真正的垃圾来自断流后的幻觉，
+    // 那一类靠「不含中/英/日字符」过滤 + 断流复位（见 _onAudioStreamBroken）。
+    if (result.isFinal && _isUnsupportedFinal(text)) {
       log(
-        '[TranslationService] 定稿噪声（<$_minFinalChars 字符或非中英日文字），'
+        '[TranslationService] 定稿噪声（不含中/英/日字符），'
         '已丢弃: "$text"',
         name: 'TranslationService',
       );
-      // v0.28.7：丢弃的这条定稿也算「这一句结束了」——句起点必须复位，
+      // 丢弃的这条定稿也算「这一句结束了」——句起点必须复位，
       // 否则下一句会沿用上一句的起点，把这两段音频一起送去校正。
       _discardNoiseSentence();
       return;
@@ -1894,14 +1992,17 @@ class TranslationService extends ChangeNotifier {
   /// 只在「那条定稿还挂在缓冲顶部」时才替换 —— 否则说明用户已经往下
   /// 说了新句子，这时候改旧条目会让屏幕上的内容对不上号。
   void _applyCorrectedFinal(String streamedText, String corrected) {
-    // 离线模型也可能吐极短碎片：宁可保留流式原文，也不要拿 1 个字符去替换
-    if (_isTooShortFinal(corrected)) return;
+    // 离线模型也可能吐非三语种幻觉：宁可保留流式原文，也不要拿它去替换
+    if (_isUnsupportedFinal(corrected)) return;
 
     if (_subtitleBuffer.isEmpty) return;
     final top = _subtitleBuffer.first;
     if (!top.isFinal || top.sourceText != streamedText) {
-      // 定稿那条还没落盘（校正比定稿翻译快，这是常态）→ 暂存，等落盘后补
+      // 定稿那条还没落盘（校正比定稿翻译快，这是常态）→
+      // v0.28.10：先试**抢占**（把还在跑/还在排队的那次「用错误流式原文
+      // 做的定稿翻译」直接取消，换成校正版翻一次），抢不到才退回暂存。
       if (_sentenceSource == streamedText) {
+        if (_applyCorrectionToInFlightFinal(streamedText, corrected)) return;
         _pendingCorrection = corrected;
         _pendingCorrectionFor = streamedText;
       }
@@ -1936,13 +2037,57 @@ class TranslationService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 校正结果到达时，如果「用流式原文做的那次定稿翻译」还在排队或在跑，
+  /// 直接抢占它 —— 把注定要被覆盖的那次推理取消，换成校正文本翻一次。
+  ///
+  /// ## 为什么这是「提速」的关键（v0.28.10）
+  ///
+  /// 旧流程是串行的两次翻译：
+  ///   1. 定稿到达 → 用**错误的**流式原文发起定稿翻译（1~2s）
+  ///   2. 校正回来 → 再发起一次定稿翻译（又 1~2s）
+  ///
+  /// 两次都占着单飞 MT，总耗时 2~4s。快语速下下一句早就说完了，
+  /// 字幕永远追不上。而第 1 次翻译的结果本来就会被第 2 次覆盖 ——
+  /// 它唯一的价值是「让用户早点看到一版（可能错的）译文」。
+  ///
+  /// 但校正只要 300~800ms 就回来了，通常远早于第 1 次翻译结束。
+  /// 此时第 1 次翻译还没产出多少内容，直接取消它、改用校正文本翻译，
+  /// 总耗时就从「两次串行」变成「一次」，这是最直接的提速。
+  ///
+  /// 只有「定稿翻译还在排队 / 刚开跑」时才抢占；已经跑完的（顶部条目
+  /// 已 isFinal）走 [_applyCorrectedFinal] 的原地替换路径。
+  bool _applyCorrectionToInFlightFinal(String corrected) {
+    // 只有「这次定稿翻译还没落盘」才可能抢到
+    if (!_mtLoopRunning) return false;
+    if (!_runningIsFinal) return false;
+    if (_runningSourceText != _sentenceSource) return false;
+    // 校正结果本身就是最终原文：直接换掉，再发起一次定稿翻译
+    _sentenceSource = corrected;
+    _currentPartialText = corrected;
+    _pairBindSession();
+    _pairSourceText = corrected;
+    // 让仍在跑的那次推理作废，并请求抢占
+    _mtRunId += 1;
+    _preemptRequested = true;
+    final mt = _engineManager.currentMT;
+    if (mt is LlamaMTEngine) {
+      unawaited(mt.cancel());
+    }
+    _scheduleDebouncedUpdate(isFinal: false, scope: 'src');
+    // 注意：**不是** fromCorrection —— 这句从没落过盘，`_recentSources`
+    // 里还没有它，必须按正常定稿写入（否则上下文会少一句）。
+    _enqueueTranslation(isFinal: true);
+    notifyListeners();
+    return true;
+  }
+
   /// 用（可能已校正的）定稿文本走完整的定稿翻译流程
   void _applyFinalText(String text) {
     if (text.isEmpty) return;
-    // 校正结果同样要过噪声门槛（离线模型也可能吐极短碎片）
-    if (_isTooShortFinal(text)) {
+    // 校正结果同样要过噪声门槛（离线模型也可能吐非三语种幻觉）
+    if (_isUnsupportedFinal(text)) {
       log(
-        '[TranslationService] 定稿噪声（<$_minFinalChars 字符或非中英日文字），'
+        '[TranslationService] 定稿噪声（不含中/英/日字符），'
         '已丢弃: "$text"',
         name: 'TranslationService',
       );
@@ -1969,26 +2114,17 @@ class TranslationService extends ChangeNotifier {
   /// 反复触发 prefill（真机上就是开头几条乱码字幕 + 卡顿）。
   static const int _startupTranslationGraceMs = 1200;
 
-  /// 定稿文本的最小有效长度（字符数）—— 低于它的定稿视为噪声（v0.28.7）
+  /// 定稿文本是否应当丢弃（噪声门槛，v0.28.8）
   ///
-  /// 3 的依据来自真机字幕历史：噪声碎片都是 1~2 个字符
-  /// （`うっ` 正好 2 字符 → 「说。」、`ภาษๆ` → 「帕拉纳语。」、单个假名）。
-  /// 正常一句话最少也有 3~4 个字符，所以取 3：**1~2 字符的定稿一律丢弃**。
+  /// 只剩一道判据：整段文本里**一个中/英/日字符都没有** → 别的语种的幻觉
+  /// （真机 `ภาษๆ` → 「帕拉纳语。」，泰文根本不在产品语种内）。
   ///
-  /// 代价：英文 `ok`、中文「好嘞」这类 2 字符短句也会被丢。
-  /// 这是刻意的取舍 —— 噪声字幕的伤害（多一条垃圾 + 白烧一次 prefill）
-  /// 远大于偶尔少显示一条两字短句。
-  static const int _minFinalChars = 3;
-
-  /// 定稿文本是否应当丢弃（噪声门槛，v0.28.7）
-  ///
-  /// 两道判据，任一命中就丢：
-  /// 1. 非空白字符数 < [_minFinalChars]（`うっ` 2 字符 → 「说。」）；
-  /// 2. 整段文本里**一个中/英/日字符都没有** → 别的语种的幻觉
-  ///    （真机 `ภาษๆ` → 「帕拉纳语。」，泰文根本不在产品语种内）。
-  bool _isTooShortFinal(String text) {
+  /// 长度不再作为判据（v0.28.7 的 `_minFinalChars = 3` 已撤销）：
+  /// 用户要求「哪怕最后一个字组不成词，也要翻出来」—— 半句、单字、
+  /// 2 字符短句都是真实语音，必须上屏并翻译。
+  bool _isUnsupportedFinal(String text) {
     final visible = text.replaceAll(RegExp(r'\s+'), '');
-    if (visible.length < _minFinalChars) return true;
+    if (visible.isEmpty) return true;
     if (!_hasSupportedScript(visible)) return true;
     return false;
   }
@@ -2444,6 +2580,31 @@ class TranslationService extends ChangeNotifier {
         );
         translated = previous;
       }
+      // v0.28.8：译文必须严格按目标语言（用户要求）
+      //
+      // 三件事一起挡：
+      // 1. 原样吐回原文（整句相同，忽略空白）；
+      // 2. 主体文字不是目标语种（目标中文却吐出谚文/西里尔等）；
+      // 3. 原文与译文混排（原文片段仍整句残留）。
+      //
+      // 命中任何一条 → 保留上一版译文继续显示，等下一次更新覆盖。
+      // 只在源/目标不同时判 —— 同语种翻译本来就该输出原文。
+      if (!sameLang && translated.isNotEmpty) {
+        final echo = TargetLanguageGuard.isEchoOfSource(translated, text);
+        final offTarget =
+            !TargetLanguageGuard.isTargetLanguage(translated, _mtTargetLang);
+        final sourceLeaked = text.trim().length >= 3 &&
+            translated.contains(text.trim());
+        if (echo || offTarget || sourceLeaked) {
+          log(
+            '[TranslationService] 译文不合格'
+            '（echo=$echo offTarget=$offTarget sourceLeaked=$sourceLeaked，'
+            '目标=$_mtTargetLang），已丢弃: "$translated"',
+            name: 'TranslationService',
+          );
+          translated = previous;
+        }
+      }
       if (translated.isEmpty) {
         if (runId == _mtRunId) _isTranslating = false;
         return;
@@ -2601,6 +2762,20 @@ class TranslationService extends ChangeNotifier {
     }
     final partial = chunk.text.trim();
     if (partial.isEmpty) return;
+    // v0.28.8：**译文必须按目标语言输出**（用户要求）
+    //
+    // 流式 chunk 是逐字长出来的，早期可能只有一个汉字/假名，判据会误判；
+    // 所以这里只在「已经足够长」时才做目标语种校验（短串放行，等定稿时
+    // 再严格校验）。长串里出现主体是别的语种 → 不上屏（保留上一版译文）。
+    if (partial.length >= 4 &&
+        !TargetLanguageGuard.isTargetLanguage(partial, _mtTargetLang)) {
+      log(
+        '[TranslationService] 译文越界（目标=$_mtTargetLang），已丢弃 chunk: '
+        '"$partial"',
+        name: 'TranslationService',
+      );
+      return;
+    }
     // v0.28.5：**只要收到第一个非空 chunk = prefill 已完成**，就标记「这次
     // 推理已经产出了内容」，允许下一个中间态抢占它。
     //
@@ -2768,6 +2943,7 @@ class TranslationService extends ChangeNotifier {
   /// - `_sentenceFinalized`：上一轮如果最后一个字定稿后立刻停止，
   ///   这个标志会残留成 true，导致新一轮第一句的中间结果全被忽略。
   void _resetStreamingState() {
+    _audioStreamBroken = false;
     _sentenceSource = '';
     _sentencePreviousSource = '';
     _sentenceTranslation = '';
@@ -3281,7 +3457,10 @@ class TranslationService extends ChangeNotifier {
   }
 
   /// 定稿噪声门槛的口径（测试断言用）
-  static int get debugMinFinalChars => _minFinalChars;
+  ///
+  /// v0.28.8：长度门槛已撤销（短句必须翻出来），这里保留为「是否丢弃」的
+  /// 判据入口，供测试直接验证「非三语种文字才丢」。
+  bool debugShouldDropFinal(String text) => _isUnsupportedFinal(text);
 
   /// 直接调一次「丢弃噪声句」的收尾逻辑（测试断言用）
   void debugDiscardNoiseSentence() => _discardNoiseSentence();

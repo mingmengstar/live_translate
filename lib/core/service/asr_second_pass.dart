@@ -80,11 +80,18 @@ class AsrSecondPass {
   /// 初始化：解析模型路径并起离线引擎
   ///
   /// 任何失败都不抛异常 —— 校正器是可选增强，失败就当没这个功能。
-  Future<bool> initialize({String language = 'ja'}) async {
+  /// [npu]：是否请求 NNAPI 后端（失败由引擎侧自动回退 CPU）。
+  Future<bool> initialize({
+    String language = 'ja',
+    bool npu = false,
+  }) async {
     await dispose();
     try {
       final engine = SherpaOfflineASREngine(spec);
-      await engine.initialize(language: language, config: const {});
+      await engine.initialize(
+        language: language,
+        config: {'asrProvider': npu ? 'nnapi' : 'cpu'},
+      );
       _engine = engine;
       _ready = true;
       _note = '二遍校正已启用：${spec.label}';

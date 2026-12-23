@@ -212,6 +212,10 @@ class _OfflineAsrState {
     final tokens = (msg['tokens'] as String?) ?? '';
     final language = (msg['language'] as String?) ?? '';
     final numThreads = (msg['numThreads'] as num?)?.toInt() ?? 2;
+    // 计算后端：'cpu'（默认）或 'nnapi'（Android NPU）。
+    // 注意 NNAPI 对 SenseVoice/Whisper 这类 encoder-decoder 模型支持有限，
+    // 失败由宿主侧捕获并自动回退 CPU（见 sherpa_offline_asr.dart）。
+    final provider = (msg['provider'] as String?) ?? 'cpu';
 
     if (tokens.isEmpty) {
       throw StateError('缺少 tokens.txt');
@@ -242,7 +246,7 @@ class _OfflineAsrState {
           ),
           tokens: tokens,
           numThreads: numThreads,
-          provider: 'cpu',
+          provider: provider,
           debug: false,
           modelType: modelType.isEmpty ? 'sense_voice' : modelType,
         );
@@ -262,7 +266,7 @@ class _OfflineAsrState {
           ),
           tokens: tokens,
           numThreads: numThreads,
-          provider: 'cpu',
+          provider: provider,
           debug: false,
           modelType: modelType.isEmpty ? 'whisper' : modelType,
         );
@@ -274,7 +278,7 @@ class _OfflineAsrState {
           paraformer: sherpa.OfflineParaformerModelConfig(model: model),
           tokens: tokens,
           numThreads: numThreads,
-          provider: 'cpu',
+          provider: provider,
           debug: false,
           modelType: modelType.isEmpty ? 'paraformer' : modelType,
         );
@@ -286,7 +290,7 @@ class _OfflineAsrState {
           wenetCtc: sherpa.OfflineWenetCtcModelConfig(model: model),
           tokens: tokens,
           numThreads: numThreads,
-          provider: 'cpu',
+          provider: provider,
           debug: false,
           modelType: modelType.isEmpty ? 'wenet_ctc' : modelType,
         );
@@ -304,7 +308,8 @@ class _OfflineAsrState {
       'type': 'ready',
       'ok': true,
       'note': 'Sherpa-ONNX 离线识别已加载 '
-          '(family=$family, threads=$numThreads, 半句间隔=${partialIntervalMs}ms)',
+          '(family=$family, threads=$numThreads, provider=$provider, '
+          '半句间隔=${partialIntervalMs}ms)',
     });
 
     return _OfflineAsrState._(recognizer);

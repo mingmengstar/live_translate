@@ -10,7 +10,7 @@
 /// 2. **流式 zipformer 整句准确率不足**：`秘伝`→`DEN`、`一口食べる`→`気に`。
 ///
 /// 修法是两条独立的闸门：
-/// - 定稿噪声门槛（`_minFinalChars = 3` + 「必须含中/英/日字符」，只作用于 isFinal）；
+/// - 定稿噪声门槛（v0.28.8：只保留「必须含中/英/日字符」，短句不再丢）；
 /// - 定稿二遍校正（离线 SenseVoice 整段重解，结果不同才原地替换并重译）。
 ///
 /// 二遍校正的**时序红线**是「不能让用户干等」：定稿到达时必须**先**用流式
@@ -90,22 +90,19 @@ void main() {
     );
   });
 
-  group('定稿噪声门槛（v0.28.7）', () {
-    test('门槛常量是 3，且判据看「非空白字符数 + 语种文字」', () {
+  group('定稿噪声门槛（v0.28.8：短句不再丢）', () {
+    test('长度门槛已撤销，只保留「是否含中/英/日字符」判据', () {
+      // v0.28.8：用户要求「哪怕最后一个字组不成词，也要翻出来」——
+      // 1~2 字符的定稿是真实语音，不能再按长度丢。
       expect(
-        RegExp(r'static const int _minFinalChars = 3;').hasMatch(service),
-        true,
-        reason: '门槛常量必须是 3（真机噪声「うっ」正好 2 字符，2 会漏）',
+        RegExp(r'static const int _minFinalChars').hasMatch(service),
+        false,
+        reason: '长度门槛必须撤销（短句必须翻出来）',
       );
       expect(
-        RegExp(
-          r"final visible = text\.replaceAll\(RegExp\(r'\\s\+'\), ''\);\s*"
-          r'if \(visible\.length < _minFinalChars\) return true;\s*'
-          r'if \(!_hasSupportedScript\(visible\)\) return true;',
-        ).hasMatch(service),
+        service.contains('bool _isUnsupportedFinal(String text)'),
         true,
-        reason: '判据必须按「去空白后的字符数 + 是否含中英日字符」来算，'
-            '否则泰文幻觉「ภาษๆ」会漏网',
+        reason: '必须有「不含中/英/日字符才丢弃」的判据',
       );
       expect(
         service.contains('bool _hasSupportedScript(String text)'),
@@ -117,7 +114,7 @@ void main() {
     test('门槛只在 isFinal 上生效，且必须在原文上屏之前返回', () {
       // 必须在 `_pairSourceText = text` / `_scheduleDebouncedUpdate` 之前
       // 返回，否则垃圾原文照样上屏。
-      final idx = service.indexOf('if (result.isFinal && _isTooShortFinal(text))');
+      final idx = service.indexOf('if (result.isFinal && _isUnsupportedFinal(text))');
       expect(idx, greaterThan(0), reason: '找不到定稿门槛的早退分支');
       final after = service.substring(idx);
       final branchEnd = after.indexOf('_discardNoiseSentence();');
@@ -166,7 +163,7 @@ void main() {
       );
     });
 
-    test('空文本 / 1~2 字符定稿 / 非三语种文字都判为噪声，正常句放行', () {
+    test('非三语种文字才判为噪声；1~2 字符短句必须放行（v0.28.8）', () {
       // 纯状态口径复算（与源码里的判据同一条公式）
       bool hasSupported(String text) {
         for (final rune in text.runes) {
@@ -182,28 +179,27 @@ void main() {
         return false;
       }
 
-      bool tooShort(String text) {
+      bool drop(String text) {
         final visible = text.replaceAll(RegExp(r'\s+'), '');
-        if (visible.length < 3) return true;
+        if (visible.isEmpty) return true;
         if (!hasSupported(visible)) return true;
         return false;
       }
 
-      expect(tooShort('うっ'), true, reason: '真机噪声「うっ」（2 字符）必须被丢');
-      expect(tooShort('ภาษๆ'), true, reason: '真机噪声「ภาษๆ」（泰文）必须被丢');
-      expect(tooShort('  '), true, reason: '空白定稿必须被丢');
-      expect(tooShort('好'), true, reason: '单字定稿必须被丢');
-      expect(tooShort('ok'), true, reason: '2 字符英文短句按门槛丢弃（刻意取舍）');
-      expect(tooShort('好嘞'), true, reason: '2 字符中文短句按门槛丢弃（刻意取舍）');
-      expect(tooShort('秘伝の発酵豆腐'), false, reason: '正常句子必须放行');
-      expect(tooShort('Hello there'), false, reason: '正常英文句子必须放行');
-      expect(tooShort('这是一句中文'), false, reason: '正常中文句子必须放行');
-      expect(tooShort('Текст'), true, reason: '俄文等非产品语种全是幻觉，必须丢');
+      expect(drop('ภาษๆ'), true, reason: '真机噪声「ภาษๆ」（泰文）必须被丢');
+      expect(drop('  '), true, reason: '空白定稿必须被丢');
+      expect(drop('Текст'), true, reason: '俄文等非产品语种全是幻觉，必须丢');
+      expect(drop('うっ'), false, reason: '2 字符日文短句必须放行（v0.28.8）');
+      expect(drop('好'), false, reason: '单字中文必须放行');
+      expect(drop('ok'), false, reason: '2 字符英文短句必须放行');
+      expect(drop('好嘞'), false, reason: '2 字符中文短句必须放行');
+      expect(drop('秘伝の発酵豆腐'), false, reason: '正常句子必须放行');
+      expect(drop('Hello there'), false, reason: '正常英文句子必须放行');
+      expect(drop('这是一句中文'), false, reason: '正常中文句子必须放行');
     });
 
-    test('1 字符定稿：已上屏的未定稿噪声条目也要被摘掉（行为断言）', () {
+    test('短句定稿不再被丢弃（行为断言，v0.28.8）', () {
       final service = TranslationService();
-      // 中间态阶段已经上屏（首字就是 1 个假名）
       service.debugSeedSubtitle(
         sourceText: 'うっ',
         translatedText: '说。',
@@ -215,8 +211,32 @@ void main() {
 
       expect(
         service.subtitleBuffer.isEmpty,
+        false,
+        reason: '短句是真实语音，必须保留（v0.28.8 撤销长度门槛）',
+      );
+      expect(
+        service.subtitleBuffer.first.sourceText,
+        'うっ',
+        reason: '短句原文必须保留',
+      );
+      service.dispose();
+    });
+
+    test('非三语种幻觉定稿：已上屏的未定稿条目也要被摘掉（行为断言）', () {
+      final service = TranslationService();
+      service.debugSeedSubtitle(
+        sourceText: 'ภาษๆ',
+        translatedText: '帕拉纳语。',
+        isFinal: false,
+      );
+      expect(service.subtitleBuffer.length, 1);
+
+      service.debugFeedAsr(text: 'ภาษๆ', isFinal: true);
+
+      expect(
+        service.subtitleBuffer.isEmpty,
         true,
-        reason: '噪声定稿必须把那条未定稿的字幕摘掉，否则历史里留着「うっ / 说。」',
+        reason: '非三语种幻觉定稿必须把那条未定稿的字幕摘掉',
       );
       expect(
         service.recentSources.isEmpty,
@@ -262,9 +282,9 @@ void main() {
         reason: '顶部条目还没定稿时要暂存，不能直接丢',
       );
       expect(
-        body.contains('_isTooShortFinal(corrected)'),
+        body.contains('_isUnsupportedFinal(corrected)'),
         true,
-        reason: '离线模型也可能吐极短碎片，校正结果同样要过门槛',
+        reason: '离线模型也可能吐非三语种幻觉，校正结果同样要过门槛',
       );
     });
 
