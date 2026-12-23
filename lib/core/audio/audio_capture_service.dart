@@ -97,6 +97,15 @@ class AudioCaptureService {
   /// 详见文件头「取消 VAD 切段后再喂 ASR」。
   Function(Uint8List)? _onAudioChunk;
 
+  /// 音频流状态回调（v0.28.8）：true = 链路恢复/正常，false = 意外断流
+  ///
+  /// 用途：断流时让上层**把当前半句收尾定稿**并重置识别器状态 ——
+  /// 流式 ASR 靠「句尾静音」触发端点，流一断就永远等不到端点，
+  /// 半句卡在未定稿；恢复后新音频接在旧状态上，解码器把两段不连续的
+  /// 声音当同一句，吐出一截乱码（用户真机反馈的「断了之后后面一小段
+  /// 都在乱翻译」）。
+  void Function(bool connected)? _onStreamStateChanged;
+
 /// 音频流订阅
   StreamSubscription<dynamic>? _audioSubscription;
 
@@ -130,6 +139,33 @@ class AudioCaptureService {
 
   /// 是否正在重连（UI 可展示「重连中」）
   bool _isReconnecting = false;
+
+  /// 静默看门狗（v0.28.8）
+  ///
+  /// ## 为什么「没有事件」也必须被发现
+  ///
+  /// 上面说的两种断流至少还会给 onDone / onError。但真机还有一种更隐蔽的：
+  /// 切后台后 `MediaProjection` 被系统静默回收 / `AudioRecord.read` 卡死，
+  /// **EventChannel 既不报错也不关闭**，只是再也不来 PCM。
+  ///
+  /// 旧实现对此毫无察觉：`_isRecording` 仍为 true，UI 显示「运行中」，
+  /// 但字幕永远停住；用户再切回来时，ASR 里残留着断流前的半句状态，
+  /// 新音频接上去就解出一截乱码（用户真机反馈「断流后后面一小段都在乱译」）。
+  ///
+  /// 这里用「上次收到 PCM 的时刻」做看门狗：超过 [audioSilenceTimeout]
+  /// 没有数据就当作断流处理（触发收尾 + 重连）。
+  ///
+  /// 注意阈值不能太小：静音时 AudioRecord 仍会持续返回「近零样本」的 PCM，
+  /// 所以「没有 PCM」= 链路真的死了，而不是「没人说话」。
+  static const Duration audioSilenceTimeout = Duration(seconds: 3);
+
+  Timer? _silenceWatchdog;
+
+  /// 上一次收到 PCM 的时刻（watchdog 判据）
+  DateTime? _lastAudioAt;
+
+  /// 看门狗轮询周期
+  static const Duration _watchdogTick = Duration(milliseconds: 500);
 
   /// 最近一次重连错误（UI 可展示）
   String? _lastReconnectError;
@@ -182,6 +218,7 @@ class AudioCaptureService {
     String? tenVadModelPath,
     VadBackend? preferredBackend,
     required Function(Uint8List) onAudioChunk,
+    void Function(bool connected)? onStreamStateChanged,
   }) async {
     // 先把旧配置存下来：判断“要不要重启 VAD”时要比对新旧后端参数
     final previous = _config;
@@ -191,6 +228,7 @@ class AudioCaptureService {
       preferredBackend: preferredBackend ?? config?.preferredBackend,
     );
     _onAudioChunk = onAudioChunk;
+    _onStreamStateChanged = onStreamStateChanged;
 
     // ---- 关键：VAD 已在跑时，若后端参数变了必须先重启 ----
     //
@@ -278,6 +316,8 @@ class AudioCaptureService {
 
       _isRecording = true;
       _vad.reset();
+      _lastAudioAt = DateTime.now();
+      _startSilenceWatchdog();
 
       // 3) 监听 PCM 数据流
       _audioSubscription?.cancel();
@@ -336,11 +376,15 @@ class AudioCaptureService {
       _isReconnecting = false;
       _lastReconnectError = null;
       log('[AudioCapture] 音频链路已恢复', name: 'AudioCapture');
+      // v0.28.8：通知上层「流回来了」——它据此清掉断流时留下的句起点，
+      // 并恢复接收新句子（断流期间到达的半截文本已被丢弃）。
+      _onStreamStateChanged?.call(true);
     }
     final Uint8List? pcm = data is Uint8List
         ? data
         : (data is List<int> ? Uint8List.fromList(data) : null);
     if (pcm == null || pcm.isEmpty) return;
+    _lastAudioAt = DateTime.now();
 
     // 1) 连续喂 ASR：这就是 v0.8.0 的核心改动 —— 不切分、不丢静音
     _onAudioChunk?.call(pcm);
@@ -375,6 +419,9 @@ class AudioCaptureService {
     _isReconnecting = true;
     _lastReconnectError = reason;
     _reconnectAttempts++;
+    // v0.28.8：通知上层「流断了」——它必须把当前半句收尾定稿并重置
+    // 识别器状态，否则恢复后的新音频会接在旧状态上解出乱码。
+    _onStreamStateChanged?.call(false);
 
     // 指数退避：1s, 2s, 4s, 8s, 15s, 15s...
     //
@@ -451,6 +498,7 @@ class AudioCaptureService {
     _reconnectTimer = null;
     _isReconnecting = false;
     _reconnectAttempts = 0;
+    _stopSilenceWatchdog();
 
     try {
       await _audioSubscription?.cancel();
@@ -483,7 +531,38 @@ class AudioCaptureService {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _isReconnecting = false;
+    _stopSilenceWatchdog();
     await _vad.dispose();
     _onAudioChunk = null;
+    _onStreamStateChanged = null;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 静默看门狗（v0.28.8）
+  // ---------------------------------------------------------------------------
+
+  void _startSilenceWatchdog() {
+    _silenceWatchdog?.cancel();
+    _silenceWatchdog = Timer.periodic(_watchdogTick, (_) {
+      if (!_isRecording) return;
+      final last = _lastAudioAt;
+      if (last == null) return;
+      if (DateTime.now().difference(last) < audioSilenceTimeout) return;
+      // 超过阈值没有任何 PCM：EventChannel 没报错也没关闭，但链路已死。
+      // 当作断流处理：收尾当前句 + 走重连流程。
+      log(
+        '[AudioCapture] 超过 ${audioSilenceTimeout.inSeconds}s 没有 PCM，'
+        '判定为静默断流',
+        name: 'AudioCapture',
+      );
+      _lastAudioAt = DateTime.now(); // 防止每个 tick 都触发
+      _onStreamBroken('音频流静默超时');
+    });
+  }
+
+  void _stopSilenceWatchdog() {
+    _silenceWatchdog?.cancel();
+    _silenceWatchdog = null;
+    _lastAudioAt = null;
   }
 }

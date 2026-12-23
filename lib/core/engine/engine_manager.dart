@@ -247,6 +247,20 @@ class EngineManager {
     }
   }
 
+  /// 结束当前这一句（音频流中断时调用，v0.28.8）
+  ///
+  /// 把「已经收到的半句」当句子收尾：流式识别器靠句尾静音触发端点，
+  /// 流一断就永远等不到端点；恢复后的新音频接在旧状态上会解出乱码。
+  Future<void> flushASRUtterance() async {
+    final asr = _currentASR;
+    if (asr == null || !asr.isRunning) return;
+    try {
+      await asr.flushUtterance();
+    } catch (e) {
+      log('flushASRUtterance failed: $e', name: 'EngineManager');
+    }
+  }
+
   /// 推送音频到当前 ASR 引擎
   Future<void> pushAudioToASR(List<int> audioData) async {
     if (_currentASR != null && _currentASR!.isRunning) {

@@ -170,6 +170,11 @@ class MockASR implements ASREngine {
   }
 
   @override
+  Future<void> flushUtterance() async {
+    // Mock 引擎没有音频状态机，无需收尾
+  }
+
+  @override
   Future<void> switchLanguage(String language) async {
     if (!supportedLanguages.contains(language)) {
       throw ArgumentError('Unsupported language: $language');

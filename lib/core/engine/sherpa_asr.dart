@@ -145,9 +145,23 @@ class SherpaASREngine implements ASREngine {
     }
 
     // 2) 起 isolate 并等待 ready
-    final ready = await _spawnWorker(
-      numThreads: (config['numThreads'] as num?)?.toInt() ?? 2,
-    );
+    //
+    // v0.28.9：支持请求 NPU（NNAPI）。请求了非 CPU 后端而加载失败时，
+    // **自动回退 CPU 重试一次** —— 不能因为一个实验性后端让用户失去识别。
+    final wantProvider = (config['asrProvider'] as String?) ?? 'cpu';
+    final threads = (config['numThreads'] as num?)?.toInt() ?? 2;
+    var ready = await _spawnWorker(numThreads: threads, provider: wantProvider);
+    if (!ready && wantProvider != 'cpu') {
+      log(
+        '[SherpaASR] provider=$wantProvider 加载失败（${_lastError ?? '未知原因'}），'
+        '回退 CPU 重试',
+        name: 'SherpaASR',
+      );
+      await _teardown();
+      _modelReady = false;
+      _lastError = null;
+      ready = await _spawnWorker(numThreads: threads, provider: 'cpu');
+    }
     if (!ready) {
       throw StateError(_lastError ?? 'Sherpa-ONNX 模型加载失败');
     }
@@ -200,6 +214,7 @@ class SherpaASREngine implements ASREngine {
                   'joiner': _joinerPath,
                   'tokens': _tokensPath,
                   'numThreads': numThreads,
+                  'provider': provider,
                 });
               }
               break;
@@ -350,6 +365,24 @@ class SherpaASREngine implements ASREngine {
     } catch (e) {
       _lastError = '推送音频失败: $e';
       log('[SherpaASR] pushAudio 失败: $e', name: 'SherpaASR');
+    }
+  }
+
+  /// 结束当前这一句并重建识别流（音频流中断时调用，v0.28.8）
+  ///
+  /// worker 的 `flush` 会把缓冲里的特征解完、以 isFinal 上报当前句，
+  /// 然后 `_resetStream()` 换一条干净的 stream —— 正是「断流后不再
+  /// 把两段不连续的声音当同一句」所需要的。
+  @override
+  Future<void> flushUtterance() async {
+    if (!isRunning) return;
+    final port = _workerPort;
+    if (port == null) return;
+    try {
+      port.send({'type': 'flush'});
+      log('[SherpaASR] 音频中断：已请求收尾当前句并重建识别流', name: 'SherpaASR');
+    } catch (e) {
+      log('[SherpaASR] flushUtterance 失败: $e', name: 'SherpaASR');
     }
   }
 

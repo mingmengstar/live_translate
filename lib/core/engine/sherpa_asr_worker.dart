@@ -187,7 +187,7 @@ class _AsrSender {
         // 本项目下载的是 zipformer（transducer）结构
         modelType: 'zipformer2',
         numThreads: numThreads,
-        provider: 'cpu',
+        provider: provider,
         debug: false,
       );
 
@@ -239,7 +239,7 @@ class _AsrSender {
       out.send({
         'type': 'ready',
         'ok': true,
-        'note': 'Sherpa-ONNX zipformer 已加载 (threads=$numThreads)',
+        'note': 'Sherpa-ONNX zipformer 已加载 (threads=$numThreads, provider=$provider)',
       });
 
       return _SherpaAsrState._(recognizer, stream);
