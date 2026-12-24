@@ -2833,7 +2833,7 @@ class TranslationService extends ChangeNotifier {
     // 于是译文往前跑、原文被这一份旧值钉在原地，就是真机截图那个错位。
     _pairBindSession();
     _pairTranslatedText = partial;
-    _scheduleDebouncedUpdate(isFinal: false, scope: 'mt', replaceLast: true);
+    _scheduleDebouncedUpdate(isFinal: false, scope: 'mt', replaceLast: false);
   }
 
   /// 定稿一句：归入前文上下文 + 清空本句状态
