@@ -50,12 +50,12 @@ void main() {
       );
     });
 
-    test('卡片上限必须是 1（多卡堆叠会把最新卡片挤出 620dp 窗口）', () {
+    test('卡片上限必须是 2（保留前后两句，避免闪跳）', () {
       expect(
-        overlaySrc.contains('static const int _kMaxCards = 1;'),
+        overlaySrc.contains('static const int _kMaxCards = 2;'),
         true,
-        reason: '长对话里 12 张卡片会把高度顶到上限，最新流式卡片被 '
-            'Clip.hardEdge 裁掉 —— 用户看到的就是「第一行永远不动」。',
+        reason: '保留 2 张卡片，新句从底部进入旧句往上挤，避免字幕闪跳；'
+            '1 张卡会导致「一个字闪一下」看不清，12 张卡会把高度顶到上限。',
       );
       expect(
         RegExp(r'_kMaxCards\s*=\s*12').hasMatch(overlaySrc),
