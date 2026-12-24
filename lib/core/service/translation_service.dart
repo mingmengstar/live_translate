@@ -3082,11 +3082,12 @@ class TranslationService extends ChangeNotifier {
       return;
     }
 
-    // 译文流式（scope == 'mt' && !isFinal）：**0ms 即时推送**，首字/逐字不等待
+    // 译文流式（scope == 'mt' && !isFinal）：**200ms 短暂防抖**，把短时间内的
+    // 多个 MT token 合并成一次刷新，避免「一个字一个字跳」的闪跳感。
     // 已有活跃的译文节流定时器 → 只更新待推送值，不重置定时器
     if (_mtDebounceTimer?.isActive ?? false) return;
 
-    _mtDebounceTimer = Timer(const Duration(milliseconds: 0), () {
+    _mtDebounceTimer = Timer(const Duration(milliseconds: 200), () {
       _addSubtitleEntry(
         sourceText: _pendingSourceText,
         translatedText: _pendingTranslatedText,
