@@ -50,12 +50,12 @@ void main() {
       );
     });
 
-    test('卡片上限必须是 2（保留前后两句，避免闪跳）', () {
+    test('卡片上限必须是 1（只显示当前一句，新句直接替换）', () {
       expect(
-        overlaySrc.contains('static const int _kMaxCards = 2;'),
+        overlaySrc.contains('static const int _kMaxCards = 1;'),
         true,
-        reason: '保留 2 张卡片，新句从底部进入旧句往上挤，避免字幕闪跳；'
-            '1 张卡会导致「一个字闪一下」看不清，12 张卡会把高度顶到上限。',
+        reason: '只保留当前一句，新句直接替换旧句，不累积旧卡片；'
+            '避免旧句卡在上面不动。',
       );
       expect(
         RegExp(r'_kMaxCards\s*=\s*12').hasMatch(overlaySrc),
