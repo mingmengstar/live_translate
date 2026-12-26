@@ -270,6 +270,45 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// （同句流式修订时它常保持不变），拿它判「多久没更新」会恒为 0。
   int _lastPushAtMs = 0;
 
+  // ---- v0.29.0：平滑逐字揭示（借鉴 Tomoru subtitle/stream.go）----
+  //
+  // ## 为什么需要它（用户真机反馈）
+  //
+  // 即使主侧把推送节奏调慢了，只要一次推送比上一次多出好几个字，
+  // 屏幕上仍然是「整块蹦出来」的观感。Tomoru 的做法不是改推送，而是
+  // 在**渲染层**把新到的字按速度平滑放出来：
+  //
+  // - 新字用 175ms ease-out 淡入（不是瞬间出现）；
+  // - 文本一次涨很多时，按「追赶速度」在 85ms 内平滑追平
+  //   （backlog pacing），而不是一次性全亮；
+  // - 未定稿的译文略透明（0.78），定稿后恢复不透明 ——
+  //   用户一眼能看出「这行还在变，还没说完」。
+
+  /// 当前原文行已揭示到的 rune 数（null = 尚未初始化）
+  int? _sourceRevealedRunes;
+
+  /// 当前译文行已揭示到的 rune 数（null = 尚未初始化）
+  int? _translatedRevealedRunes;
+
+  /// 上一次揭示推进的时刻（用于算追赶速度）
+  DateTime _lastRevealTick = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 揭示动画的帧驱动定时器（仅在还有字没揭示完时运行）
+  Timer? _revealTimer;
+
+  /// 当前正在揭示的原文 / 译文全文（供 timer 回调读取）
+  String _revealSourceFull = '';
+  String _revealTranslatedFull = '';
+
+  /// 积压文本的追赶时长上限（借鉴 Tomoru catchUpSec = 85ms）
+  static const Duration _kRevealCatchUp = Duration(milliseconds: 85);
+
+  /// 揭示动画的帧间隔（约 60fps）
+  static const Duration _kRevealTick = Duration(milliseconds: 16);
+
+  /// 单帧最多揭示的 rune 数（防止一次放太多显得不连贯）
+  static const int _kRevealMaxPerTick = 3;
+
   @override
   void initState() {
     super.initState();
@@ -298,6 +337,8 @@ class _OverlayScreenState extends State<OverlayScreen>
     _resizeRetryTimer?.cancel();
     _stopProbeTimer?.cancel();
     _idleHideTimer?.cancel();
+    _revealTimer?.cancel();
+    _revealTimer = null;
     super.dispose();
   }
 
@@ -522,6 +563,11 @@ class _OverlayScreenState extends State<OverlayScreen>
           timestamp: timestamp,
         ));
         _streamingCardIndex = _cards.length - 1;
+        // v0.29.0：新句重置揭示进度 —— 否则上一句已揭示的字数会让
+        // 这一句的首字被误判成「已经揭示过」而不做平滑出现。
+        _sourceRevealedRunes = null;
+        _translatedRevealedRunes = null;
+        _stopRevealTimer();
       } else if (_streamingCardIndex != null &&
           _streamingCardIndex! < _cards.length) {
         // 更新最后一张流式卡片
@@ -565,10 +611,132 @@ class _OverlayScreenState extends State<OverlayScreen>
     // 卡片变化后立即触发窗口高度重算
     _scheduleResize();
 
+    // v0.29.0：启动平滑逐字揭示（借鉴 Tomoru subtitle/stream.go）
+    if (_cards.isNotEmpty) {
+      final top = _cards.last;
+      _beginReveal(top.sourceText, top.translatedText, top.isFinal);
+    }
+
     // v0.19.0：每次收到字幕都重置「空闲自动隐藏」倒计时。
     // 流式过程中推送很密，计时器不断被重置，所以不会误清；
     // 只有真正说完（不再有新推送）后才会倒计时到期。
     _armIdleHideTimer();
+  }
+
+  // ---- v0.29.0：平滑逐字揭示控制器（借鉴 Tomoru subtitle/stream.go）----
+
+  /// 开始 / 更新揭示：新到的字按「追赶速度」平滑放出来
+  ///
+  /// 规则（对齐 Tomoru 的 backlog pacing 思路）：
+  /// - 全文变短（换句 / 被改写）→ 直接跳到全文（不倒退动画）；
+  /// - 全文变长 → 已揭示的 rune 数保持不变，由 [_revealTick] 按速度追上新长度；
+  /// - 定稿（isFinal）→ 立即全量揭示（定稿是权威结果，不该再拖）。
+  void _beginReveal(String source, String translated, bool isFinal) {
+    _revealSourceFull = source;
+    _revealTranslatedFull = translated;
+
+    final srcRunes = source.runes.length;
+    final tgtRunes = translated.runes.length;
+
+    // 定稿：立即全量显示
+    if (isFinal) {
+      _sourceRevealedRunes = srcRunes;
+      _translatedRevealedRunes = tgtRunes;
+      _stopRevealTimer();
+      return;
+    }
+
+    // 原文：只增不减（ASR 中间结果会改写前半段，变短时直接跳全量）
+    final prevSrc = _sourceRevealedRunes;
+    if (prevSrc == null) {
+      // 首次：先只揭示首个字（如果本来就有内容），让「首字即出」成立
+      _sourceRevealedRunes = srcRunes > 0 ? 1 : 0;
+    } else if (srcRunes <= prevSrc) {
+      _sourceRevealedRunes = srcRunes;
+    }
+
+    // 译文：只增不减
+    final prevTgt = _translatedRevealedRunes;
+    if (prevTgt == null) {
+      _translatedRevealedRunes = tgtRunes > 0 ? 1 : 0;
+    } else if (tgtRunes <= prevTgt) {
+      _translatedRevealedRunes = tgtRunes;
+    }
+
+    _ensureRevealTimer();
+  }
+
+  /// 启动揭示帧定时器（仅在有未揭示文字时运行）
+  void _ensureRevealTimer() {
+    final srcFull = _revealSourceFull.runes.length;
+    final tgtFull = _revealTranslatedFull.runes.length;
+    final srcShown = _sourceRevealedRunes ?? 0;
+    final tgtShown = _translatedRevealedRunes ?? 0;
+    if (srcShown >= srcFull && tgtShown >= tgtFull) {
+      _stopRevealTimer();
+      return;
+    }
+    if (_revealTimer?.isActive ?? false) return;
+    _lastRevealTick = DateTime.now();
+    _revealTimer = Timer.periodic(_kRevealTick, (_) => _revealTick());
+  }
+
+  void _stopRevealTimer() {
+    _revealTimer?.cancel();
+    _revealTimer = null;
+  }
+
+  /// 每帧推进揭示：按 backlog 大小动态提速，最多 _kRevealMaxPerTick 字
+  void _revealTick() {
+    if (!mounted) {
+      _stopRevealTimer();
+      return;
+    }
+    final now = DateTime.now();
+    final dtMs = now.difference(_lastRevealTick).inMilliseconds;
+    _lastRevealTick = now;
+    if (dtMs <= 0) return;
+
+    final srcFull = _revealSourceFull.runes.length;
+    final tgtFull = _revealTranslatedFull.runes.length;
+    var srcShown = _sourceRevealedRunes ?? 0;
+    var tgtShown = _translatedRevealedRunes ?? 0;
+
+    // 追赶速度：积压越多越快，但单帧不超过 _kRevealMaxPerTick
+    int stepFor(int backlog) {
+      if (backlog <= 0) return 0;
+      // 以 _kRevealCatchUp(85ms) 追平全部积压为目标
+      final catchUpPerTick =
+          (backlog * _kRevealTick.inMilliseconds / _kRevealCatchUp.inMilliseconds)
+              .ceil();
+      final step = catchUpPerTick.clamp(1, _kRevealMaxPerTick).toInt();
+      return step > backlog ? backlog : step;
+    }
+
+    final srcStep = stepFor(srcFull - srcShown);
+    final tgtStep = stepFor(tgtFull - tgtShown);
+    if (srcStep > 0) srcShown += srcStep;
+    if (tgtStep > 0) tgtShown += tgtStep;
+
+    _sourceRevealedRunes = srcShown.clamp(0, srcFull).toInt();
+    _translatedRevealedRunes = tgtShown.clamp(0, tgtFull).toInt();
+
+    setState(() {});
+    _scheduleResize();
+
+    if ((_sourceRevealedRunes ?? 0) >= srcFull &&
+        (_translatedRevealedRunes ?? 0) >= tgtFull) {
+      _stopRevealTimer();
+    }
+  }
+
+  /// 把全文按「已揭示 rune 数」截断成当前应显示的文本
+  String _revealedText(String full, int? revealedRunes) {
+    if (revealedRunes == null) return full;
+    final runes = full.runes.toList(growable: false);
+    if (revealedRunes >= runes.length) return full;
+    if (revealedRunes <= 0) return '';
+    return String.fromCharCodes(runes.take(revealedRunes));
   }
 
   /// 重置空闲隐藏计时器（v0.19.0）
@@ -590,6 +758,12 @@ class _OverlayScreenState extends State<OverlayScreen>
         _pendingTranslated = '';
         _pendingFinal = false;
         _lastPushAtMs = 0;
+        // v0.29.0：揭示状态一并清空（否则下一句会沿用上一句的已揭示字数）
+        _sourceRevealedRunes = null;
+        _translatedRevealedRunes = null;
+        _revealSourceFull = '';
+        _revealTranslatedFull = '';
+        _stopRevealTimer();
       });
       _scheduleResize();
     });
@@ -829,6 +1003,10 @@ class _OverlayScreenState extends State<OverlayScreen>
     return total.clamp(_minWindowHeightDp, _maxWindowHeightDp);
   }
 
+  /// 该卡片是否为当前正在流式更新的最后一张（只有它参与揭示动画）
+  bool _isLastCard(_SentenceCard card) =>
+      _cards.isNotEmpty && identical(_cards.last, card);
+
   /// 计算单张卡片的高度（dp）
   double _computeCardHeightDp(_SentenceCard card, double textWidth, TextScaler scaler) {
     final sourceStyle = TextStyle(
@@ -842,16 +1020,21 @@ class _OverlayScreenState extends State<OverlayScreen>
       fontWeight: FontWeight.w600,
     );
 
+    // v0.29.0：高度按「当前已揭示的文本」算，窗口随揭示平滑长高，
+    // 而不是一次跳到最终高度（否则首字时窗口就弹到满高，看起来像空框）。
+    final shownSource = _isLastCard(card) ? _revealedText(card.sourceText, _sourceRevealedRunes) : card.sourceText;
+    final shownTarget = _isLastCard(card) ? _revealedText(card.translatedText, _translatedRevealedRunes) : card.translatedText;
+
     // 原文行高度
-    final sourceHeight = (_settings.showSource && card.sourceText.isNotEmpty)
-        ? _measure(card.sourceText, sourceStyle, textWidth, _kMaxTextLines, scaler)
+    final sourceHeight = (_settings.showSource && shownSource.isNotEmpty)
+        ? _measure(shownSource, sourceStyle, textWidth, _kMaxTextLines, scaler)
         : 0.0;
 
     // 译文行高度：有译文用实际高度，无译文且非最终且显示译文时预留占位高度
     double targetHeight = 0.0;
     if (_settings.showTarget) {
-      if (card.translatedText.isNotEmpty) {
-        targetHeight = _measure(card.translatedText, targetStyle, textWidth, _kMaxTextLines, scaler);
+      if (shownTarget.isNotEmpty) {
+        targetHeight = _measure(shownTarget, targetStyle, textWidth, _kMaxTextLines, scaler);
       } else if (!card.isFinal && card.isPlaceholder) {
         // 预留占位：按原文行数估算或最少 _kPlaceholderLines 行
         final sourceLines = _estimateLines(card.sourceText, sourceStyle, textWidth, scaler);
@@ -985,6 +1168,12 @@ class _OverlayScreenState extends State<OverlayScreen>
       _pendingTranslated = '';
       _pendingFinal = false;
       _lastPushAtMs = 0;
+      // v0.29.0：揭示状态一并清空
+      _sourceRevealedRunes = null;
+      _translatedRevealedRunes = null;
+      _revealSourceFull = '';
+      _revealTranslatedFull = '';
+      _stopRevealTimer();
     });
     _scheduleResize();
 
@@ -1214,12 +1403,21 @@ class _OverlayScreenState extends State<OverlayScreen>
 
   /// 构建单张句子卡片：原文行 + 译文行（译文为空时渲染等高占位）
   Widget _buildSentenceCard(_SentenceCard card, Color fg) {
-    final showSource = _settings.showSource && card.sourceText.isNotEmpty;
+    final isLast = _isLastCard(card);
+    // v0.29.0：最后一张卡片按揭示进度显示（平滑逐字出现）
+    final shownSource = isLast
+        ? _revealedText(card.sourceText, _sourceRevealedRunes)
+        : card.sourceText;
+    final shownTranslated = isLast
+        ? _revealedText(card.translatedText, _translatedRevealedRunes)
+        : card.translatedText;
+
+    final showSource = _settings.showSource && shownSource.isNotEmpty;
     final showTarget = _settings.showTarget;
 
     final sourceRow = showSource
         ? _buildTextRow(
-            text: card.sourceText,
+            text: shownSource,
             color: fg.withValues(alpha: 0.78),
             icon: Icons.mic_rounded,
             maxLines: _kMaxTextLines,
@@ -1227,12 +1425,17 @@ class _OverlayScreenState extends State<OverlayScreen>
           )
         : null;
 
-    final targetStyleColor = fg;
+    // v0.29.0：未定稿译文略透明（preview 分级，借鉴 Tomoru）
+    //
+    // Tomoru 用 0.55 透明度渲染「还没确认的尾部」。这里整行未定稿用 0.78：
+    // 不挡可读性，但用户一眼能看出「这行还在变，还没说完」；
+    // 定稿后恢复完全不透明。
+    final targetStyleColor = card.isFinal ? fg : fg.withValues(alpha: 0.78);
     final targetRow = showTarget
         ? _buildTextRow(
-            text: card.translatedText.isEmpty && card.isPlaceholder
+            text: shownTranslated.isEmpty && card.isPlaceholder
                 ? '' // 占位时显示空文本，高度由 Text 的 maxLines+strut 维持
-                : card.translatedText,
+                : shownTranslated,
             color: targetStyleColor,
             icon: Icons.translate_rounded,
             maxLines: card.isPlaceholder ? _kPlaceholderLines : _kMaxTextLines,

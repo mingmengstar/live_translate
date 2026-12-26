@@ -175,6 +175,12 @@ class TranslationService extends ChangeNotifier {
   /// 这个只负责配对推送，不参与任何回退判定。
   String _pairTranslatedText = '';
 
+  /// 上次推送给悬浮窗的译文长度（用于非定稿流式推送的最小增量门槛）
+  ///
+  /// 首字必须立即出（弹性撑开窗口），之后不够 2 字符的增量不刷，
+  /// 避免「一个字一个字跳」的闪跳感；定稿不受此限，无条件推送。
+  int _lastPushedTranslatedLength = 0;
+
   /// 配对正文所属会话；`_resetStreamingState` 里递增，防止跨轮串味
   int _pairSessionSeq = -1;
 
@@ -2258,10 +2264,59 @@ class TranslationService extends ChangeNotifier {
 
   /// 中间态抢占的最小间隔（ms）
   ///
-  /// 取值 700ms 的依据：一次 quickPass 的 prefill 典型在 300~600ms，
-  /// 700ms 保证「被抢占的那次至少跑过一轮 prefill」，不会白烧；
-  /// 同时远小于一句话（2~4s），能保证中后段字幕跟得上。
-  static const int _midPreemptMinGapMs = 700;
+  /// v0.29.0（借鉴 Tomoru 草稿节奏）：700 → 1500。
+  ///
+  /// 旧值 700ms 的依据是「一次 quickPass 的 prefill 典型在 300~600ms」，
+  /// 但真机上 1.8B 模型 + 高并发 ASR 时 prefill 常要 1s+，700ms 就 cancel
+  /// 等于每次都在 prefill 阶段打断 → 一条译文都跑不完，屏幕上只剩碎片。
+  ///
+  /// Tomoru 对本地 llama 模型用 1s 的草稿间隔（serialDraftEvery），
+  /// 并明确「草稿不打断定稿翻译」。这里取 1500ms：给一次中间态推理
+  /// 足够跑完一轮 prefill + 若干 decode 的时间，同时仍能让字幕跟上。
+  static const int _midPreemptMinGapMs = 1500;
+
+  /// 草稿翻译（非定稿中间态）的最小发起间隔（ms）
+  ///
+  /// v0.29.0（借鉴 Tomoru live.go 的 draftEvery / serialDraftEvery）：
+  /// 非定稿翻译不再是「ASR 每吐一次就入队」，而是有节奏地发起。
+  ///
+  /// 真机问题：ASR 每 ~300ms 吐一次中间结果，每次都入队翻译 →
+  /// 单飞调度里前一次还没跑完就被覆盖/抢占 → 每次只产出几个字，
+  /// 用户看到的就是「一个字一个字地闪跳，不连贯」。
+  ///
+  /// 500ms 是本地模型下的折中：比 Tomoru 的云端 250ms 保守（手机 CPU
+  /// 比云端慢得多），比本地串行的 1s 激进（保住实时性）。
+  static const int _draftMinGapMs = 500;
+
+  /// 草稿翻译的最少新增字符数（rune 计数）
+  ///
+  /// 借鉴 Tomoru draftStep：中文 2 字、日/韩 3 字、英文 6 字母才触发草稿。
+  /// 这里统一取 2（最保守），保证「首字即出」的实时感不被门槛拖慢。
+  static const int _draftMinNewRunes = 2;
+
+  /// 草稿翻译的最大等待（ms）：超过这个时间即使增量不足也放行
+  ///
+  /// 慢速说话 / 短句时，增量可能长时间凑不够 2 个 rune。没有这道兜底
+  /// 字幕会「卡住不翻」。2s 是用户能感知到「还活着」的上限。
+  static const int _draftMaxWaitMs = 2000;
+
+  /// 上次草稿翻译发起的时刻（ms）
+  int _lastDraftEnqueuedAtMs = 0;
+
+  /// 上次草稿翻译发起时的文本 rune 数（用于算增量）
+  int _lastDraftEnqueuedRunes = 0;
+
+  /// 草稿门槛的兜底定时器（v0.29.0）
+  ///
+  /// ## 为什么必须有
+  ///
+  /// 门槛会**丢弃**那些「增量不足」的 ASR 中间结果。但 ASR 只在文本**变化**时
+  /// 才上报 —— 一旦文本稳定下来（说话人停顿 / 慢速说话），就再也不会来新回调，
+  /// 于是被丢掉的那一版译文永远补不上，字幕卡在旧文本上直到定稿。
+  ///
+  /// 所以丢弃时必须挂一个定时器：到 `_draftMaxWaitMs` 时如果这一句还没定稿，
+  /// 就把当前文本重新送进队列（那时 maxWait 已过，一定能通过门槛）。
+  Timer? _draftGateTimer;
 
   /// 当前这次推理开始的时刻（ms）
   ///
@@ -2290,6 +2345,50 @@ class TranslationService extends ChangeNotifier {
     }
     if (!isFinal && _mtLoopRunning && _runningSourceText == pendingText) {
       return;
+    }
+
+    // ## v0.29.0：草稿翻译节奏门槛（借鉴 Tomoru live.go 的 draftEvery / draftStep）
+    //
+    // 非定稿请求不再「ASR 每吐一次就入队」，而是必须同时满足：
+    //   1) 距上次草稿发起 ≥ _draftMinGapMs（500ms）；
+    //   2) 原文新增 rune 数 ≥ _draftMinNewRunes（2 个）；
+    // 或者距上次发起已超过 _draftMaxWaitMs（2s 兜底，慢速说话也能出译文）。
+    //
+    // 为什么：ASR 每 ~300ms 吐一次中间结果，每次都入队翻译 → 单飞调度里
+    // 前一次还没跑完就被覆盖/抢占 → 每次只产出几个字 → 用户看到的就是
+    // 「一个字一个字地闪跳，不连贯」。有节奏地发起，才能让一次推理真正
+    // 跑完 prefill + 一段 decode，译文是「连贯地长出来」而不是「碎片地蹦」。
+    //
+    // 定稿（isFinal）永远不受此限 —— 它是「这句话说完了」的权威信号。
+    if (!isFinal) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final runes = pendingText.runes.length;
+      final elapsed = nowMs - _lastDraftEnqueuedAtMs;
+      final newRunes = runes - _lastDraftEnqueuedRunes;
+      final enoughNewText = newRunes >= _draftMinNewRunes;
+      final minGapPassed = elapsed >= _draftMinGapMs;
+      final maxWaitPassed = elapsed >= _draftMaxWaitMs;
+      if (!maxWaitPassed && !(enoughNewText && minGapPassed)) {
+        // 被门槛挡住：挂一个兜底定时器，到点把当前文本补送一次。
+        // 不挂的话，文本稳定后不再有 ASR 回调 → 这一版译文永远补不上。
+        _draftGateTimer?.cancel();
+        final remaining = _draftMaxWaitMs - elapsed;
+        _draftGateTimer = Timer(
+          Duration(milliseconds: remaining < 50 ? 50 : remaining),
+          () {
+            _draftGateTimer = null;
+            if (_disposing || !_isServiceRunning) return;
+            if (_sentenceFinalized) return;
+            if (_sentenceSource.isEmpty) return;
+            _enqueueTranslation(isFinal: false);
+          },
+        );
+        return;
+      }
+      _draftGateTimer?.cancel();
+      _draftGateTimer = null;
+      _lastDraftEnqueuedAtMs = nowMs;
+      _lastDraftEnqueuedRunes = runes;
     }
 
     // 性能埋点：记录「入队时队列是否已经忙」。
@@ -2887,6 +2986,13 @@ class TranslationService extends ChangeNotifier {
     // 注意这里**不**动 `_sessionSeq` / `_pairSessionSeq`：仍在同一会话。
     _pairSourceText = '';
     _pairTranslatedText = '';
+    _lastPushedTranslatedLength = 0;
+    // v0.29.0：草稿节奏基准也要清 —— 新句的第一条草稿不能被上一句的
+    // 「刚发过草稿」误判成「还没到间隔」而卡住。
+    _lastDraftEnqueuedAtMs = 0;
+    _lastDraftEnqueuedRunes = 0;
+    _draftGateTimer?.cancel();
+    _draftGateTimer = null;
 
     // v0.28.7：校正结果可能比定稿翻译先回来（离线解码 300~800ms，
     // 定稿翻译 1~2s），那种情况它被暂存在 _pendingCorrection 里等这一刻。
@@ -2973,6 +3079,12 @@ class TranslationService extends ChangeNotifier {
     // 跟着新一轮第一句的译文一起下发 —— 那是比「错位」更严重的串台。
     _pairSourceText = '';
     _pairTranslatedText = '';
+    _lastPushedTranslatedLength = 0;
+    // v0.29.0：草稿节奏基准同样清零（停止后下一轮重新计时）
+    _lastDraftEnqueuedAtMs = 0;
+    _lastDraftEnqueuedRunes = 0;
+    _draftGateTimer?.cancel();
+    _draftGateTimer = null;
     _pairSessionSeq = -1;
     // v0.27.0：启动门槛的时间锚点也要清（停止后下一轮重新计时）
     _serviceStartMs = null;
@@ -3082,8 +3194,18 @@ class TranslationService extends ChangeNotifier {
       return;
     }
 
-    // 译文流式（scope == 'mt' && !isFinal）：**200ms 短暂防抖**，把短时间内的
-    // 多个 MT token 合并成一次刷新，避免「一个字一个字跳」的闪跳感。
+    // 译文流式（scope == 'mt' && !isFinal）：首字必须立即出（弹性撑开窗口），
+    // 之后不够 2 字符的增量不刷，避免「一个字一个字跳」的闪跳感；
+    // 定稿不受此限，无条件推送。
+    final translatedLen = _pairTranslatedText.length;
+    final isFirstPush = _lastPushedTranslatedLength == 0;
+    if (!isFirstPush &&
+        translatedLen - _lastPushedTranslatedLength < 2) {
+      // 增量不足，暂不推送：等下一次更大的增量再进来重新判断；
+      // 定稿时会无条件推送最终完整译文。
+      return;
+    }
+
     // 已有活跃的译文节流定时器 → 只更新待推送值，不重置定时器
     if (_mtDebounceTimer?.isActive ?? false) return;
 
@@ -3095,6 +3217,8 @@ class TranslationService extends ChangeNotifier {
       );
       _sendToOverlay();
       notifyListeners();
+      // 用**实际推出去的那份**长度记账（定时器期间可能又来了更长的一版）
+      _lastPushedTranslatedLength = _pendingTranslatedText.length;
     });
 
     // 兼容保留：通用 100ms 节流（防崩红线，勿调低）
@@ -3472,6 +3596,8 @@ class TranslationService extends ChangeNotifier {
     _disposing = true;
     _debounceTimer?.cancel();
     _mtDebounceTimer?.cancel();
+    _draftGateTimer?.cancel();
+    _draftGateTimer = null;
     _healthCheckTimer?.cancel();
     _healthCheckTimer = null;
     _overlayCommandSub?.cancel();
