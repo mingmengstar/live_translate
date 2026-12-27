@@ -301,7 +301,7 @@ class _LoadingScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            const Text(
+            Text(
               '实时翻译',
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurface,
@@ -360,7 +360,7 @@ class _ErrorScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 24),
-              const Text(
+              Text(
                 '初始化失败',
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.onSurface,

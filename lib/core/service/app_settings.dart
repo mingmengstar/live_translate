@@ -29,6 +29,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/engine/mt_acceleration_backend.dart';
+import 'package:live_translate/core/theme/app_theme.dart'
+    show AppThemeMode, MonetPalette;
 import 'package:live_translate/core/i18n/language_registry.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/model/model_mirror.dart';

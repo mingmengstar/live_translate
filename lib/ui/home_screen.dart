@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:live_translate/core/model/download_manager.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/ui/download_manager_screen.dart';
 import 'package:live_translate/ui/main_screen.dart';
 import 'package:live_translate/ui/model_import_screen.dart';
 import 'package:live_translate/ui/theme_screen.dart';
