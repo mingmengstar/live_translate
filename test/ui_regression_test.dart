@@ -38,13 +38,20 @@ void main() {
       // 同一套浮层面板（收起显示当前值，点一下向下浮出）。
       expect(find.byType(DropdownButton<String>), findsNothing);
 
-      for (final id in ['lang-asr', 'lang-mt-source', 'lang-mt-target']) {
+      // v0.33.0：语言设置只保留「识别语言」与「目标语言」两项，
+      // 「源语言 (MT)」选择器已删除（始终应与识别语言一致）。
+      for (final id in ['lang-asr', 'lang-mt-target']) {
         expect(
           find.byKey(ValueKey('engine-menu-$id')),
           findsOneWidget,
           reason: '缺少语言选择器入口 $id',
         );
       }
+      expect(
+        find.byKey(const ValueKey('engine-menu-lang-mt-source')),
+        findsNothing,
+        reason: 'v0.33.0 已删除「源语言 (MT)」选择器',
+      );
 
       // 展开识别语言：面板出现、3 个语种全部在面板里
       final menu = find.byKey(const ValueKey('engine-menu-lang-asr'));

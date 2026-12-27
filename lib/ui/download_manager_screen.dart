@@ -19,10 +19,26 @@ import 'package:live_translate/core/model/model_mirror.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
-  const DownloadManagerScreen({super.key});
+  const DownloadManagerScreen({super.key, this.embedInTab = false});
+
+  /// v0.33.0：作为「下载」Tab 嵌入时，隐藏 AppBar 的返回按钮。
+  final bool embedInTab;
 
   @override
   State<DownloadManagerScreen> createState() => _DownloadManagerScreenState();
+}
+
+/// 下载 Tab（v0.33.0）
+///
+/// 底部导航的「下载」页。第一版先照搬 `DownloadManagerScreen`
+/// 的内容（后续用户会再改版），所以这里直接内嵌它。
+class DownloadTab extends StatelessWidget {
+  const DownloadTab({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const DownloadManagerScreen(embedInTab: true);
+  }
 }
 
 class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
@@ -53,10 +69,11 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF1E1E1E),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         elevation: 0,
+        automaticallyImplyLeading: !widget.embedInTab,
         title: const Text('下载管理'),
         actions: [
           ListenableBuilder(
@@ -136,7 +153,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: accent.withValues(alpha: 0.3)),
       ),
@@ -183,7 +200,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white10),
       ),
@@ -235,7 +252,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                         DownloadManager.instance.setMaxConcurrent(n),
                     selectedColor:
                         Colors.lightBlueAccent.withValues(alpha: 0.3),
-                    backgroundColor: const Color(0xFF2A2A2A),
+                    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                     side: BorderSide(
                       color: selected ? Colors.lightBlueAccent : Colors.white10,
                     ),
@@ -259,7 +276,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white10),
       ),
@@ -303,7 +320,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                 selected: selected,
                 onSelected: (_) => _setMirror(m.$1),
                 selectedColor: Colors.teal.withValues(alpha: 0.35),
-                backgroundColor: const Color(0xFF2A2A2A),
+                backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                 side: BorderSide(
                   color: selected ? Colors.tealAccent : Colors.white10,
                 ),
@@ -324,7 +341,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white10),
       ),
@@ -370,7 +387,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: accent.withValues(alpha: 0.28)),
       ),
@@ -413,7 +430,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
             child: LinearProgressIndicator(
               value: task.fraction,
               minHeight: 6,
-              backgroundColor: const Color(0xFF2A2A2A),
+              backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
               valueColor: AlwaysStoppedAnimation<Color>(accent),
             ),
           ),

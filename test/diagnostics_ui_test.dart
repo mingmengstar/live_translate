@@ -242,8 +242,8 @@ void main() {
     });
   });
 
-  group('主界面必须真的显示两张诊断卡', () {
-    testWidgets('MainScreen 渲染「悬浮窗诊断」与「性能诊断（实测）」',
+  group('v0.33.0：主界面诊断卡已移除（改由设置/下载页承载）', () {
+    testWidgets('MainScreen 不再渲染「悬浮窗诊断」与「性能诊断（实测）」',
         (WidgetTester tester) async {
       final service = TranslationService();
       await tester.pumpWidget(
@@ -253,28 +253,26 @@ void main() {
         ),
       );
       await tester.pump();
-
-      // 卡片在首屏之外，ListView 懒加载 —— 必须先滚动
-      await tester.drag(find.byType(SingleChildScrollView).first,
-          const Offset(0, -700));
       await tester.pumpAndSettle();
 
+      // v0.33.0 用户明确要求：原来的悬浮窗诊断、性能诊断都从界面上去掉。
+      // 这里反过来锁住「不要再长回来」——诊断能力仍在代码里
+      // （diagnostics 相关 service / 原生接口未删），只是不在主界面呈现。
       expect(
         find.text('悬浮窗诊断'),
-        findsOneWidget,
-        reason: '诊断卡不见了，用户又只能靠 logcat 猜悬浮窗为什么不出',
+        findsNothing,
+        reason: 'v0.33.0 已按要求移除悬浮窗诊断卡',
       );
       expect(
         find.text('性能诊断（实测）'),
-        findsOneWidget,
-        reason: '性能卡不见了，P0-1「先测后改」就没有数据入口',
+        findsNothing,
+        reason: 'v0.33.0 已按要求移除性能诊断卡',
       );
 
       service.dispose();
     });
 
-    testWidgets('诊断卡覆盖全部六项布尔值（未知也要显示）',
-        (WidgetTester tester) async {
+    testWidgets('主界面不显示六项悬浮窗布尔值', (WidgetTester tester) async {
       final service = TranslationService();
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -283,14 +281,9 @@ void main() {
         ),
       );
       await tester.pump();
-
-      await tester.drag(find.byType(SingleChildScrollView).first,
-          const Offset(0, -700));
       await tester.pumpAndSettle();
 
       for (final label in [
-        '权限',
-        '服务',
         'View 创建',
         'View 挂载',
         'WindowManager',
@@ -298,8 +291,8 @@ void main() {
       ]) {
         expect(
           find.text(label),
-          findsAtLeastNWidgets(1),
-          reason: '诊断项「$label」缺失，失败分支就无法定位',
+          findsNothing,
+          reason: '诊断项「$label」不应再出现在主界面',
         );
       }
 

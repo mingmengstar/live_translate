@@ -79,6 +79,16 @@ class AppSettingsStore {
   /// 不会让用户失去识别能力。
   static const String _kAsrNpu = 'app.asr_npu';
 
+  /// 界面主题模式（v0.33.0）
+  ///
+  /// 取值 `AppThemeMode.name`：`system` / `light` / `dark`。
+  static const String _kThemeMode = 'app.theme_mode';
+
+  /// 莫奈配色预设（v0.33.0）
+  ///
+  /// 取值 `MonetPalette.name`。未知值一律退回默认。
+  static const String _kThemePalette = 'app.theme_palette';
+
   /// JSON 快照文件名（存 `ApplicationSupportDirectory` 下）
   static const String kFileName = 'app_settings.json';
 
@@ -138,6 +148,12 @@ class AppSettingsStore {
   /// 默认 CPU 保住已验证的路径，由用户显式开启再试 NPU。
   static const bool defaultAsrNpu = false;
 
+  /// 默认主题模式：跟随系统
+  static const AppThemeMode defaultThemeMode = AppThemeMode.system;
+
+  /// 默认莫奈配色：Material 3 基线蓝紫
+  static const MonetPalette defaultThemePalette = MonetPalette.defaultBlue;
+
   // ---- 内存缓存 ----
   String _asrLanguage = defaultAsrLanguage;
   String _mtSourceLang = defaultMtSourceLang;
@@ -151,6 +167,8 @@ class AppSettingsStore {
   DownloadMirrorMode _downloadMirror = defaultDownloadMirror;
   bool _secondPass = defaultSecondPass;
   bool _asrNpu = defaultAsrNpu;
+  AppThemeMode _themeMode = defaultThemeMode;
+  MonetPalette _themePalette = defaultThemePalette;
   bool _loaded = false;
 
   String get asrLanguage => _asrLanguage;
@@ -177,6 +195,12 @@ class AppSettingsStore {
 
   /// ASR 是否尝试走 NPU（NNAPI）执行后端（v0.28.9）
   bool get asrNpu => _asrNpu;
+
+  /// 界面主题模式（v0.33.0：跟随系统 / 浅色 / 深色）
+  AppThemeMode get themeMode => _themeMode;
+
+  /// 莫奈配色预设（v0.33.0）
+  MonetPalette get themePalette => _themePalette;
 
   /// 是否已从持久化恢复
   bool get isLoaded => _loaded;
@@ -244,6 +268,8 @@ class AppSettingsStore {
         prefs.getString(_kDownloadMirror),
       );
       _secondPass = prefs.getBool(_kSecondPass) ?? defaultSecondPass;
+      _themeMode = _themeModeFromWire(prefs.getString(_kThemeMode));
+      _themePalette = _themePaletteFromWire(prefs.getString(_kThemePalette));
       _loaded = true;
     } catch (_) {
       // 保持默认值，但**不**置 _loaded，下次还能再试一次
@@ -393,6 +419,38 @@ class AppSettingsStore {
     }
   }
 
+  /// 保存界面主题模式（v0.33.0）
+  Future<void> saveThemeMode(AppThemeMode mode) async {
+    _themeMode = mode;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kThemeMode, mode.name);
+    } catch (_) {
+      // 同上：落盘失败只影响下次启动
+    }
+    if (!_snapshot.write(toMap())) {
+      await prepare();
+      _snapshot.write(toMap());
+    }
+  }
+
+  /// 保存莫奈配色预设（v0.33.0）
+  Future<void> saveThemePalette(MonetPalette palette) async {
+    _themePalette = palette;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kThemePalette, palette.name);
+    } catch (_) {
+      // 同上：落盘失败只影响下次启动
+    }
+    if (!_snapshot.write(toMap())) {
+      await prepare();
+      _snapshot.write(toMap());
+    }
+  }
+
   /// 序列化为 JSON 快照
   ///
   /// 字段名沿用 prefs 的短名（不带 `app.` 前缀）：快照文件自己就属于这个 Store，
@@ -410,6 +468,8 @@ class AppSettingsStore {
     'downloadMirror': _downloadMirror.name,
     'secondPass': _secondPass,
     'asrNpu': _asrNpu,
+    'themeMode': _themeMode.name,
+    'themePalette': _themePalette.name,
   };
 
   /// 从快照恢复
@@ -453,6 +513,8 @@ class AppSettingsStore {
     _secondPass = rawSecondPass is bool ? rawSecondPass : defaultSecondPass;
     final rawAsrNpu = raw('asrNpu');
     _asrNpu = rawAsrNpu is bool ? rawAsrNpu : defaultAsrNpu;
+    _themeMode = _themeModeFromWire(asString(raw('themeMode')));
+    _themePalette = _themePaletteFromWire(asString(raw('themePalette')));
   }
 
   /// 启动时调用一次，解析快照目录
@@ -483,6 +545,8 @@ class AppSettingsStore {
     _downloadMirror = defaultDownloadMirror;
     _secondPass = defaultSecondPass;
     _asrNpu = defaultAsrNpu;
+    _themeMode = defaultThemeMode;
+    _themePalette = defaultThemePalette;
     _loaded = false;
     // 快照也要清掉，否则下次 load 会先从 JSON 读回旧值，
     // 「重置」等于没做（测试之间互相污染更难查）。
@@ -564,5 +628,21 @@ class AppSettingsStore {
       if (mode.name == wire) return mode;
     }
     return defaultDownloadMirror;
+  }
+
+  /// 主题模式解析：未知值退回「跟随系统」
+  static AppThemeMode _themeModeFromWire(String? wire) {
+    for (final mode in AppThemeMode.values) {
+      if (mode.name == wire) return mode;
+    }
+    return defaultThemeMode;
+  }
+
+  /// 莫奈配色解析：未知值退回默认蓝紫
+  static MonetPalette _themePaletteFromWire(String? wire) {
+    for (final p in MonetPalette.values) {
+      if (p.name == wire) return p;
+    }
+    return defaultThemePalette;
   }
 }

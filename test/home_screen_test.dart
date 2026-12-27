@@ -13,6 +13,7 @@ import 'package:live_translate/core/engine/mock_mt.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/translation_service.dart';
 import 'package:live_translate/ui/home_screen.dart';
+import 'package:live_translate/ui/main_screen.dart';
 
 class _FailingMT extends MockMT {
   @override
@@ -104,7 +105,14 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      // v0.33.0：翻译 Tab 改用 SingleChildScrollView 包裹（原 ListView 已移除）
+      await tester.drag(
+        find.descendant(
+          of: find.byType(MainScreen),
+          matching: find.byType(Scrollable),
+        ).first,
+        const Offset(0, -600),
+      );
       await tester.pumpAndSettle();
 
       final detailsButton = find.byKey(const ValueKey('view_mt_load_error'));
@@ -133,7 +141,7 @@ void main() {
       service.dispose();
     });
 
-    testWidgets('首页渲染基础元素', (WidgetTester tester) async {
+    testWidgets('首页渲染基础元素（v0.33.0 三 Tab 结构）', (WidgetTester tester) async {
       final service = TranslationService();
 
       await tester.pumpWidget(
@@ -144,22 +152,30 @@ void main() {
       );
       await tester.pump();
 
-      // 首屏可见部分
-      expect(find.text('实时翻译'), findsOneWidget);
-      expect(find.text('模型状态'), findsOneWidget);
+      // 首屏：翻译 Tab。品牌行 + 底部三 Tab 导航
+      expect(find.text('实时翻译'), findsWidgets);
+      for (final tab in ['翻译', '下载', '设置']) {
+        expect(find.text(tab), findsWidgets, reason: '底部导航缺少「$tab」');
+      }
 
-      // 下方内容需滚动后才会被 ListView 懒加载
-      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      // 翻译 Tab 内的组件切换 / 状态 / 语言卡片
+      await tester.drag(
+        find.descendant(
+          of: find.byType(MainScreen),
+          matching: find.byType(Scrollable),
+        ).first,
+        const Offset(0, -600),
+      );
       await tester.pumpAndSettle();
 
-      expect(find.text('引擎状态'), findsOneWidget);
-      expect(find.text('进入翻译控制台'), findsOneWidget);
-      expect(find.text('模型管理与导入'), findsOneWidget);
+      expect(find.text('引擎选择'), findsOneWidget);
+      expect(find.text('服务状态'), findsOneWidget);
+      expect(find.text('语言设置'), findsOneWidget);
 
       service.dispose();
     });
 
-    testWidgets('首页展示 Mock 模式标签', (WidgetTester tester) async {
+    testWidgets('首页未加载引擎时显示「未选择」', (WidgetTester tester) async {
       final service = TranslationService();
 
       await tester.pumpWidget(
@@ -169,10 +185,18 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.drag(
+        find.descendant(
+          of: find.byType(MainScreen),
+          matching: find.byType(Scrollable),
+        ).first,
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
 
-      // v0.5.0：Mock 引擎已从运行时移除，未初始化时显示「未加载」。
-      // 一共三处：右上角徽章 + 「ASR 引擎」行 + 「MT 引擎」行。
-      expect(find.text('未加载'), findsNWidgets(3));
+      // v0.33.0：服务状态卡改为「翻译模型 / ASR 模型」两行，
+      // 未注册引擎时 ASR 显示「未选择」。
+      expect(find.text('未选择'), findsWidgets);
 
       service.dispose();
     });

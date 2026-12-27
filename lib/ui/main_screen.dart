@@ -2,8 +2,6 @@
 /// 深色卡片式设计，包含发光的蓝色播放/停止按钮
 library live_translate.ui.main_screen;
 
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -14,7 +12,12 @@ import 'package:live_translate/core/audio/vad/vad_types.dart';
 import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/overlay/overlay_controller.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/ui/overlay_settings_screen.dart';
+import 'package:live_translate/ui/download_manager_screen.dart';
+import 'package:live_translate/ui/theme_screen.dart';
+import 'package:live_translate/ui/widgets/liquid_bottom_nav.dart';
+import 'package:live_translate/core/theme/app_theme.dart';
 
 /// 检测是否在测试环境中
 bool _isTestEnvironment() {
@@ -43,7 +46,14 @@ const double kDropdownItemHeight = 48.0;
 const double kDropdownMenuMaxHeight = kDropdownItemHeight * 6 + 16;
 
 class MainScreen extends StatefulWidget {
-  const MainScreen({super.key});
+  const MainScreen({super.key, this.embedded = false});
+
+  /// v0.33.0：作为首页「翻译」Tab 的内容嵌入时为 true。
+  ///
+  /// 嵌入模式下不渲染自己的 Scaffold / 底部导航，只输出翻译页内容，
+  /// 由宿主（`HomeScreen`）提供三 Tab 外框。这样引擎选择、服务状态、
+  /// 语言设置这套复杂实现**只有一份**，不会出现两处走偏。
+  final bool embedded;
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -55,6 +65,15 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   late Animation<double> _glowAnimation;
   late Animation<double> _pulseAnimation;
 
+  /// 当前底部导航 Tab（v0.33.0）
+  ///
+  /// 0 = 翻译，1 = 下载，2 = 设置。
+  int _tabIndex = 0;
+
+  /// 设置 Tab 的主题状态（v0.33.0）
+  AppThemeMode _themeMode = AppSettingsStore.defaultThemeMode;
+  MonetPalette _themePalette = AppSettingsStore.defaultThemePalette;
+
   /// 悬浮窗权限是否已授予（null = 还没查出来）
   ///
   /// 为什么在 State 里缓存：`hasPermission()` 走 MethodChannel 是异步的，
@@ -65,6 +84,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _refreshOverlayPermission();
+    _restoreTheme();
 
     // 发光动画控制器 - 只在非测试环境创建动画
     if (!_kIsTestEnvironment) {
@@ -109,6 +129,34 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     super.dispose();
   }
 
+  /// 恢复主题设置（v0.33.0）
+  Future<void> _restoreTheme() async {
+    try {
+      await AppSettingsStore.instance.load();
+      if (!mounted) return;
+      setState(() {
+        _themeMode = AppSettingsStore.instance.themeMode;
+        _themePalette = AppSettingsStore.instance.themePalette;
+      });
+    } catch (e) {
+      debugPrint('[MainScreen] restore theme failed: $e');
+    }
+  }
+
+  /// 切换主题（v0.33.0）
+  ///
+  /// 注意：这里只改本页 State。真正让整棵 `MaterialApp` 换肤要靠
+  /// 根 `main.dart` 的 `_onThemeChanged`，所以设置页同时把事件往上传。
+  void _onThemeChanged(AppThemeMode mode, MonetPalette palette) {
+    setState(() {
+      _themeMode = mode;
+      _themePalette = palette;
+    });
+    AppSettingsStore.instance.saveThemeMode(mode);
+    AppSettingsStore.instance.saveThemePalette(palette);
+    ThemeController.instance.apply(mode, palette);
+  }
+
   /// 查询一次悬浮窗权限并写进 State
   ///
   /// 失败（测试环境 / 通道不可用）时置 false —— 宁可显示「未授权」
@@ -134,62 +182,52 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           }
         }
 
+        // v0.33.0：嵌入模式只输出翻译页内容，外框由宿主（HomeScreen）提供
+        if (widget.embedded) {
+          return _buildTranslateTab(context, service);
+        }
+
         return Scaffold(
-          backgroundColor: const Color(0xFF121212),
+          backgroundColor: Theme.of(context).scaffoldBackgroundColor,
           body: SafeArea(
+            bottom: false,
             child: Column(
               children: [
-                // 顶部状态栏区域
-                _buildHeader(context, service),
-
-                // 主内容区域
                 Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        // 主控制卡片
-                        _buildMainControlCard(context, service),
-
-                        const SizedBox(height: 16),
-
-                        // 状态信息卡片
-                        _buildStatusCard(context, service),
-
-                        const SizedBox(height: 16),
-
-                        // 悬浮窗原生诊断（v0.12.0）：把 OverlayService 的
-                        // 5 条静默失败路径变成屏幕上的布尔值，不再靠 logcat 猜。
-                        _buildOverlayDiagnosticsCard(context, service),
-
-                        const SizedBox(height: 16),
-
-                        // 性能埋点：先测后改，见 translation_perf_stats.dart
-                        _buildPerfCard(service),
-
-                        const SizedBox(height: 16),
-
-                        // NPU 运行监控（v0.22.0）：把「NPU 到底有没有在跑」
-                        // 从一句静态的加载描述，变成带真实推理速度的判定。
-                        _buildNpuMonitorCard(service),
-
-                        const SizedBox(height: 16),
-
-                        // 语言设置卡片
-                        _buildLanguageCard(context, service),
-
-                        const SizedBox(height: 16),
-
-                        // 引擎选择卡片
-                        _buildEngineCard(context, service),
-
-                        const SizedBox(height: 16),
-
-                        // 字幕历史卡片
-                        _buildSubtitleHistoryCard(context, service),
-                      ],
-                    ),
+                  child: IndexedStack(
+                    index: _tabIndex,
+                    children: [
+                      _buildTranslateTab(context, service),
+                      const DownloadTab(),
+                      SettingsTabHost(
+                        themeMode: _themeMode,
+                        palette: _themePalette,
+                        onChanged: _onThemeChanged,
+                      ),
+                    ],
                   ),
+                ),
+                // v0.33.0：液态玻璃悬浮胶囊底栏
+                LiquidBottomNavBar(
+                  items: const [
+                    LiquidNavItem(
+                      icon: Icons.translate_outlined,
+                      activeIcon: Icons.translate_rounded,
+                      label: '翻译',
+                    ),
+                    LiquidNavItem(
+                      icon: Icons.download_outlined,
+                      activeIcon: Icons.download_rounded,
+                      label: '下载',
+                    ),
+                    LiquidNavItem(
+                      icon: Icons.settings_outlined,
+                      activeIcon: Icons.settings_rounded,
+                      label: '设置',
+                    ),
+                  ],
+                  currentIndex: _tabIndex,
+                  onTap: (i) => setState(() => _tabIndex = i),
                 ),
               ],
             ),
@@ -199,18 +237,47 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
+  /// 翻译 Tab（v0.33.0 新版排布）
+  ///
+  /// 自上而下：
+  /// 1. 顶部标题（保留原 header 的状态栏区域）；
+  /// 2. 「左侧预览 + 右侧实时翻译按钮」一行；
+  /// 3. 引擎/组件切换卡片（原「引擎选择」）；
+  /// 4. 服务状态卡片（翻译模型 + ASR/VAD/语言方向/悬浮窗/悬浮窗设置）；
+  /// 5. 语言设置卡片（只保留识别语言 + 目标语言）。
+  ///
+  /// 已按用户要求移除：悬浮窗诊断卡、性能诊断卡、字幕历史卡。
+  Widget _buildTranslateTab(BuildContext context, TranslationService service) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      child: Column(
+        children: [
+          // 嵌入模式下由宿主（HomeScreen）提供品牌行，这里不再重复 header
+          if (!widget.embedded) ...[
+            _buildHeader(context, service),
+            const SizedBox(height: 16),
+          ],
+          _buildHeroRow(context, service),
+          const SizedBox(height: 16),
+          _buildEngineCard(context, service),
+          const SizedBox(height: 16),
+          _buildStatusCard(context, service),
+          const SizedBox(height: 16),
+          _buildLanguageCard(context, service),
+        ],
+      ),
+    );
+  }
+
   /// 顶部头部
   Widget _buildHeader(BuildContext context, TranslationService service) {
+    final colors = appColorsOf(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
-        border: Border(
-          bottom: BorderSide(
-            color: Colors.blue.withValues(alpha: 0.2),
-            width: 1,
-          ),
-        ),
+        color: colors.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.divider),
       ),
       child: Row(
         children: [
@@ -251,10 +318,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   '实时翻译',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: colors.textPrimary,
                     fontSize: 20,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.5,
@@ -262,7 +329,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 ),
                 Text(
                   service.statusMessage,
-                  style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                  style: TextStyle(color: colors.textMuted, fontSize: 12),
                 ),
               ],
             ),
@@ -295,91 +362,70 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// 主控制卡片（大按钮）
-  Widget _buildMainControlCard(
-    BuildContext context,
-    TranslationService service,
-  ) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.blue.withValues(alpha: 0.2), width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.blue.withValues(alpha: 0.05),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
+  /// 首屏主视觉：左侧预览 + 右侧实时翻译按钮（v0.33.0 新版排布）
+  ///
+  /// 用户要求：「实时翻译按钮排在右侧，左边用来放置翻译预览」。
+  /// 因此这里用一行 Row：预览 `Expanded(flex: 3)` 占大头，
+  /// 按钮固定在右侧 96dp 宽的圆形发光按钮。
+  Widget _buildHeroRow(BuildContext context, TranslationService service) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: _buildLivePreview(service)),
+        const SizedBox(width: 14),
+        _buildStartButton(service),
+      ],
+    );
+  }
+
+  /// 右侧「实时翻译」启停按钮（v0.33.0）
+  ///
+  /// 与主控制卡里的旧大按钮同一套交互，只是位置移到右侧、
+  /// 尺寸收窄，避免在小屏上把预览挤没。
+  Widget _buildStartButton(TranslationService service) {
+    final isRunning = service.isServiceRunning;
+    return SizedBox(
+      width: 104,
       child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          // 状态文本
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 300),
-            child: Text(
-              service.isServiceRunning ? '正在监听系统音频...' : '点击开始实时翻译',
-              key: ValueKey(service.isServiceRunning),
-              style: TextStyle(
-                color: service.isServiceRunning
-                    ? Colors.blue[300]
-                    : Colors.grey[400],
-                fontSize: 16,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-
-          const SizedBox(height: 32),
-
-          // 发光播放/停止按钮
           AnimatedBuilder(
             animation: Listenable.merge([_glowAnimation, _pulseAnimation]),
             builder: (context, child) {
-              final isRunning = service.isServiceRunning;
               final glowIntensity = isRunning
                   ? _pulseAnimation.value * _glowAnimation.value
                   : _glowAnimation.value;
               final scale = isRunning ? _pulseAnimation.value : 1.0;
+              final accent = isRunning ? Colors.redAccent : Colors.blue;
 
               return Transform.scale(
                 scale: scale,
                 child: GestureDetector(
+                  key: const ValueKey<String>('start-translate-button'),
                   onTap: () => service.toggleService(),
                   child: Container(
-                    width: 100,
-                    height: 100,
+                    width: 92,
+                    height: 92,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       gradient: RadialGradient(
-                        colors: isRunning
-                            ? [
-                                Colors.redAccent.withValues(alpha: 0.9),
-                                Colors.redAccent.withValues(alpha: 0.6),
-                                Colors.redAccent.withValues(alpha: 0.2),
-                              ]
-                            : [
-                                Colors.blue.withValues(alpha: 0.9),
-                                Colors.blue.withValues(alpha: 0.6),
-                                Colors.blue.withValues(alpha: 0.2),
-                              ],
+                        colors: [
+                          accent.withValues(alpha: 0.92),
+                          accent.withValues(alpha: 0.62),
+                          accent.withValues(alpha: 0.22),
+                        ],
                         stops: const [0.0, 0.5, 1.0],
                       ),
                       boxShadow: [
                         BoxShadow(
-                          color: (isRunning ? Colors.redAccent : Colors.blue)
-                              .withValues(alpha: 0.4 * glowIntensity),
-                          blurRadius: 30 * glowIntensity,
-                          spreadRadius: 5 * glowIntensity,
+                          color: accent.withValues(alpha: 0.42 * glowIntensity),
+                          blurRadius: 28 * glowIntensity,
+                          spreadRadius: 4 * glowIntensity,
                         ),
                         BoxShadow(
-                          color: (isRunning ? Colors.redAccent : Colors.blue)
-                              .withValues(alpha: 0.2 * glowIntensity),
-                          blurRadius: 60 * glowIntensity,
-                          spreadRadius: 15 * glowIntensity,
+                          color: accent.withValues(alpha: 0.22 * glowIntensity),
+                          blurRadius: 52 * glowIntensity,
+                          spreadRadius: 12 * glowIntensity,
                         ),
                       ],
                     ),
@@ -389,10 +435,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         transitionBuilder: (child, animation) {
                           return RotationTransition(
                             turns: animation,
-                            child: ScaleTransition(
-                              scale: animation,
-                              child: child,
-                            ),
+                            child: ScaleTransition(scale: animation, child: child),
                           );
                         },
                         child: Icon(
@@ -401,7 +444,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                               : Icons.play_arrow_rounded,
                           key: ValueKey(isRunning),
                           color: Colors.white,
-                          size: 44,
+                          size: 40,
                         ),
                       ),
                     ),
@@ -410,13 +453,23 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               );
             },
           ),
-
-          const SizedBox(height: 24),
-
-          // 当前识别文本预览
-          if (service.currentPartialText.isNotEmpty ||
-              service.currentTranslatedPartial.isNotEmpty)
-            _buildLivePreview(service),
+          const SizedBox(height: 10),
+          Text(
+            isRunning ? '停止' : '实时翻译',
+            style: TextStyle(
+              color: isRunning ? Colors.redAccent : Colors.blue[300],
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            isRunning ? '正在监听' : '待启动',
+            style: TextStyle(
+              color: appColorsOf(context).textMuted,
+              fontSize: 10,
+            ),
+          ),
         ],
       ),
     );
@@ -424,19 +477,18 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
   /// 实时预览区域
   Widget _buildLivePreview(TranslationService service) {
+    final colors = appColorsOf(context);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF2A2A2A),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: Colors.blue.withValues(alpha: 0.15),
-          width: 1,
-        ),
+        color: colors.cardSunk,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: colors.divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
@@ -515,7 +567,48 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// 状态信息卡片
+  /// 展开 MT 引擎完整加载错误（v0.33.0 从旧首页迁入）
+  ///
+  /// 真机上 MT 初始化失败时 `engineNote` 只给一句概述，完整异常
+  /// （含 native 报错）必须能一键展开 + 复制，否则只能靠 logcat 猜。
+  Future<void> _showMtLoadError(BuildContext context, String error) async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('MT 引擎完整加载错误'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              error,
+              key: const ValueKey('mt_load_error_text'),
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: error));
+              if (!dialogContext.mounted) return;
+              Navigator.of(dialogContext).pop();
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('完整错误已复制')),
+              );
+            },
+            icon: const Icon(Icons.copy_rounded),
+            label: const Text('复制错误'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatusCard(BuildContext context, TranslationService service) {
     return _buildCard(
       title: '服务状态',
@@ -529,13 +622,31 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 ? Colors.greenAccent
                 : Colors.grey,
           ),
+          // v0.33.0：按用户要求把「当前使用的翻译模型」放在最前，
+          // 后面跟 ASR 模型 / VAD 后端等配套项。
           _buildStatusRow(
-            'ASR 引擎',
-            service.engineManager.currentASR?.displayName ?? '未选择',
+            '翻译模型',
+            ModelCatalog.mtSpec(service.mtModelVariant).label,
           ),
+          // MT 加载失败诊断入口（v0.33.0 从旧首页引擎卡迁入）
+          //
+          // 真机上 MT 初始化失败时 `engineNote` 只给一句概述，
+          // 完整异常（含 native 报错）必须能一键展开 + 复制，
+          // 否则用户只能靠 logcat 猜。
+          if (service.mtLoadError != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                key: const ValueKey('view_mt_load_error'),
+                onPressed: () => _showMtLoadError(context, service.mtLoadError!),
+                icon: const Icon(Icons.bug_report_outlined, size: 16),
+                label: const Text('查看完整加载错误',
+                    style: TextStyle(fontSize: 12)),
+              ),
+            ),
           _buildStatusRow(
-            'MT 引擎',
-            service.engineManager.currentMT?.displayName ?? '未选择',
+            'ASR 模型',
+            service.engineManager.currentASR?.displayName ?? '未选择',
           ),
           // VAD 后端：Silero 模型缺失时会自动降级能量 VAD，
           // 用户需要知道「为什么音频切分效果不如预期」。
@@ -796,271 +907,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   // 悬浮窗原生诊断卡（v0.12.0）
   // ---------------------------------------------------------------------------
 
-  /// 显示 `MainActivity.diagnoseOverlay()` 读到的五项真实状态。
-  ///
-  /// ## 为什么必须把它搬到屏幕上
-  ///
-  /// 读插件源码可知，`OverlayService` 的失败路径**全部是静默的**：
-  /// `isRunning=false` + `stopSelf()`，不通知 Dart 侧。没有这张卡片，
-  /// 真机上「窗口没出来」就只能靠 logcat 一条条猜。
-  ///
-  /// ## 每一项的三态语义
-  ///
-  /// `null` 永远是「未知」，**绝不当成 true**：把读不到当已挂载，
-  /// 正是历史 P0 的原始症状（界面写着已显示、屏幕是空的）。
-  Widget _buildOverlayDiagnosticsCard(
-    BuildContext context,
-    TranslationService service,
-  ) {
-    final diag = service.overlayDiagnostics;
-    final conclusion = _overlayDiagnosisConclusion(diag);
-
-    // ⚠️ ok 的判据必须同时看「挂载」与「几何」。
-    //
-    // 真机教训（v0.12.0）：viewAttached=true 就显示绿色「已确证在屏幕上」，
-    // 但用户屏幕上什么都看不见 —— 因为窗口虽然 addView 成功，
-    // 它的坐标 / 尺寸 / alpha 可能让它在可视区之外。
-    // 把这种情况报成「已确证」比不报更糟：它会让排查方向彻底跑偏。
-    final geometry = diag?.geometryLooksVisible;
-    // v0.12.2：几何合法还不够，必须再加上「内容真的画出来了」。
-    // 历史教训（v0.12.0 / v0.12.1 各栽一次）：每当我们以为「到这个判据就够了」，
-    // 真机就会给出一个该判据全过、屏幕依然空的组合。所以这里取最严格合取。
-    final painted = diag?.contentActuallyPainted;
-    final ok =
-        diag?.viewAttached == true && geometry != false && painted != false;
-
-    return _buildCard(
-      title: '悬浮窗诊断',
-      icon: Icons.bug_report_rounded,
-      action: TextButton.icon(
-        onPressed: () async {
-          await service.refreshOverlayDiagnostics();
-          if (!context.mounted) return;
-        },
-        icon: const Icon(Icons.refresh_rounded, size: 15),
-        label: const Text('刷新诊断', style: TextStyle(fontSize: 12)),
-        style: TextButton.styleFrom(
-          foregroundColor: Colors.blue[300],
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          minimumSize: const Size(0, 32),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildSectionHint(
-            '这是原生侧读到的真实状态。服务能否启动、View 是否真的挂到 '
-            'WindowManager 上，只看这里；「未知」不等于「已挂载」。',
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              _buildDiagPill('权限', diag?.permissionGranted),
-              _buildDiagPill('服务', diag?.serviceRunning),
-              _buildDiagPill('View 创建', diag?.viewExists),
-              _buildDiagPill('View 挂载', diag?.viewAttached),
-              _buildDiagPill('WindowManager', diag?.windowManagerPresent),
-              _buildDiagPill('引擎缓存', diag?.engineCached),
-              if (diag?.sdkInt != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    'SDK ${diag!.sdkInt}',
-                    style: TextStyle(color: Colors.grey[400], fontSize: 10),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                ok ? Icons.check_circle_rounded : Icons.info_outline_rounded,
-                size: 14,
-                color: ok ? Colors.greenAccent : Colors.orangeAccent,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  conclusion,
-                  style: TextStyle(
-                    color: ok
-                        ? Colors.greenAccent[200]
-                        : Colors.orangeAccent[200],
-                    fontSize: 11,
-                    height: 1.6,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (diag == null) ...[
-            const SizedBox(height: 4),
-            Text(
-              '提示：诊断通道不可用只代表「读不到」，不是「没显示」。',
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: 10,
-                height: 1.5,
-              ),
-            ),
-          ],
-          // ---- 几何实测（v0.12.1）----
-          //
-          // 六项布尔全 true 却看不见时，唯一能继续定位的就是这几个数：
-          // 窗口的像素尺寸、屏幕坐标、gravity、alpha、窗口 type。
-          if (diag != null && diag.viewAttached == true) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color:
-                    (geometry == false ? Colors.redAccent : Colors.greenAccent)
-                        .withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color:
-                      (geometry == false
-                              ? Colors.redAccent
-                              : Colors.greenAccent)
-                          .withValues(alpha: 0.25),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    geometry == false
-                        ? '⚠️ 几何异常：窗口在，但不在可视区 / 尺寸异常'
-                        : '几何实测（窗口真实像素）',
-                    style: TextStyle(
-                      color: geometry == false
-                          ? Colors.redAccent[200]
-                          : Colors.grey[300],
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  SelectableText(
-                    diag.geometrySummary,
-                    style: TextStyle(
-                      color: Colors.grey[400],
-                      fontSize: 10,
-                      height: 1.6,
-                      fontFamily: 'monospace',
-                    ),
-                  ),
-                  if (diag.screenY != null && diag.screenHeightPx != null) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      '顶部 y=${diag.screenY} / 屏幕高=${diag.screenHeightPx}'
-                      '（y 为负或 ≥ 屏高 = 跑出可视区）',
-                      style: TextStyle(
-                        color: Colors.grey[500],
-                        fontSize: 10,
-                        height: 1.5,
-                      ),
-                    ),
-                  ],
-                  // ---- 渲染像素探针（v0.12.2）----
-                  //
-                  // 这是唯一能区分「窗口不在」和「窗口在但没画东西」的读数。
-                  // 0 个非透明像素 = 窗口空着，屏幕上当然什么都没有。
-                  const SizedBox(height: 6),
-                  SelectableText(
-                    '渲染像素：${diag.renderSummary}',
-                    style: TextStyle(
-                      color: diag.contentActuallyPainted == false
-                          ? Colors.redAccent[200]
-                          : Colors.grey[400],
-                      fontSize: 10,
-                      height: 1.6,
-                      fontFamily: 'monospace',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          // 原始快照：长按可复制，用户直接贴回来即可，
-          // 不需要教他开 logcat / 跑 dumpsys。
-          if (diag != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.04),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: SelectableText(
-                diag.toString(),
-                style: TextStyle(
-                  color: Colors.grey[400],
-                  fontSize: 10,
-                  height: 1.5,
-                  fontFamily: 'monospace',
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  /// 单个诊断布尔值的小胶囊（三态：是 / 否 / 未知）
-  Widget _buildDiagPill(String label, bool? value) {
-    final Color color;
-    final String text;
-    if (value == null) {
-      color = Colors.grey;
-      text = '未知';
-    } else if (value) {
-      color = Colors.greenAccent;
-      text = '是';
-    } else {
-      color = Colors.redAccent;
-      text = '否';
-    }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(label, style: TextStyle(color: Colors.grey[400], fontSize: 10)),
-          const SizedBox(width: 4),
-          Text(
-            text,
-            style: TextStyle(
-              color: color,
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// 按 HANDOVER P0-2 的四行布尔表给出结论
   static String _overlayDiagnosisConclusion(OverlayDiagnostics? d) {
     if (d == null) return '诊断不可用（从未读取到原生状态），请点右上角「刷新诊断」';
@@ -1142,65 +988,13 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   // 性能诊断卡（先测后改，见 HANDOVER P0-1）
   // ---------------------------------------------------------------------------
 
-  Widget _buildPerfCard(TranslationService service) {
-    final p = service.perfStats;
-    final hasData = p.mtCompletedRuns > 0 || p.asrResultCount > 0;
-    return _buildCard(
-      title: '性能诊断（实测）',
-      icon: Icons.speed_rounded,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildSectionHint(
-            '这三组数字是调参的唯一依据：没有实测数据，不改 nCtx / maxTokens / '
-            'nThreads / ASR 端点参数。开始说几句话后这里会自动出数。',
-          ),
-          const SizedBox(height: 10),
-          _buildStatusRow('ASR 推送频率', p.asrSummary),
-          _buildStatusRow('MT 首字延迟', p.firstTokenSummary),
-          _buildStatusRow('MT 总耗时', p.totalSummary),
-          _buildStatusRow('排队等待', p.queueSummary),
-          _buildStatusRow('队列积压', p.backlogSummary),
-          if (!hasData) ...[
-            const SizedBox(height: 4),
-            Text(
-              '还没有数据：点「开始」说几句话，这里会实时刷新。',
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: 10,
-                height: 1.5,
-              ),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: SelectableText(
-              p.oneLine,
-              style: TextStyle(
-                color: Colors.grey[400],
-                fontSize: 10,
-                height: 1.5,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildStatusRow(
     String label,
     String value, {
     Color? valueColor,
     bool isError = false,
   }) {
+    final colors = appColorsOf(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -1208,7 +1002,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           Expanded(
             child: Text(
               label,
-              style: TextStyle(color: Colors.grey[500], fontSize: 14),
+              style: TextStyle(color: colors.textMuted, fontSize: 14),
             ),
           ),
           const SizedBox(width: 12),
@@ -1216,7 +1010,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             child: Text(
               value,
               style: TextStyle(
-                color: valueColor ?? Colors.white,
+                color: valueColor ?? colors.textPrimary,
                 fontSize: 14,
                 fontWeight: FontWeight.w500,
               ),
@@ -1230,11 +1024,11 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// 语言设置卡片
+  /// 语言设置卡片（v0.33.0：只显示「识别语言」和「目标语言」）
   ///
-  /// 三项选择共同决定「听到什么语言 → 翻译成什么语言」：
-  /// 识别语言必须等于实际说话的语言，源语言应与识别语言保持一致，
-  /// 否则会把已经识别对的文本按错误语种再翻译一遍。
+  /// 用户明确要求只保留两项：识别语言 + 要翻译的目标语言。
+  /// 旧版里的「源语言 (MT)」一项已删除 —— 它与识别语言在正常使用中
+  /// 始终应一致，单独给一个选择器只会造成「中文再翻中文」类误配。
   Widget _buildLanguageCard(BuildContext context, TranslationService service) {
     return _buildCard(
       title: '语言设置',
@@ -1258,23 +1052,20 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 '选错会直接导致识别结果是乱码或无输出。',
             value: service.asrLanguage,
             excludeCode: null,
-            onChanged: (value) => service.setASRLanguage(value),
-          ),
-
-          const Divider(color: Colors.white10, height: 24),
-
-          // MT 源语言
-          _buildLanguageSetting(
-            keyId: 'lang-mt-source',
-            service: service,
-            label: '源语言 (MT)',
-            hint:
-                '告诉翻译引擎：它拿到的文本原本是什么语言。'
-                '通常应与上面的识别语言保持一致，不一致会造成「中文再翻成中文」。',
-            value: service.mtSourceLang,
-            excludeCode: service.mtTargetLang,
-            onChanged: (value) =>
-                service.setMTLanguagePair(value, service.mtTargetLang),
+            // v0.33.0：源语言选择器已删除，但 MT 源语言必须跟着识别语言走。
+            //
+            // 不同步会留下一个「隐形的错配」：用户把识别语言从 en 改成 ja，
+            // MT 源语言仍是 en，于是把日语文本按英语翻译 —— 表现为整句乱译，
+            // 而界面上看不出任何异常（旧版靠用户自己再改一次源语言来兜）。
+            onChanged: (value) {
+              service.setASRLanguage(value);
+              // 目标语言与新的识别语言撞车时，先把它挪到别的语种，
+              // 避免出现「源==目标」的无效翻译对。
+              final target = service.mtTargetLang == value
+                  ? (value == 'zh' ? 'en' : 'zh')
+                  : service.mtTargetLang;
+              service.setMTLanguagePair(value, target);
+            },
           ),
 
           const Divider(color: Colors.white10, height: 24),
@@ -1288,6 +1079,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 '告诉翻译引擎：要把文本翻译成哪种语言。'
                 '字幕与悬浮窗显示的就是这个语言的结果。',
             value: service.mtTargetLang,
+            // 排除当前源语言：源==目标会让 MT 做「中文翻成中文」的无效计算
             excludeCode: service.mtSourceLang,
             onChanged: (value) =>
                 service.setMTLanguagePair(service.mtSourceLang, value),
@@ -1299,16 +1091,17 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
   /// 卡片内的灰色说明文字（用于解释每个选择器的作用）
   Widget _buildSectionHint(String text) {
+    final colors = appColorsOf(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.info_outline_rounded, size: 14, color: Colors.grey[600]),
+        Icon(Icons.info_outline_rounded, size: 14, color: colors.textMuted),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
             text,
             style: TextStyle(
-              color: Colors.grey[600],
+              color: colors.textMuted,
               fontSize: 11,
               height: 1.6,
             ),
@@ -1590,7 +1383,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           return Container(
             key: panelKey,
             decoration: BoxDecoration(
-              color: const Color(0xFF232323),
+              // v0.33.0：面板底色跟随主题（原来写死深色，浅色模式下刺眼）
+              color: appColorsOf(anchorContext).cardSunk,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: accent.withValues(alpha: 0.35),
@@ -1598,7 +1392,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               ),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.45),
+                  color: Colors.black.withValues(alpha: 0.25),
                   blurRadius: 24,
                   offset: const Offset(0, 8),
                 ),
@@ -1613,8 +1407,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(14),
                 child: DefaultTextStyle(
-                  style: const TextStyle(
-                    color: Color(0xFFE6E6E6),
+                  style: TextStyle(
+                    color: appColorsOf(anchorContext).textPrimary,
                     fontSize: 13,
                     decoration: TextDecoration.none,
                   ),
@@ -1682,7 +1476,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           Text(
             hint,
             style: TextStyle(
-              color: Colors.grey[600],
+              color: appColorsOf(context).textMuted,
               fontSize: 11,
               height: 1.5,
             ),
@@ -1704,7 +1498,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: const Color(0xFF2A2A2A),
+                color: appColorsOf(context).cardSunk,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: accent.withValues(alpha: 0.35),
@@ -1716,8 +1510,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   Expanded(
                     child: Text(
                       currentText,
-                      style: const TextStyle(
-                        color: Colors.white,
+                      style: TextStyle(
+                        color: appColorsOf(context).textPrimary,
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1777,10 +1571,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         title,
                         style: TextStyle(
                           color: disabled
-                              ? Colors.grey[700]
+                              ? appColorsOf(context).textMuted.withValues(
+                                  alpha: 0.5,
+                                )
                               : (selected
                                     ? accent.withValues(alpha: 0.95)
-                                    : Colors.grey[200]),
+                                    : appColorsOf(context).textPrimary),
                           fontSize: 13,
                           fontWeight: selected
                               ? FontWeight.w600
@@ -1792,7 +1588,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         Text(
                           subtitle,
                           style: TextStyle(
-                            color: Colors.grey[600],
+                            color: appColorsOf(context).textMuted,
                             fontSize: 11,
                             height: 1.4,
                           ),
@@ -1807,7 +1603,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   Icon(
                     Icons.lock_outline_rounded,
                     size: 14,
-                    color: Colors.grey[700],
+                    color: appColorsOf(context).textMuted.withValues(
+                      alpha: 0.5,
+                    ),
                   ),
               ],
             ),
@@ -2022,344 +1820,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// 字幕历史卡片
-  Widget _buildSubtitleHistoryCard(
-    BuildContext context,
-    TranslationService service,
-  ) {
-    return _buildCard(
-      title: '字幕历史 (${service.subtitleBuffer.length})',
-      icon: Icons.history_rounded,
-      action: service.subtitleBuffer.isNotEmpty
-          ? TextButton.icon(
-              onPressed: () => service.clearSubtitles(),
-              icon: const Icon(Icons.clear_all_rounded, size: 16),
-              label: const Text('清空'),
-              style: TextButton.styleFrom(
-                foregroundColor: Colors.grey[500],
-                textStyle: const TextStyle(fontSize: 12),
-              ),
-            )
-          : null,
-      child: service.subtitleBuffer.isEmpty
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 32),
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.subtitles_rounded,
-                      size: 48,
-                      color: Colors.grey[800],
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      '暂无字幕记录',
-                      style: TextStyle(color: Colors.grey[600], fontSize: 14),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '开始服务后将显示实时翻译结果',
-                      style: TextStyle(color: Colors.grey[700], fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            )
-          : ListView.separated(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: service.subtitleBuffer.length.clamp(0, 20),
-              separatorBuilder: (_, _) =>
-                  const Divider(color: Colors.white10, height: 1),
-              itemBuilder: (context, index) {
-                final entry = service.subtitleBuffer[index];
-                // v0.14.0：会话分隔。历史上「停止→开始」会清空整个缓冲区，
-                // 用户抱怨历史丢了；现在保留历史，用一条分隔线标出「新会话」，
-                // 否则两轮的字幕会被当成同一段连续对话来读。
-                // 缓冲区是倒序（index 0 最新），所以「上一条」是 index+1。
-                final prev = index + 1 < service.subtitleBuffer.length
-                    ? service.subtitleBuffer[index + 1]
-                    : null;
-                final newSession =
-                    prev != null && prev.sessionSeq != entry.sessionSeq;
-                final tile = _buildSubtitleTile(entry);
-                // 缓冲区倒序渲染（index 0 最新、在最上面），所以分隔线要画在
-                // 「新会话第一条」的**上方**，否则线会落到旧会话那一段里去。
-                if (!newSession) return tile;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Divider(
-                              color: Colors.orangeAccent.withValues(
-                                alpha: 0.35,
-                              ),
-                              height: 1,
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: Text(
-                              '新会话',
-                              style: TextStyle(
-                                color: Colors.orangeAccent.withValues(
-                                  alpha: 0.8,
-                                ),
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Divider(
-                              color: Colors.orangeAccent.withValues(
-                                alpha: 0.35,
-                              ),
-                              height: 1,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    tile,
-                  ],
-                );
-              },
-            ),
-    );
-  }
-
-  Widget _buildSubtitleTile(SubtitleEntry entry) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: entry.isFinal
-                      ? Colors.green.withValues(alpha: 0.2)
-                      : Colors.orange.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  '${entry.sourceLang}→${entry.targetLang}',
-                  style: TextStyle(
-                    color: entry.isFinal
-                        ? Colors.greenAccent
-                        : Colors.orangeAccent,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '${entry.timestamp.hour.toString().padLeft(2, '0')}:${entry.timestamp.minute.toString().padLeft(2, '0')}:${entry.timestamp.second.toString().padLeft(2, '0')}',
-                style: TextStyle(color: Colors.grey[500], fontSize: 11),
-              ),
-              if (!entry.isFinal) ...[
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(
-                      Colors.orangeAccent,
-                    ),
-                  ),
-                ),
-              ],
-              const Spacer(),
-              // v0.24.0：能复制译文。长按条目也行，但图标更显眼——
-              // 用户要的是「把这句译文贴到别处」，不是整段导出来再找。
-              _CopySubtitleButton(text: entry.translatedText),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            entry.sourceText,
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.85),
-              fontSize: 13,
-              height: 1.4,
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            entry.translatedText,
-            style: TextStyle(
-              color: Colors.blue[200],
-              fontSize: 13,
-              height: 1.4,
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// NPU 运行监控卡片（v0.22.0）
-  ///
-  /// ## 为什么需要这张卡片
-  ///
-  /// 用户原话：「给 NPU 是否有正常驱动模型做一个检测，就类似于监控那种，
-  /// 因为我不知道它是否有正常运行，因为这个设置里面，它如果不运行，
-  /// 它是直接回退到 CPU 的，那我也不确定他到底行不行」。
-  ///
-  /// 旧的「翻译计算后端」区域只显示一句 `当前加载：Hexagon NPU（已请求卸载；
-  /// 算子分配由运行时决定）`。这句话**只说明权重被分配给了 HTP 设备**，
-  /// 不说明算子真的在 NPU 上跑 —— ggml-backend 会把 HTP 不支持的算子
-  /// 静默回落到 CPU，而这一过程 Dart 侧完全不可见。
-  ///
-  /// 这张卡片给出三样东西：
-  /// 1. **结论**（运行中 / 疑似回落 / 已回退 / 未启用），一眼看懂；
-  /// 2. **真实数字**（decode token/s 与采样次数），可以自己核对；
-  /// 3. **回退原因**（若加载阶段就失败），指出具体卡在哪一步。
-  ///
-  /// ## 判定口径的诚实性
-  ///
-  /// `token/s` 不是原生 perf 计数器（`llama_cpp_dart` 的 isolate 协议没有透出
-  /// `llama_perf_context`），而是用「`DoneEvent.generatedCount` ÷ 首 token 后的
-  /// 墙钟时间」算出来的。它对「NPU 是否生效」足够灵敏（真机 CPU 与 NPU
-  /// 的 decode 速度差 1.3~2 倍），但**不是**精确的硬件计数器，所以文案里
-  /// 一律用「疑似」而不是「确认」。
-  Widget _buildNpuMonitorCard(TranslationService service) {
-    final status = service.mtNpuStatus;
-    final tps = service.mtTokensPerSecond;
-    final samples = service.mtInferenceCount;
-    final fallbackReason = service.mtComputeFallbackReason;
-
-    final Color accent;
-    final IconData icon;
-    final String conclusion;
-    if (status == null) {
-      accent = Colors.grey;
-      icon = Icons.memory_rounded;
-      conclusion = '翻译引擎未加载，无法判定 NPU 状态。';
-    } else {
-      switch (status) {
-        case MtNpuStatus.notRequested:
-          accent = Colors.blueGrey;
-          icon = Icons.developer_board_rounded;
-          conclusion = '当前为 CPU 模式，NPU 未参与推理。';
-        case MtNpuStatus.active:
-          accent = Colors.greenAccent;
-          icon = Icons.bolt_rounded;
-          conclusion = 'Hexagon NPU 正在驱动翻译模型。';
-        case MtNpuStatus.suspectedFallback:
-          accent = Colors.orangeAccent;
-          icon = Icons.warning_amber_rounded;
-          conclusion = '已请求 NPU，但推理速度接近 CPU 水平 —— '
-              '算子可能已回落到 CPU。';
-        case MtNpuStatus.fallback:
-          accent = Colors.redAccent;
-          icon = Icons.error_outline_rounded;
-          conclusion = 'NPU 加载失败，已自动回退到 CPU。';
-      }
-    }
-
-    return _buildCard(
-      title: 'NPU 运行监控',
-      icon: Icons.memory_rounded,
-      action: TextButton.icon(
-        key: const ValueKey<String>('npu-monitor-refresh'),
-        onPressed: () => setState(() {}),
-        icon: const Icon(Icons.refresh_rounded, size: 15),
-        label: const Text('刷新', style: TextStyle(fontSize: 12)),
-        style: TextButton.styleFrom(
-          foregroundColor: Colors.blue[300],
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          minimumSize: const Size(0, 32),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildSectionHint(
-            '这里的结论来自真实推理速度，而不是「模型被分配到了哪个设备」。'
-            'ggml 调度器会把 NPU 不支持的算子静默回落到 CPU，'
-            '只有速度能反映实际执行设备。',
-          ),
-          const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(icon, size: 18, color: accent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  conclusion,
-                  key: const ValueKey<String>('npu-monitor-conclusion'),
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    height: 1.5,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          _buildStatusRow(
-            '推理速度',
-            tps == null
-                ? '尚无样本（说几句话后自动采样）'
-                : '${tps.toStringAsFixed(1)} token/s · $samples 次采样',
-            valueColor: tps == null ? Colors.grey : accent,
-          ),
-          if (fallbackReason != null) ...[
-            _buildStatusRow(
-              '回退原因',
-              fallbackReason,
-              valueColor: Colors.redAccent,
-              isError: true,
-            ),
-          ],
-          if (status == MtNpuStatus.suspectedFallback) ...[
-            const SizedBox(height: 4),
-            Text(
-              '参考：本机 CPU 约 6~9 token/s，NPU 正常时应达到 9 token/s 以上。'
-              '若持续偏低，可切回 CPU（NPU 回落时反而更慢）。',
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: 10,
-                height: 1.6,
-              ),
-            ),
-          ],
-          if (status == MtNpuStatus.active) ...[
-            const SizedBox(height: 4),
-            Text(
-              '采样口径：首 token 之后的墙钟时间 ÷ 生成 token 数。'
-              '数值会随句子长度与上下文浮动，属正常现象。',
-              style: TextStyle(
-                color: Colors.grey[600],
-                fontSize: 10,
-                height: 1.6,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
   /// 通用卡片构建器
   Widget _buildCard({
     required String title,
@@ -2367,16 +1827,17 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     required Widget child,
     Widget? action,
   }) {
+    final colors = appColorsOf(context);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: colors.card,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: colors.divider),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.2),
+            color: Colors.black.withValues(alpha: 0.12),
             blurRadius: 15,
             offset: const Offset(0, 4),
           ),
@@ -2387,12 +1848,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         children: [
           Row(
             children: [
-              Icon(icon, color: Colors.blue[300], size: 20),
+              Icon(icon, color: colors.primaryGlow, size: 20),
               const SizedBox(width: 10),
               Text(
                 title,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: colors.textPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
                 ),
@@ -2405,75 +1866,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           child,
         ],
       ),
-    );
-  }
-}
-
-/// 字幕条目上的「复制译文」按钮（v0.24.0）
-///
-/// 为什么是独立 StatefulWidget：点完要短暂变成对勾并弹 SnackBar 确认，
-/// 用 `_MainScreenState` 的字段存「刚复制的是哪一句」会牵动整页重建。
-class _CopySubtitleButton extends StatefulWidget {
-  const _CopySubtitleButton({required this.text});
-
-  final String text;
-
-  @override
-  State<_CopySubtitleButton> createState() => _CopySubtitleButtonState();
-}
-
-class _CopySubtitleButtonState extends State<_CopySubtitleButton> {
-  bool _copied = false;
-  Timer? _timer;
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _copy() async {
-    final text = widget.text;
-    if (text.trim().isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('这条还没有译文可复制')));
-      return;
-    }
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('复制失败，请重试')));
-      return;
-    }
-    if (!mounted) return;
-    setState(() => _copied = true);
-    _timer?.cancel();
-    _timer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _copied = false);
-    });
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('译文已复制')));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      onPressed: _copy,
-      icon: Icon(
-        _copied ? Icons.check_rounded : Icons.copy_rounded,
-        size: 16,
-        color: _copied ? Colors.greenAccent : Colors.grey[500],
-      ),
-      tooltip: '复制译文',
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      visualDensity: VisualDensity.compact,
     );
   }
 }

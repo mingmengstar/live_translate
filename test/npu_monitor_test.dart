@@ -156,8 +156,8 @@ void main() {
     });
   });
 
-  group('主界面 NPU 监控卡片', () {
-    testWidgets('卡片存在且带结论文案与刷新入口', (tester) async {
+  group('v0.33.0：主界面 NPU 监控卡片已移除', () {
+    testWidgets('MainScreen 不再渲染「NPU 运行监控」卡片', (tester) async {
       final service = TranslationService();
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -166,22 +166,18 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('NPU 运行监控'), findsOneWidget);
+      await tester.pumpAndSettle();
+
+      // v0.33.0 用户明确要求移除性能/诊断类卡片，NPU 监控卡一起下线。
+      // 数据侧（service.mtNpuStatus / mtNpuStatusLine）与测试保留，
+      // 只是不再摆到主界面。
+      expect(find.text('NPU 运行监控'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('npu-monitor-conclusion')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey<String>('npu-monitor-refresh')),
-        findsOneWidget,
-      );
-      // 未加载引擎时必须是灰色「无法判定」，不能误报成绿色「运行中」
-      final conclusion = tester.widget<Text>(
-        find.byKey(const ValueKey<String>('npu-monitor-conclusion')),
-      );
-      expect(conclusion.data, contains('未加载'));
-      expect(conclusion.style?.color, Colors.grey);
       expect(tester.takeException(), isNull);
+
       await tester.pumpWidget(const SizedBox.shrink());
       await EngineManager().disposeAll();
       service.dispose();

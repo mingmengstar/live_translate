@@ -45,9 +45,11 @@ void main() {
       
       // 验证发光圆形按钮区域存在 (GestureDetector 包裹 Container)
       expect(find.byType(GestureDetector), findsAtLeastNWidgets(1));
-      
+
       // 验证标题存在
-      expect(find.text('实时翻译'), findsOneWidget);
+      // v0.33.0：新布局里「实时翻译」同时出现在标题与右侧启停按钮
+      // 文案上，所以这里不限定唯一。
+      expect(find.text('实时翻译'), findsWidgets);
       
       // 清理
       service.dispose();

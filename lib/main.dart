@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:quick_settings_with_flutter_plugins/quick_settings.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/core/service/app_settings.dart';
+import 'package:live_translate/core/theme/app_theme.dart';
 import 'package:live_translate/core/tile/quick_settings_tile.dart';
 import 'package:live_translate/ui/home_screen.dart';
 // 悬浮窗 UI 所在文件。这个 import 不是「可选的整洁代码」——
@@ -132,13 +134,58 @@ class _LiveTranslateAppState extends State<LiveTranslateApp> {
   late final QuickSettingsTileService _tileService;
   bool _isInitialized = false;
   String? _initError;
+
+  /// 界面主题（v0.33.0）
+  ///
+  /// 放在根 State 而不是 Provider 里：主题变化要重建整个 `MaterialApp`，
+  /// 用 Provider 只能重建子树，`Theme.of` 的底色换不掉。
+  AppThemeMode _themeMode = AppSettingsStore.defaultThemeMode;
+  MonetPalette _palette = AppSettingsStore.defaultThemePalette;
   
   @override
   void initState() {
     super.initState();
     _translationService = TranslationService();
     _tileService = QuickSettingsTileService();
+    ThemeController.instance.addListener(_onThemeBroadcast);
     _initializeApp();
+    _restoreTheme();
+  }
+
+  /// 收到设置页的主题广播 → 重建 `MaterialApp`（v0.33.0）
+  void _onThemeBroadcast() {
+    final v = ThemeController.instance.value;
+    if (!mounted) return;
+    if (v.mode == _themeMode && v.palette == _palette) return;
+    setState(() {
+      _themeMode = v.mode;
+      _palette = v.palette;
+    });
+  }
+
+  /// 恢复上次保存的主题设置（v0.33.0）
+  Future<void> _restoreTheme() async {
+    try {
+      await AppSettingsStore.instance.load();
+      if (!mounted) return;
+      setState(() {
+        _themeMode = AppSettingsStore.instance.themeMode;
+        _palette = AppSettingsStore.instance.themePalette;
+      });
+    } catch (e) {
+      debugPrint('[LiveTranslateApp] restore theme failed: $e');
+    }
+  }
+
+  /// 切换主题并落盘（v0.33.0）
+  void _onThemeChanged(AppThemeMode mode, MonetPalette palette) {
+    setState(() {
+      _themeMode = mode;
+      _palette = palette;
+    });
+    // 落盘失败只影响下次启动，不打断本次切换
+    AppSettingsStore.instance.saveThemeMode(mode);
+    AppSettingsStore.instance.saveThemePalette(palette);
   }
   
   Future<void> _initializeApp() async {
@@ -172,6 +219,7 @@ class _LiveTranslateAppState extends State<LiveTranslateApp> {
   
   @override
   void dispose() {
+    ThemeController.instance.removeListener(_onThemeBroadcast);
     _translationService.dispose();
     _tileService.dispose();
     super.dispose();
@@ -179,12 +227,20 @@ class _LiveTranslateAppState extends State<LiveTranslateApp> {
   
   @override
   Widget build(BuildContext context) {
+    final darkTheme = buildAppTheme(dark: true, palette: _palette);
+    final lightTheme = buildAppTheme(dark: false, palette: _palette);
+    final mode = switch (_themeMode) {
+      AppThemeMode.system => ThemeMode.system,
+      AppThemeMode.light => ThemeMode.light,
+      AppThemeMode.dark => ThemeMode.dark,
+    };
+
     // 初始化期间显示加载界面
     if (!_isInitialized) {
       return MaterialApp(
         debugShowCheckedModeBanner: false,
         title: '实时翻译',
-        theme: _buildDarkTheme(),
+        theme: darkTheme,
         home: const _LoadingScreen(),
       );
     }
@@ -194,7 +250,7 @@ class _LiveTranslateAppState extends State<LiveTranslateApp> {
       return MaterialApp(
         debugShowCheckedModeBanner: false,
         title: '实时翻译',
-        theme: _buildDarkTheme(),
+        theme: darkTheme,
         home: _ErrorScreen(error: _initError!, onRetry: _initializeApp),
       );
     }
@@ -207,75 +263,14 @@ class _LiveTranslateAppState extends State<LiveTranslateApp> {
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
         title: '实时翻译',
-        theme: _buildDarkTheme(),
-        home: const HomeScreen(),
-      ),
-    );
-  }
-  
-  ThemeData _buildDarkTheme() {
-    return ThemeData(
-      brightness: Brightness.dark,
-      useMaterial3: true,
-      colorScheme: const ColorScheme.dark(
-        primary: Color(0xFF00B0FF),
-        secondary: Color(0xFF00E5A0),
-        surface: Color(0xFF1E1E1E),
-        surfaceContainerHighest: Color(0xFF121212),
-        error: Colors.redAccent,
-        onPrimary: Colors.white,
-        onSecondary: Colors.black,
-        onSurface: Colors.white,
-        onError: Colors.white,
-      ),
-      scaffoldBackgroundColor: const Color(0xFF121212),
-      cardTheme: CardThemeData(
-        color: const Color(0xFF1E1E1E),
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: Colors.white10),
+        theme: lightTheme,
+        darkTheme: darkTheme,
+        themeMode: mode,
+        home: HomeScreen(
+          themeMode: _themeMode,
+          palette: _palette,
+          onThemeChanged: _onThemeChanged,
         ),
-        margin: EdgeInsets.zero,
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xFF00B0FF),
-          foregroundColor: Colors.white,
-          elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-        ),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: const Color(0xFF2A2A2A),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: Colors.white10),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Color(0xFF00B0FF), width: 2),
-        ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      ),
-      dividerTheme: DividerThemeData(
-        color: Colors.white10,
-        thickness: 1,
-        space: 1,
-      ),
-      tooltipTheme: TooltipThemeData(
-        decoration: BoxDecoration(
-          color: const Color(0xFF2A2A2A),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        textStyle: const TextStyle(color: Colors.white, fontSize: 12),
-        preferBelow: false,
       ),
     );
   }
@@ -288,7 +283,7 @@ class _LoadingScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -309,7 +304,7 @@ class _LoadingScreen extends StatelessWidget {
             const Text(
               '实时翻译',
               style: TextStyle(
-                color: Colors.white,
+                color: Theme.of(context).colorScheme.onSurface,
                 fontSize: 28,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.5,
@@ -319,7 +314,7 @@ class _LoadingScreen extends StatelessWidget {
             Text(
               '正在初始化引擎...',
               style: TextStyle(
-                color: Colors.grey[400],
+                color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
                 fontSize: 14,
               ),
             ),
@@ -345,7 +340,7 @@ class _ErrorScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -368,7 +363,7 @@ class _ErrorScreen extends StatelessWidget {
               const Text(
                 '初始化失败',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: Theme.of(context).colorScheme.onSurface,
                   fontSize: 24,
                   fontWeight: FontWeight.w600,
                 ),
@@ -377,7 +372,7 @@ class _ErrorScreen extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF2A2A2A),
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(

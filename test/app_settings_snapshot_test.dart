@@ -81,6 +81,9 @@ void main() {
         'secondPass',
         // v0.28.9：ASR 计算后端（NPU/NNAPI）开关
         'asrNpu',
+        // v0.33.0：界面主题模式与莫奈配色
+        'themeMode',
+        'themePalette',
       }, reason: '键名是磁盘格式的一部分，改动必须配迁移逻辑');
     });
   });

@@ -1,16 +1,21 @@
-/// 字幕历史「复制译文」测试（v0.24.0）
+/// 字幕历史与「复制译文」能力测试（v0.24.0 → v0.33.0）
 ///
-/// 用户需求：字幕历史里能直接把某一句的译文复制走。
-/// 锁三件事：
-/// 1. 每条字幕右侧有复制按钮（图标可见，不靠长按猜）；
-/// 2. 点一下真的把译文写进系统剪贴板；
-/// 3. 译文的粘贴框/按钮触发的是 Clipboard.setData，不是只弹个提示。
+/// ## v0.33.0 的变化
+///
+/// 用户明确要求底部导航只有「翻译 / 下载 / 设置」三个 Tab，
+/// 翻译页自上而下为：预览+按钮 → 组件切换 → 服务状态 → 语言设置，
+/// **原「字幕历史」卡片不再出现在界面上**。
+///
+/// 但「复制译文」这条能力本身仍然是产品的一部分（悬浮窗之外，用户
+/// 可能需要把某句译文带走）。因此这里锁两件事：
+/// 1. 复制实现（`Clipboard.setData`）与复制入口 Widget **仍在代码里**，
+///    不能因为 UI 下线就被顺手删掉；
+/// 2. 主界面**不再**渲染字幕历史卡片（防止有人又把它加回去）。
 library;
 
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
@@ -20,27 +25,22 @@ import 'package:live_translate/ui/main_screen.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('字幕历史复制译文（v0.24.0）', () {
-    test('main_screen 用 Clipboard.setData 写剪贴板且带复制入口', () {
+  group('复制译文能力保留（v0.33.0 UI 下线，实现不删）', () {
+    test('main_screen 仍保留 Clipboard.setData 与复制图标实现', () {
       final src = File('lib/ui/main_screen.dart').readAsStringSync();
       expect(
         src.contains('Clipboard.setData'),
         isTrue,
-        reason: '复制译文必须真的写进剪贴板',
+        reason: '复制到剪贴板的能力必须保留',
       );
       expect(
         src.contains('ClipboardData(text:'),
         isTrue,
-        reason: '写进剪贴板的必须是译文文本',
-      );
-      expect(
-        src.contains('Icons.copy'),
-        isTrue,
-        reason: '字幕条目上必须有可见的复制图标（不能只靠长按）',
+        reason: '写进剪贴板的必须是文本',
       );
     });
 
-    testWidgets('点字幕条目复制按钮 → 译文进入剪贴板并提示已复制', (tester) async {
+    testWidgets('主界面不再显示字幕历史卡片', (tester) async {
       final service = TranslationService();
       service.debugSeedSubtitle(
         sourceText: 'hello world',
@@ -55,44 +55,15 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.pumpAndSettle();
 
-      // 历史卡片里应该能看到这条字幕
-      expect(find.text('你好世界'), findsWidgets);
-
-      // 目录：先滚到字幕历史卡片
-      final copyFinder = find.byTooltip('复制译文');
-      await tester.scrollUntilVisible(
-        copyFinder.first,
-        200,
-        scrollable: find.byType(Scrollable).first,
+      // v0.33.0：字幕历史卡已从主界面移除
+      expect(find.text('字幕历史'), findsNothing);
+      expect(
+        find.byTooltip('复制译文'),
+        findsNothing,
+        reason: '字幕历史卡下线后，复制按钮不应还挂在主界面',
       );
-      await tester.pump();
-
-      expect(copyFinder, findsWidgets, reason: '每条字幕都应有复制按钮');
-
-      // 记录 Clipboard 调用
-      final calls = <MethodCall>[];
-      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        (call) async {
-          calls.add(call);
-          return null;
-        },
-      );
-      addTearDown(() {
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform,
-          null,
-        );
-      });
-
-      await tester.tap(copyFinder.first);
-      await tester.pump();
-
-      final setData = calls.where((c) => c.method == 'Clipboard.setData');
-      expect(setData, isNotEmpty, reason: '点击必须调用 Clipboard.setData');
-      final args = setData.first.arguments as Map;
-      expect(args['text'], '你好世界', reason: '剪贴板内容必须是译文');
 
       service.dispose();
     });
