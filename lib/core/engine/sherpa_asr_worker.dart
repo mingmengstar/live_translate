@@ -153,6 +153,14 @@ class _AsrSender {
     /// 中间结果需要连续多少次解码保持相同才上报
     static const int _stableStrikes = 2;
 
+    /// 单句长度硬上限（rune 数），超过即「软切段」（v0.30.0）
+    ///
+    /// 中文 120 字在流式 zipformer 里已需 30+ 秒，属于超长句；
+    /// 同时也是 MT 侧 nCtx=384 的安全边界：Hy-MT3 完整模板
+    /// （背景说明 + 前文 2 句 + 上一版译文 + 待翻译文本）在 120 字原文下
+    /// 仍能放进 384 token 的 KV，不会触发 context shift。
+    static const int _softSplitRunes = 120;
+
     /// 上一帧看到的中间文本 / 已连续相同次数
     String _pendingStableText = '';
     int _pendingStableCount = 0;
@@ -326,6 +334,34 @@ class _AsrSender {
       _pendingStableCount = 1;
     }
     if (_pendingStableCount < _stableStrikes) return;
+
+    // ## v0.30.0：超长句「软切段」（修「一句话特别长且不间断 → 卡一下 → 后面全错」）
+    //
+    // 现状：rule1=2.5s / rule2=2.0s / rule3=60s，一句话 Demi 停顿就能
+    // 连续说 40 秒以上。流式 zipformer 的 encoder 状态、decoder 累积
+    // 文本、以及下游 MT 的 prompt 都会随句子长度无界增长：
+    //   - ASR 每帧 decode 成本随流长度上升 → 真机表现为「卡一瞬间」；
+    //   - 更长的是 MT 侧：nCtx=384，长句 prompt（模板 + 前文 + 上一版译文）
+    //     超过 KV 容量 → context shift / 截断 → 模型输出失控，
+    //     失控译文又被「只增不减」和 `_recentSources` 固定下来 → 之后全错。
+    //
+    // 这里在 worker 层主动断开：文本 rune 数超过 [_softSplitRunes] 时
+    // 立即把当前文本作为定稿（isFinal=true）上报，然后换新流继续识别后面的音频。
+    // 句子「语义上」被切成两段，但：
+    //   - 每段长度在 nCtx 安全区（384 token ≈ 300 rune 内可放模板+译文）；
+    //   - 断了就定稿，MT 不会拿无限增长的半句去推理；
+    //   - 用户看到的是「长句自动分成两行」，而不是「卡死后全乱」。
+    //
+    // 阈值 [_softSplitRunes] = 120：中文 120 字在流式 zipformer 里已
+    // 需要 30+ 秒、对该小模型足够长；同时企 nCtx=384 下 prompt 仍有余量。
+    // 定稿门槛不走 warmup / stableStrikes（与端点定稿一致：权威信号）。
+    if (text.runes.length >= _softSplitRunes) {
+      _utteranceClosed = true;
+      _lastText = text;
+      out.send({'type': 'result', 'text': text, 'isFinal': true});
+      _resetStream();
+      return;
+    }
 
     _lastText = text;
     _utteranceClosed = false;

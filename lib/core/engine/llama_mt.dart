@@ -647,8 +647,17 @@ class LlamaMTEngine implements MTEngine {
     //   token；KV cache 小一圈能省内存带宽，decode 更快。
     // - nThreads 6：8 核留 2 核给 ASR isolate / UI。7 线程时 MT 一直占满
     //   CPU，ASR 的识别结果延迟反而拖长了首字。
+    //
+    // v0.30.0：nCtx 384→512 回补。
+    //
+    // 384 的余量在用「超长句」时会吃光：一句中文 150 字 ≈ 200+ token，
+    // 加上 Hy-MT3 完整模板（背景说明 ~50 token）+ 前文 2 句 + 上一版译文，
+    // prompt 轻松超过 384 → KV 溢出 → context shift（真机表现为「卡一下」），
+    // 被截断的 prompt 会让模型输出失控，且失控译文被后续轮次沿用 → 「之后全错」。
+    // 512 使模板 + 120 字原文 + 输出 160 token 仍有余量；
+    // 同时 buildPrompt 侧也加了输入夹取（_clampRequestToBudget）双保险。
     final contextParams = ContextParams(
-      nCtx: (config['nCtx'] as num?)?.toInt() ?? 384,
+      nCtx: (config['nCtx'] as num?)?.toInt() ?? 512,
       nBatch: 512,
       nUbatch: 512,
       nThreads: (config['nThreads'] as num?)?.toInt() ?? 6,
@@ -1241,6 +1250,80 @@ class LlamaMTEngine implements MTEngine {
   /// 内含 `<｜hy_begin▁of▁sentence｜><｜hy_User｜>…<｜hy_Assistant｜>`，
   /// 因此调用 generate 时**必须** `addSpecial: false`（否则会重复加 BOS）。
   String buildPrompt(StreamTranslateRequest request) {
+    // v0.30.0：先把输入字段夹到 KV 预算内，再按原样拼模板。
+    // （在拼装前夹输入，而不是拼完再裁字符串 —— 后者会把模板标记切碎。）
+    return _buildRawPrompt(_clampRequestToBudget(request));
+  }
+
+  // prompt 字符预算说明（v0.30.0）：
+  // nCtx=512 里同时要装 prompt + 生成输出：输出最多 160 token，
+  // 故 prompt 预算 = 512 - 160 - 24（模板/特殊 token 余量）≈ 328 token。
+  // 按「1 字符 ≈ 1 token」保守换算取 200 字符为安全上限
+  // （中文 1 字 ≈ 1.1~1.3 token，200 字符已接近 260 token）。
+  // 正常句子（<100 字）碰不到上限；超长句由下面三个字段级上限夹取。
+
+  /// 单句原文上限（字符）
+  static const int _maxTextChars = 120;
+
+  /// 上一版译文的保留上限（字符）—— 保留**前缀**（前缀复用靠它）
+  static const int _maxPreviousChars = 60;
+
+  /// 前文上下文每句的保留上限（字符）—— 保留**前缀**（语境靠句首）
+  static const int _maxContextLineChars = 40;
+
+  /// 按 KV 预算夹取请求输入（v0.30.0）
+  ///
+  /// 只动「会被塞进 prompt 的正文」，模板结构完全不变。
+  /// 超长句会被截到尾部（最新内容才重要）；previousTranslation / 前文
+  /// 保留前缀（前缀复用与语境都靠句首）。
+  StreamTranslateRequest _clampRequestToBudget(StreamTranslateRequest r) {
+    var text = r.text;
+    if (text.length > _maxTextChars) {
+      text = text.substring(text.length - _maxTextChars);
+    }
+    var prev = r.previousTranslation;
+    if (prev.length > _maxPreviousChars) {
+      prev = prev.substring(0, _maxPreviousChars);
+    }
+    var prevSrc = r.previousSource;
+    if (prevSrc.length > _maxPreviousChars) {
+      prevSrc = prevSrc.substring(0, _maxPreviousChars);
+    }
+    var ctx = r.recentSources;
+    if (ctx.isNotEmpty) {
+      ctx = ctx
+          .map((s) =>
+              s.length > _maxContextLineChars
+                  ? s.substring(0, _maxContextLineChars)
+                  : s)
+          .toList(growable: false);
+    }
+    if (text == r.text &&
+        prev == r.previousTranslation &&
+        prevSrc == r.previousSource &&
+        ctx.length == r.recentSources.length) {
+      // 没超限：原样返回（绝大多数情况，零额外分配）
+      var unchanged = true;
+      for (var i = 0; i < ctx.length; i++) {
+        if (ctx[i] != r.recentSources[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+      if (unchanged) return r;
+    }
+    return StreamTranslateRequest(
+      text: text,
+      quickPass: r.quickPass,
+      previousTranslation: prev,
+      previousSource: prevSrc,
+      recentSources: ctx,
+      isFinal: r.isFinal,
+      tokenBudget: r.tokenBudget,
+    );
+  }
+
+  String _buildRawPrompt(StreamTranslateRequest request) {
     // PLaMo 3 是 PFML3 文档格式，**不是 chat 对话**：不能套 hy wrapper。
     if (_promptStyle == MtPromptStyle.plamo3Pfml) {
       return _buildPlamo3Prompt(request);
@@ -1273,23 +1356,24 @@ class LlamaMTEngine implements MTEngine {
   }
   /// 未包装的 prompt 正文（仅诊断 / 测试用，不要喂给模型）
   String buildPromptBody(StreamTranslateRequest request) {
+    final clamped = _clampRequestToBudget(request);
     switch (_promptStyle) {
       case MtPromptStyle.hyMt3Stream:
         return _buildHyMt3Prompt(
-          request,
+          clamped,
           LanguageRegistry.mtPromptNameZh(targetLanguage),
         );
       case MtPromptStyle.hyMt2Stream:
         return _buildHyMt2Prompt(
-          request,
+          clamped,
           LanguageRegistry.mtPromptName(targetLanguage),
         );
       case MtPromptStyle.plamo3Pfml:
-        return _buildPlamo3Prompt(request);
+        return _buildPlamo3Prompt(clamped);
       case MtPromptStyle.gemmaChat:
-        return _buildGemmaPrompt(request);
+        return _buildGemmaPrompt(clamped);
       case MtPromptStyle.qwenChat:
-        return _buildQwenPrompt(request);
+        return _buildQwenPrompt(clamped);
     }
   }
 
@@ -1368,9 +1452,20 @@ class LlamaMTEngine implements MTEngine {
     required Function(MTResult) onComplete,
     required Function(Object error, StackTrace stack) onError,
   }) async {
-    final session = _session;
-    if (session == null || !_modelReady) {
+    if (_session == null || !_modelReady) {
       onError(StateError('LlamaMT 未就绪'), StackTrace.current);
+      return;
+    }
+    // v0.30.0：正在异常重建 session 时，短暂等待恢复完成后重取
+    // （否则会拿着刚被 dispose 的旧 session 去 generate）。
+    if (_recovering) {
+      for (var i = 0; i < 40 && _recovering; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+    final session = _session;
+    if (session == null) {
+      onError(StateError('LlamaMT 会话恢复中，稍后重试'), StackTrace.current);
       return;
     }
     if (request.isEmpty) {
@@ -1570,6 +1665,15 @@ class LlamaMTEngine implements MTEngine {
         onError(const TranslationCancelledException(), StackTrace.current);
         return;
       }
+      // v0.30.0：生成异常（KV 溢出 / context shift 后 taint）→ 重建 session
+      //
+      // 真机现象：超长句把 KV 撑爆后「卡一下」，之后所有翻译全错。
+      // 原因是原生 session 的 KV/游标被破坏后，后续请求即使文本正常，
+      // 也在这份坏状态上继续跑（`session.clear()` 只能清 token 历史，
+      // 不能修已被 context shift 撕碎的 KV 布局）。
+      // 所以异常时把 session 整个扔掉重建：宁多一次 100ms 初始化，
+      // 也不要让「之后全错」持续到用户重启 App。
+      unawaited(_recoverSessionAfterError());
       onError(e, s);
     } finally {
       _activeSub = null;
@@ -1819,6 +1923,53 @@ class LlamaMTEngine implements MTEngine {
       }
     }
   }
+
+  /// 生成异常后重建 session（v0.30.0）
+  ///
+  /// 只重建 `EngineSession`（保留已加载的模型 engine，不重新读权重）：
+  /// - 旧 session 的 KV/游标可能已被 context shift 破坏 → dispose；
+  /// - `engine.createSession()` 新建一个干净的会话。
+  ///
+  /// 与 `dispose()` 的互斥：`_recovering` 期间新的翻译请求会被
+  /// [`translateStreamRevise`] 入口挡掉（`_session == null` → 报「未就绪」），
+  /// 等恢复完成自然可用 —— 失败一次总比在坏状态上连错十句好。
+  Future<void> _recoverSessionAfterError() async {
+    if (_recovering) return;
+    _recovering = true;
+    try {
+      // 等上一次生成彻底收尾，避免与 session.dispose() 抢 KV cache
+      final inflight = _inflight;
+      if (inflight != null) {
+        try {
+          await inflight.timeout(const Duration(seconds: 5));
+        } catch (_) {}
+      }
+      final old = _session;
+      _session = null;
+      if (old != null) {
+        try {
+          await old.dispose().timeout(const Duration(seconds: 10));
+        } catch (e) {
+          log('[LlamaMT] 旧 session 释放失败: $e', name: 'LlamaMT');
+        }
+      }
+      final engine = _engine;
+      if (engine != null && _modelReady) {
+        try {
+          _session = await engine.createSession();
+          log('[LlamaMT] 生成异常后已重建 session', name: 'LlamaMT');
+        } catch (e) {
+          _lastError = '会话重建失败: $e';
+          log('[LlamaMT] session 重建失败: $e', name: 'LlamaMT');
+        }
+      }
+    } finally {
+      _recovering = false;
+    }
+  }
+
+  /// 正在重建 session（v0.30.0）
+  bool _recovering = false;
 
   @override
   Map<String, dynamic> getStatus() {

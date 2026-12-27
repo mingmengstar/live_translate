@@ -2705,6 +2705,33 @@ class TranslationService extends ChangeNotifier {
           translated = previous;
         }
       }
+      // v0.30.0：**译文失控保护**
+      //
+      // 真机问题：超长句 KV 溢出 / context shift 后，模型会开始复读或乱译，
+      // 输出长度远超原文（例如原文 30 字吐出 200+ 字）。这样的译文一旦上屏，
+      // 更糟的是它会被当作下一轮的 `previousTranslation` 和「只增不减」基准
+      // 固定下来 → 之后每一句都在错的基础上继续错（用户看到的「后面全错」）。
+      //
+      // 判据：译文长度超过原文长度的 4 倍 + 16（宽松，正常互译最多 2~3 倍）。
+      // 命中 → 丢弃本次结果、保留上一版译文，并清空本句的译文链基准，
+      // 让下一轮从干净状态重新开始。
+      final rawSourceChars = text.trim().runes.length;
+      final translatedChars = translated.runes.length;
+      if (!sameLang &&
+          translated.isNotEmpty &&
+          translatedChars > rawSourceChars * 4 + 16) {
+        log(
+          '[TranslationService] 译文失控（长于原文 4 倍），已丢弃并重置译文链: '
+          'src=$rawSourceChars tgt=$translatedChars',
+          name: 'TranslationService',
+        );
+        // 清空本句译文链基准，避免这份烂译文被当作下一轮 previousTranslation
+        _sentenceTranslation = '';
+        _displayedTranslation = '';
+        _lastStreamedPartial = '';
+        _pairTranslatedText = '';
+        translated = '';
+      }
       if (translated.isEmpty) {
         if (runId == _mtRunId) _isTranslating = false;
         return;
@@ -2794,6 +2821,15 @@ class TranslationService extends ChangeNotifier {
         '[TranslationService] MT Error: $e\n$stack',
         name: 'TranslationService',
       );
+      // v0.30.0：真异常（非取消）→ 本句译文链可能已被污染，清基准
+      //
+      // 例如 KV 溢出后引擎报错，`_displayedTranslation` 里可能留着半截
+      // 失控译文；不清的话下一轮 `previousTranslation` 仍拿它去问模型，
+      // 错会继续传染。清掉后下一轮就是一个干净的首译。
+      _sentenceTranslation = '';
+      _displayedTranslation = '';
+      _lastStreamedPartial = '';
+      _pairTranslatedText = '';
       notifyListeners();
     } finally {
       // 性能埋点：无论成功 / 失败都记一次整体耗时，便于对比
@@ -2948,13 +2984,22 @@ class TranslationService extends ChangeNotifier {
     _sentenceFinalized = true;
 
     // 前文上下文只保留最近 N 句原文（模型卡建议最多 5 句）
+    // v0.30.0：超长句进上下文前截断（保留句首，语境靠句首），
+    // 防止单条超长句把 KV 预算吃光（真正传给引擎前 buildPrompt 还会再夹一次）。
     if (source.trim().isNotEmpty) {
+      // 上下文条目最多保留的字符数（与 text 预算同源，留足余量）
+      var contextSource = source.trim();
+      if (contextSource.runes.length > 80) {
+        contextSource = String.fromCharCodes(
+          contextSource.runes.take(80),
+        );
+      }
       if (!fromCorrection) {
-        _recentSources.add(source.trim());
+        _recentSources.add(contextSource);
       } else if (_recentSources.isNotEmpty &&
-          _recentSources.last != source.trim()) {
+          _recentSources.last != contextSource) {
         // 校正后原文变了：把最后一条换成更准的那份
-        _recentSources[_recentSources.length - 1] = source.trim();
+        _recentSources[_recentSources.length - 1] = contextSource;
       }
       while (_recentSources.length > maxContextSentences) {
         _recentSources.removeAt(0);
