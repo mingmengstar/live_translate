@@ -167,7 +167,20 @@ class TranslationPerfStats {
     if (maxQueueWaitMs == null || waitMs > maxQueueWaitMs!) {
       maxQueueWaitMs = waitMs;
     }
+    // v0.31.0：滑动窗口（最近 8 次），供「高压力自适应降级」读取。
+    // 单次毛刺不代表持续积压，滑动平均才反映真实趋势。
+    _queueWaits.add(waitMs);
+    if (_queueWaits.length > 8) _queueWaits.removeAt(0);
+    var sum = 0;
+    for (final v in _queueWaits) {
+      sum += v;
+    }
+    avgQueueWaitMsRecent = sum ~/ _queueWaits.length;
   }
+
+  /// 最近 8 次排队等待的滑动平均（ms）；不足样本时为 null（v0.31.0）
+  int? avgQueueWaitMsRecent;
+  final List<int> _queueWaits = [];
 
   // ---------------------------------------------------------------------------
   // 展示格式
@@ -231,5 +244,8 @@ class TranslationPerfStats {
     queueOverwrites = 0;
     lastQueueWaitMs = null;
     maxQueueWaitMs = null;
+    // v0.31.0：自适应降级的滑动窗口也要清
+    avgQueueWaitMsRecent = null;
+    _queueWaits.clear();
   }
 }

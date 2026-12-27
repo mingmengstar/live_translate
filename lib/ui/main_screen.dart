@@ -1444,7 +1444,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           _buildEngineMenu(
             id: 'asr-npu',
             label: 'ASR 计算后端',
-            currentText: service.asrNpu ? 'NPU（NNAPI）' : 'CPU',
+            currentText: 'CPU（固定）',
             accent: Colors.lightBlue,
             listenable: service,
             contentBuilder: (close) => _buildAsrNpuOptions(service, onPicked: close),
@@ -1503,37 +1503,27 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     );
   }
 
-  /// ASR 计算后端选项（v0.28.9）
+  /// ASR 计算后端选项（v0.28.9；v0.31.0 冻结为 CPU）
   Widget _buildAsrNpuOptions(
     TranslationService service, {
     VoidCallback? onPicked,
   }) {
-    final enabled = service.asrNpu;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '把语音识别的推理放到 NPU（Android NNAPI）上跑。'
-          '支持不佳的机型会自动回退 CPU，不会影响识别。'
-          '切换会重新加载 ASR 引擎。',
+          'v0.31.0 起语音识别固定使用 CPU：sherpa-onnx 预编译库未链接 '
+          'NNAPI，选 NPU 实际仍会回落 CPU。此选项已冻结，'
+          'NPU 算力将用于翻译模型加速。',
           style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
         _engineMenuRow(
-          title: 'CPU（默认，最稳）',
-          selected: !enabled,
+          title: 'CPU（固定，最稳）',
+          selected: true,
           accent: Colors.lightBlueAccent,
           onTap: () {
-            service.setAsrNpu(false);
-            onPicked?.call();
-          },
-        ),
-        _engineMenuRow(
-          title: 'NPU（NNAPI 加速）',
-          selected: enabled,
-          accent: Colors.lightBlueAccent,
-          onTap: () {
-            service.setAsrNpu(true);
+            // 已冻结：此行仅作展示，无切换动作
             onPicked?.call();
           },
         ),

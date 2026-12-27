@@ -90,7 +90,10 @@ class AsrSecondPass {
       final engine = SherpaOfflineASREngine(spec);
       await engine.initialize(
         language: language,
-        config: {'asrProvider': npu ? 'nnapi' : 'cpu'},
+        // v0.31.0：ASR 计算后端冻结为 CPU（与 _selectASREngine 同一决策，
+        // sherpa 预编译库不带 NNAPI，请求 nnapi 只会静默回退）。npu 参数
+        // 保留签名兼容，不再生效。
+        config: {'asrProvider': 'cpu'},
       );
       _engine = engine;
       _ready = true;

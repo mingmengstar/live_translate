@@ -853,7 +853,14 @@ class TranslationService extends ChangeNotifier {
       engineId: spec.engineId,
       config: {
         'language': _asrLanguage,
-        'asrProvider': _asrNpu ? 'nnapi' : 'cpu',
+        // v0.31.0：ASR 计算后端**冻结为 CPU**。
+        //
+        // 决策依据：sherpa-onnx 官方预编译 c-api.so 未链接 NNAPI/XNNPACK，
+        // 传 'nnapi' 会静默回退 CPU（此前调研 + 真机日志证实），开着开关
+        // 只会带来「设置显示 NPU、实际跑 CPU」的误导，以及加载重试的额外耗时。
+        // 用户已拍板：ASR 固定 CPU，NPU 算力留给 MT（llama.cpp/HHT 路线）。
+        // 保留 asrNpu 设置项与快照键（兼容旧用户配置），只是不再生效。
+        'asrProvider': 'cpu',
       },
     );
   }
@@ -2318,6 +2325,73 @@ class TranslationService extends ChangeNotifier {
   /// 就把当前文本重新送进队列（那时 maxWait 已过，一定能通过门槛）。
   Timer? _draftGateTimer;
 
+  // ---------------------------------------------------------------------------
+  // 高压力自适应降级（v0.31.0）
+  // ---------------------------------------------------------------------------
+
+  /// 当前生效的草稿发起间隔（ms）
+  ///
+  /// 基线是 [_draftMinGapMs]（500ms）。持续积压时按档位放大，见
+  /// [_updateAdaptiveDraftGap]。
+  int _currentDraftGapMs = 500;
+
+  /// 自适应档位：排队等待滑动平均超过该值 → 升一档（ms）
+  static const int _adaptiveBacklogStepMs = 1500;
+
+  /// 自适应档位表（ms）：基线 → 1s → 1.5s → 2.5s
+  ///
+  /// 积压时放慢草稿频率，让每次推理真正跑完；压力回落后再逐档恢复。
+  /// 定稿永远不受影响 —— 降级牺牲的只是中间态的刷新频率，不是最终译文。
+  static const List<int> _adaptiveGapLadderMs = [500, 1000, 1500, 2500];
+
+  /// 草稿兜底等待在积压时的同步放大倍数
+  ///
+  /// 草稿间隔拉长到 2.5s 时，2s 的 maxWait 反而比间隔更短，会造成
+  /// 「定时器到点重送 → 又被间隔挡住」的空转。maxWait 必须始终 ≥ 当前间隔。
+  static const int _adaptiveMaxWaitFloorMs = 3000;
+
+  /// 按最近排队等待的滑动平均调整草稿档位
+  ///
+  /// 升档快（一次超标就升）、降档慢（需要连续低于基线才降）——
+  /// 积压往往瞬间形成，恢复是缓慢的，两个方向不对称才稳定。
+  void _updateAdaptiveDraftGap() {
+    final avg = _perf.avgQueueWaitMsRecent;
+    var idx = _adaptiveGapLadderMs.indexOf(_currentDraftGapMs);
+    if (idx < 0) idx = 0;
+    if (avg != null && avg >= _adaptiveBacklogStepMs) {
+      // 升档：一次超标就动，避免积压继续加深
+      if (idx < _adaptiveGapLadderMs.length - 1) {
+        idx++;
+        _currentDraftGapMs = _adaptiveGapLadderMs[idx];
+        log(
+          '[Adaptive] 排队积压（滑动平均 ${avg}ms）→ 草稿间隔放宽至 '
+          '${_currentDraftGapMs}ms',
+          name: 'TranslationService',
+        );
+      }
+      return;
+    }
+    // 降档：滑动平均低于基线的一半才逐档回落，且要连续两次确认
+    if (avg != null && avg < _draftMinGapMs ~/ 2) {
+      _adaptiveCalmSamples++;
+      if (_adaptiveCalmSamples >= 2 && idx > 0) {
+        idx--;
+        _currentDraftGapMs = _adaptiveGapLadderMs[idx];
+        _adaptiveCalmSamples = 0;
+        log(
+          '[Adaptive] 压力回落（滑动平均 ${avg}ms）→ 草稿间隔收紧至 '
+          '${_currentDraftGapMs}ms',
+          name: 'TranslationService',
+        );
+      }
+    } else {
+      _adaptiveCalmSamples = 0;
+    }
+  }
+
+  /// 压力回落的连续确认计数（降档防抖）
+  int _adaptiveCalmSamples = 0;
+
   /// 当前这次推理开始的时刻（ms）
   ///
   /// v0.28.5：中间态抢占不能只看「距上次抢占多久」，还要看
@@ -2350,14 +2424,22 @@ class TranslationService extends ChangeNotifier {
     // ## v0.29.0：草稿翻译节奏门槛（借鉴 Tomoru live.go 的 draftEvery / draftStep）
     //
     // 非定稿请求不再「ASR 每吐一次就入队」，而是必须同时满足：
-    //   1) 距上次草稿发起 ≥ _draftMinGapMs（500ms）；
+    //   1) 距上次草稿发起 ≥ 当前草稿间隔（基线 500ms，见自适应降级）；
     //   2) 原文新增 rune 数 ≥ _draftMinNewRunes（2 个）；
-    // 或者距上次发起已超过 _draftMaxWaitMs（2s 兜底，慢速说话也能出译文）。
+    // 或者距上次发起已超过当前 maxWait 兜底（慢速说话也能出译文）。
     //
     // 为什么：ASR 每 ~300ms 吐一次中间结果，每次都入队翻译 → 单飞调度里
     // 前一次还没跑完就被覆盖/抢占 → 每次只产出几个字 → 用户看到的就是
     // 「一个字一个字地闪跳，不连贯」。有节奏地发起，才能让一次推理真正
     // 跑完 prefill + 一段 decode，译文是「连贯地长出来」而不是「碎片地蹦」。
+    //
+    // ## v0.31.0：间隔改为自适应（高压力下防止积压雪崩）
+    //
+    // 长时间高压（连续长句 / 快语速）下，固定 500ms 会让队列永远追不上：
+    // 每次推理的耗时（prefill + decode）超过 500ms 时，积压单调加深，
+    // 最终表现为「字幕越来越落后 + 每条都只翻一半」。
+    // 自适应逻辑见 [_updateAdaptiveDraftGap]：排队等待滑动平均超 1.5s
+    // 就逐档放宽间隔（最高 2.5s），回落时逐档收紧。
     //
     // 定稿（isFinal）永远不受此限 —— 它是「这句话说完了」的权威信号。
     if (!isFinal) {
@@ -2366,13 +2448,21 @@ class TranslationService extends ChangeNotifier {
       final elapsed = nowMs - _lastDraftEnqueuedAtMs;
       final newRunes = runes - _lastDraftEnqueuedRunes;
       final enoughNewText = newRunes >= _draftMinNewRunes;
-      final minGapPassed = elapsed >= _draftMinGapMs;
-      final maxWaitPassed = elapsed >= _draftMaxWaitMs;
+      // v0.31.0：入队前先刷新自适应档位（读最近的排队等待滑动平均）
+      _updateAdaptiveDraftGap();
+      final minGapPassed = elapsed >= _currentDraftGapMs;
+      // maxWait 必须始终 ≥ 当前间隔，否则定时器到点也会被间隔挡住（空转）
+      final effectiveMaxWait = _draftMaxWaitMs > _currentDraftGapMs
+          ? _draftMaxWaitMs
+          : _adaptiveMaxWaitFloorMs > _currentDraftGapMs
+              ? _adaptiveMaxWaitFloorMs
+              : _currentDraftGapMs;
+      final maxWaitPassed = elapsed >= effectiveMaxWait;
       if (!maxWaitPassed && !(enoughNewText && minGapPassed)) {
         // 被门槛挡住：挂一个兜底定时器，到点把当前文本补送一次。
         // 不挂的话，文本稳定后不再有 ASR 回调 → 这一版译文永远补不上。
         _draftGateTimer?.cancel();
-        final remaining = _draftMaxWaitMs - elapsed;
+        final remaining = effectiveMaxWait - elapsed;
         _draftGateTimer = Timer(
           Duration(milliseconds: remaining < 50 ? 50 : remaining),
           () {
@@ -3038,6 +3128,9 @@ class TranslationService extends ChangeNotifier {
     _lastDraftEnqueuedRunes = 0;
     _draftGateTimer?.cancel();
     _draftGateTimer = null;
+    // v0.31.0：新句从基线档位开始（自适应档位跨句保留会拖慢下一句的首译）
+    _currentDraftGapMs = _adaptiveGapLadderMs.first;
+    _adaptiveCalmSamples = 0;
 
     // v0.28.7：校正结果可能比定稿翻译先回来（离线解码 300~800ms，
     // 定稿翻译 1~2s），那种情况它被暂存在 _pendingCorrection 里等这一刻。
@@ -3130,6 +3223,9 @@ class TranslationService extends ChangeNotifier {
     _lastDraftEnqueuedRunes = 0;
     _draftGateTimer?.cancel();
     _draftGateTimer = null;
+    // v0.31.0：自适应降级档位回到基线（新会话从最积极的状态开始）
+    _currentDraftGapMs = _adaptiveGapLadderMs.first;
+    _adaptiveCalmSamples = 0;
     _pairSessionSeq = -1;
     // v0.27.0：启动门槛的时间锚点也要清（停止后下一轮重新计时）
     _serviceStartMs = null;
