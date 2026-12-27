@@ -534,10 +534,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             service.engineManager.currentASR?.displayName ?? '未选择',
           ),
           _buildStatusRow(
-            'ASR 计算后端',
-            service.asrBackendStatusLine,
-          ),
-          _buildStatusRow(
             'MT 引擎',
             service.engineManager.currentMT?.displayName ?? '未选择',
           ),
@@ -1438,20 +1434,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
           const Divider(color: Colors.white10, height: 24),
 
-          // v0.28.9：ASR 计算后端（NPU / CPU）
-          // 把 sherpa-onnx 的 provider 从 cpu 换成 nnapi，流式与离线 ASR 都生效。
-          // 加载失败会自动回退 CPU，不会让用户失去识别能力。
-          _buildEngineMenu(
-            id: 'asr-npu',
-            label: 'ASR 计算后端',
-            currentText: 'CPU（固定）',
-            accent: Colors.lightBlue,
-            listenable: service,
-            contentBuilder: (close) => _buildAsrNpuOptions(service, onPicked: close),
-          ),
-
-          const Divider(color: Colors.white10, height: 24),
-
+          // v0.32.0：ASR 计算后端栏已删除（v0.31.0 起 ASR 固定 CPU，
+          // 该栏恒显示「CPU（固定）」且不可切换，属纯噪声）。
           // 翻译模型（v0.26.0 起列出全部变体；v0.27.0 收进二级菜单）
           _buildEngineMenu(
             id: 'mt-model',
@@ -1500,34 +1484,6 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           ),
         ],
       ),
-    );
-  }
-
-  /// ASR 计算后端选项（v0.28.9；v0.31.0 冻结为 CPU）
-  Widget _buildAsrNpuOptions(
-    TranslationService service, {
-    VoidCallback? onPicked,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'v0.31.0 起语音识别固定使用 CPU：sherpa-onnx 预编译库未链接 '
-          'NNAPI，选 NPU 实际仍会回落 CPU。此选项已冻结，'
-          'NPU 算力将用于翻译模型加速。',
-          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
-        ),
-        const SizedBox(height: 8),
-        _engineMenuRow(
-          title: 'CPU（固定，最稳）',
-          selected: true,
-          accent: Colors.lightBlueAccent,
-          onTap: () {
-            // 已冻结：此行仅作展示，无切换动作
-            onPicked?.call();
-          },
-        ),
-      ],
     );
   }
 
