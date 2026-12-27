@@ -365,11 +365,20 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   /// 首屏主视觉：左侧预览 + 右侧实时翻译按钮（v0.33.0 新版排布）
   ///
   /// 用户要求：「实时翻译按钮排在右侧，左边用来放置翻译预览」。
-  /// 因此这里用一行 Row：预览 `Expanded(flex: 3)` 占大头，
-  /// 按钮固定在右侧 96dp 宽的圆形发光按钮。
+  /// 因此这里用一行 Row：预览 `Expanded` 占可用宽度，
+  /// 按钮固定在右侧 104dp 宽的圆形发光按钮。
+  ///
+  /// ## 为什么不能用 CrossAxisAlignment.stretch
+  ///
+  /// 这个 Row 位于 `SingleChildScrollView` 内，垂直方向是**无界**的。
+  /// `stretch` 会把无界高度原样传给子项，直接抛
+  /// `BoxConstraints forces an infinite height`（ci_test #32 真报错，
+  /// 位置就是这里的 Row）。改成 `start` 让两栏各自按内容定高：
+  /// 预览区按文本行数长高，按钮列固定 92+文字的高度，视觉上仍是
+  /// 「左预览右按钮」的并排关系。
   Widget _buildHeroRow(BuildContext context, TranslationService service) {
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(child: _buildLivePreview(service)),
         const SizedBox(width: 14),
