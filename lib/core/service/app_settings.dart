@@ -103,9 +103,13 @@ class AppSettingsStore {
   /// 更容易误触发，「边看视频边看字幕」是本项目的主场景，所以默认用更稳的。
   static const VadBackend defaultVadBackend = VadBackend.silero;
 
-  /// 首次启动继续使用 CPU，保持已验证的正常翻译路径。
+  /// 默认走 Hexagon NPU（v0.32.0 起）
+  ///
+  /// 用户已拍板：ASR 固定 CPU、NPU 算力留给翻译模型。NPU 加载失败
+  /// （无 HTP 设备 / FastRPC 不可用 / 会话创建失败）时 loadMtCompute
+  /// 会自动回退 CPU 并给出原因，不会让用户失去翻译能力。
   static const MtAccelerationBackend defaultMtAcceleration =
-      MtAccelerationBackend.cpu;
+      MtAccelerationBackend.hexagonNpu;
 
   /// 默认 ASR 引擎：流式 zipformer（延迟最低，现网已验证）
   ///

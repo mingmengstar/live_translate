@@ -84,9 +84,13 @@ void main() {
   );
 
   for (final value in [null, 'removedNpu', 1, <String>[]]) {
-    test('invalid or missing snapshot backend $value defaults to CPU', () {
+    test('invalid or missing snapshot backend $value falls back to default', () {
       store.restoreFromSnapshot({'mtAcceleration': value});
-      expect(store.mtAcceleration, MtAccelerationBackend.cpu);
+      // v0.32.0：默认后端改为 Hexagon NPU，坏值回退到默认而非硬编码 CPU。
+      expect(
+        store.mtAcceleration,
+        AppSettingsStore.defaultMtAcceleration,
+      );
     });
   }
 
@@ -155,6 +159,9 @@ void main() {
     'UI keeps pending choice distinct from loaded CPU, does not hot-swap on selection',
     (tester) async {
       final service = TranslationService();
+      // v0.32.0：默认后端为 Hexagon NPU，这里先明确选 CPU 以保留
+      // 「待应用选择 ≠ 已加载 CPU」这个测试语义。
+      await service.setMtAcceleration(MtAccelerationBackend.cpu);
       final engine = _CapturingMt();
       service.engineManager.registerMTEngine(
         'test_ui_acceleration',

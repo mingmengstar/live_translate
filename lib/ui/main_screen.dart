@@ -1853,7 +1853,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          '默认 CPU 保持现有运行方式；选择 Hexagon NPU 后需重新加载翻译引擎。',
+          '默认 Hexagon NPU（不支持时自动回退 CPU）；切换后端后需重新加载翻译引擎。',
           style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),

@@ -367,8 +367,12 @@ void main() {
       expect(content.contains('LlamaEngine.spawn'), isTrue);
       expect(content.contains('createSession'), isTrue);
 
-      // 默认后端仍为 CPU；NPU 使用 Isolate 运行时枚举而非固定设备名。
-      expect(AppSettingsStore.defaultMtAcceleration, MtAccelerationBackend.cpu);
+      // v0.32.0：默认后端改为 Hexagon NPU（用户拍板 NPU 留给 MT，失败自动回退 CPU）。
+      // NPU 使用 Isolate 运行时枚举而非固定设备名。
+      expect(
+        AppSettingsStore.defaultMtAcceleration,
+        MtAccelerationBackend.hexagonNpu,
+      );
       expect(MtAccelerationBackend.hexagonNpu.gpuLayers, -1);
       final probe = File(
         'lib/core/engine/mt_device_probe.dart',

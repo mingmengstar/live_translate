@@ -15,7 +15,7 @@ class MtComputeLoadResult<T> {
   String get description => fallbackReason != null
       ? 'CPU（NPU 回退：$fallbackReason）'
       : backend == MtAccelerationBackend.hexagonNpu
-      ? 'Hexagon NPU（已请求卸载；算子分配由运行时决定）'
+      ? 'Hexagon NPU（已请求把计算层卸载到 NPU；算子分配由运行时决定）'
       : 'CPU';
 }
 
