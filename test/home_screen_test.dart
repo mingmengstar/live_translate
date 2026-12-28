@@ -14,6 +14,8 @@ import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/translation_service.dart';
 import 'package:live_translate/ui/home_screen.dart';
 import 'package:live_translate/ui/main_screen.dart';
+import 'package:live_translate/ui/widgets/app_bottom_nav.dart';
+import 'package:live_translate/ui/widgets/liquid_bottom_nav.dart';
 
 class _FailingMT extends MockMT {
   @override
@@ -157,6 +159,15 @@ void main() {
       for (final tab in ['翻译', '下载', '设置']) {
         expect(find.text(tab), findsWidgets, reason: '底部导航缺少「$tab」');
       }
+      // v0.34.0：底部导航在测试环境必须走自绘回退
+      // （liquid_glass_widgets 的 fragment shader 在 flutter test 里加载失败，
+      //  会触发 FlutterError.reportError 让整个用例判失败）。
+      expect(
+        AppBottomNav.forceFallback,
+        isTrue,
+        reason: '测试环境未启用自绘回退，GlassTabBar 的 shader 会污染测试',
+      );
+      expect(find.byType(LiquidBottomNavBar), findsOneWidget);
 
       // 翻译 Tab 内的组件切换 / 状态 / 语言卡片
       await tester.drag(

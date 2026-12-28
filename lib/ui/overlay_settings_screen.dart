@@ -25,6 +25,7 @@ import 'package:provider/provider.dart';
 import 'package:live_translate/core/overlay/overlay_controller.dart';
 import 'package:live_translate/core/overlay/overlay_settings.dart';
 import 'package:live_translate/core/service/translation_service.dart';
+import 'package:live_translate/core/theme/app_theme.dart';
 
 class OverlaySettingsScreen extends StatefulWidget {
   const OverlaySettingsScreen({super.key});
@@ -106,13 +107,16 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
     return Consumer<TranslationService>(
       builder: (context, service, child) {
         final s = service.overlaySettings;
+        // v0.34.0：跟随全局深浅模式，不再写死 0xFF121212。
+        // 用户反馈：设置页在浅色模式下仍是黑底白字，与其他 Tab 不同步。
+        final colors = appColorsOf(context);
         return Scaffold(
-          backgroundColor: const Color(0xFF121212),
+          backgroundColor: colors.scaffold,
           appBar: AppBar(
-            backgroundColor: const Color(0xFF121212),
+            backgroundColor: colors.scaffold,
             elevation: 0,
             title: const Text('悬浮窗设置', style: TextStyle(fontSize: 16)),
-            foregroundColor: Colors.white,
+            foregroundColor: colors.textPrimary,
           ),
           body: SafeArea(
             child: ListView(
@@ -155,7 +159,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 Text(
                   '以上改动会立刻同步到已显示的悬浮窗；'
                   '窗口没显示时也会保存，下次显示直接生效。',
-                  style: TextStyle(color: Colors.grey[600], fontSize: 11),
+                  style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11),
                 ),
               ],
             ),
@@ -353,7 +357,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
       icon: Icons.format_size_rounded,
       trailing: Text(
         '${s.fontSize.toStringAsFixed(0)} dp',
-        style: const TextStyle(color: Colors.white, fontSize: 13),
+        style: TextStyle(color: appColorsOf(context).textPrimary, fontSize: 13),
       ),
       child: Row(
         children: [
@@ -457,7 +461,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
       subtitle: '白底直播建议选「纯黑」；阴影开着更容易在花背景上辨认',
       trailing: Text(
         s.textColor.label,
-        style: const TextStyle(color: Colors.white, fontSize: 12),
+        style: TextStyle(color: appColorsOf(context).textPrimary, fontSize: 12),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -486,8 +490,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 child: Text(
                   '文字阴影（描边）',
                   style: TextStyle(
-                    color: Colors.white.withValues(
-                      alpha: s.textShadow ? 0.9 : 0.45,
+                    color: appColorsOf(context).textPrimary.withValues(
+                      alpha: s.textShadow ? 1.0 : 0.55,
                     ),
                     fontSize: 13,
                   ),
@@ -511,14 +515,14 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                   color: effective,
                   borderRadius: BorderRadius.circular(3),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.25),
+                    color: appColorsOf(context).divider,
                   ),
                 ),
               ),
               const SizedBox(width: 6),
               Text(
                 '当前生效的文字颜色',
-                style: TextStyle(color: Colors.grey[500], fontSize: 11),
+                style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11),
               ),
             ],
           ),
@@ -555,8 +559,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 child: Text(
                   '原文（识别结果）',
                   style: TextStyle(
-                    color: Colors.white.withValues(
-                      alpha: s.showSource ? 0.9 : 0.45,
+                    color: appColorsOf(context).textPrimary.withValues(
+                      alpha: s.showSource ? 1.0 : 0.55,
                     ),
                     fontSize: 13,
                   ),
@@ -574,8 +578,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 child: Text(
                   '译文（翻译结果）',
                   style: TextStyle(
-                    color: Colors.white.withValues(
-                      alpha: s.showTarget ? 0.9 : 0.45,
+                    color: appColorsOf(context).textPrimary.withValues(
+                      alpha: s.showTarget ? 1.0 : 0.55,
                     ),
                     fontSize: 13,
                   ),
@@ -596,7 +600,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
               ),
             ),
           const SizedBox(height: 10),
-          const Divider(color: Colors.white10, height: 1),
+          Divider(color: appColorsOf(context).divider, height: 1),
           const SizedBox(height: 10),
           // ---- 行首图标（用户点名要的开关）----
           Row(
@@ -608,8 +612,8 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                     Text(
                       '行首图标',
                       style: TextStyle(
-                        color: Colors.white.withValues(
-                          alpha: s.showRowIcons ? 0.9 : 0.45,
+                        color: appColorsOf(context).textPrimary.withValues(
+                          alpha: s.showRowIcons ? 1.0 : 0.55,
                         ),
                         fontSize: 13,
                       ),
@@ -618,7 +622,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                     Text(
                       '每行左侧的 🎤 / 文A 小图标；关掉后正文可用宽度多 20dp',
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.4),
+                        color: appColorsOf(context).textMuted,
                         fontSize: 11,
                       ),
                     ),
@@ -753,7 +757,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
           Text(
             store.describePersistence(),
             style: TextStyle(
-              color: Colors.grey[400],
+              color: appColorsOf(context).textSecondary,
               fontSize: 12,
               height: 1.5,
             ),
@@ -762,7 +766,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
           Text(
             '当前已恢复：${current.toString()}',
             style: TextStyle(
-              color: Colors.grey[600],
+              color: appColorsOf(context).textMuted,
               fontSize: 11,
               height: 1.5,
             ),
@@ -771,7 +775,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
           Text(
             '操作后请重启 App 再看本诊断；若只在本次运行变化，表示写入未落盘。',
             style: TextStyle(
-              color: Colors.grey[600],
+              color: appColorsOf(context).textMuted,
               fontSize: 11,
               height: 1.5,
             ),
@@ -809,7 +813,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             '几何可见：${tri(diag?.geometryLooksVisible)}　'
             '已绘制：${tri(diag?.contentActuallyPainted)}',
             style: TextStyle(
-              color: Colors.grey[400],
+              color: appColorsOf(context).textSecondary,
               fontSize: 12,
               height: 1.5,
             ),
@@ -819,7 +823,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
           Text(
             diag == null ? '尚未读取到原生状态' : diag.toString(),
             style: TextStyle(
-              color: Colors.grey[600],
+              color: appColorsOf(context).textMuted,
               fontSize: 11,
               height: 1.5,
             ),
@@ -840,24 +844,29 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
     String? subtitle,
     Widget? trailing,
   }) {
+    // v0.34.0：卡片底色 / 描边 / 文字全部跟随主题。
+    // 旧实现用 `Colors.white.withValues(alpha: 0.04)` 造「半透明白卡」，
+    // 在浅色主题下等于在浅底上再叠一层几乎看不见的白，整页发灰且
+    // 标题（grey[300]）比背景还亮 —— 真机截图里就是「字看不见」。
+    final colors = appColorsOf(context);
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.04),
+        color: colors.card,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        border: Border.all(color: colors.divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(icon, size: 15, color: Colors.grey[500]),
+              Icon(icon, size: 15, color: colors.textMuted),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   title,
-                  style: TextStyle(color: Colors.grey[300], fontSize: 13),
+                  style: TextStyle(color: colors.textPrimary, fontSize: 13),
                 ),
               ),
               if (trailing != null) trailing,
@@ -868,7 +877,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
             Text(
               subtitle,
               style: TextStyle(
-                color: Colors.grey[600],
+                color: colors.textMuted,
                 fontSize: 11,
                 height: 1.4,
               ),
@@ -886,8 +895,9 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
     required String label,
     required VoidCallback? onTap,
   }) {
+    final colors = appColorsOf(context);
     final enabled = onTap != null;
-    final color = enabled ? Colors.grey[200]! : Colors.grey[700]!;
+    final color = enabled ? colors.textPrimary : colors.textMuted;
     return Expanded(
       child: InkWell(
         onTap: onTap,
@@ -896,7 +906,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
           height: 38,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: enabled ? 0.06 : 0.02),
+            color: colors.cardSunk,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Row(
@@ -919,20 +929,21 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
     Color? swatch,
   }) {
     // 选中态用边框 + 提亮，不靠颜色区分 —— 深色底上单靠色差在户外几乎看不出。
+    final colors = appColorsOf(context);
     final active = selected;
-    final fg = active ? Colors.white : Colors.grey[400]!;
+    final fg = active ? colors.textPrimary : colors.textSecondary;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: active ? 0.12 : 0.04),
+          color: active ? colors.cardSunk : colors.card,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: active
-                ? Colors.blueAccent.withValues(alpha: 0.7)
-                : Colors.white.withValues(alpha: 0.06),
+                ? colors.primaryGlow.withValues(alpha: 0.7)
+                : colors.divider,
           ),
         ),
         child: Row(
@@ -945,7 +956,7 @@ class _OverlaySettingsScreenState extends State<OverlaySettingsScreen> {
                 decoration: BoxDecoration(
                   color: swatch,
                   borderRadius: BorderRadius.circular(3),
-                  border: Border.all(color: Colors.white24),
+                  border: Border.all(color: appColorsOf(context).divider),
                 ),
               ),
               const SizedBox(width: 6),

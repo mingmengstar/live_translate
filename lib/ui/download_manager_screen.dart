@@ -17,27 +17,45 @@ import 'package:flutter/material.dart';
 import 'package:live_translate/core/model/download_manager.dart';
 import 'package:live_translate/core/model/model_mirror.dart';
 import 'package:live_translate/core/service/app_settings.dart';
+import 'package:live_translate/core/theme/app_theme.dart';
 
 class DownloadManagerScreen extends StatefulWidget {
-  const DownloadManagerScreen({super.key, this.embedInTab = false});
+  const DownloadManagerScreen({
+    super.key,
+    this.embedInTab = false,
+    this.onOpenModelImport,
+  });
 
   /// v0.33.0：作为「下载」Tab 嵌入时，隐藏 AppBar 的返回按钮。
   final bool embedInTab;
+
+  /// 「模型管理」入口（v0.34.0）。
+  ///
+  /// 用户要求把首页右上角的下载小图标挪到下载 Tab，这个回调由
+  /// `HomeScreen` 注入；为 null 时不渲染按钮（独立打开本页的场景）。
+  final Future<void> Function()? onOpenModelImport;
 
   @override
   State<DownloadManagerScreen> createState() => _DownloadManagerScreenState();
 }
 
-/// 下载 Tab（v0.33.0）
+/// 下载 Tab（v0.33.0，v0.34.0 加入「模型管理」入口）
 ///
-/// 底部导航的「下载」页。第一版先照搬 `DownloadManagerScreen`
-/// 的内容（后续用户会再改版），所以这里直接内嵌它。
+/// 底部导航的「下载」页。用户要求把原首页右上角的「下载小图标」
+/// （模型管理与导入入口）挪到这里，所以这个 Tab 除了下载队列，
+/// 还负责把用户带到「模型管理」页去挑要下的模型。
 class DownloadTab extends StatelessWidget {
-  const DownloadTab({super.key});
+  const DownloadTab({super.key, this.onOpenModelImport});
+
+  /// 打开「模型管理 / 导入」页。为 null 时不显示该入口。
+  final Future<void> Function()? onOpenModelImport;
 
   @override
   Widget build(BuildContext context) {
-    return const DownloadManagerScreen(embedInTab: true);
+    return DownloadManagerScreen(
+      embedInTab: true,
+      onOpenModelImport: onOpenModelImport,
+    );
   }
 }
 
@@ -68,6 +86,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = appColorsOf(context);
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
@@ -76,6 +95,18 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
         automaticallyImplyLeading: !widget.embedInTab,
         title: const Text('下载管理'),
         actions: [
+          // 「模型管理」入口（v0.34.0 从首页标题行迁入）
+          if (widget.onOpenModelImport != null)
+            IconButton(
+              key: const ValueKey<String>('open-model-import'),
+              onPressed: () => widget.onOpenModelImport!(),
+              tooltip: '模型管理与导入',
+              icon: Icon(
+                Icons.cloud_download_outlined,
+                size: 20,
+                color: colors.textSecondary,
+              ),
+            ),
           ListenableBuilder(
             listenable: DownloadManager.instance,
             builder: (context, _) {
@@ -85,7 +116,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                 onPressed: () => manager.clearFinished(),
                 child: Text(
                   '清理已完成',
-                  style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                  style: TextStyle(color: colors.textSecondary, fontSize: 12),
                 ),
               );
             },
@@ -122,6 +153,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   /// 顶部概览：一句话说清「现在在干什么」
   Widget _buildSummaryCard(DownloadManager manager) {
+    final colors = appColorsOf(context);
     final running = manager.tasks
         .where((t) => t.state == DownloadTaskState.running)
         .length;
@@ -179,7 +211,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           const SizedBox(height: 6),
           Text(
             subtitle,
-            style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+            style: TextStyle(color: colors.textMuted, fontSize: 11, height: 1.6),
           ),
         ],
       ),
@@ -197,12 +229,13 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   /// 默认 3（三通道各一个），可调 1~4。不开放更大值：移动网络总带宽
   /// 有限，连接越多互相拖慢越明显，弱网上还容易集体超时。
   Widget _buildConcurrencyCard() {
+    final colors = appColorsOf(context);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: colors.divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -212,10 +245,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
               const Icon(Icons.stacked_line_chart_rounded,
                   size: 18, color: Colors.lightBlueAccent),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '同时下载',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: colors.textPrimary,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
@@ -226,7 +259,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           Text(
             '同时下载的任务数。默认 3，正好让识别 / VAD / 翻译模型一起下；'
             '网络较慢时调小可减少互相抢带宽。',
-            style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+            style: TextStyle(color: colors.textMuted, fontSize: 11, height: 1.6),
           ),
           const SizedBox(height: 10),
           ListenableBuilder(
@@ -243,7 +276,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                     label: Text(
                       '$n 个',
                       style: TextStyle(
-                        color: selected ? Colors.white : Colors.grey[300],
+                        color: selected ? colors.textPrimary : colors.textSecondary,
                         fontSize: 12,
                       ),
                     ),
@@ -254,7 +287,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                         Colors.lightBlueAccent.withValues(alpha: 0.3),
                     backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                     side: BorderSide(
-                      color: selected ? Colors.lightBlueAccent : Colors.white10,
+                      color: selected ? Colors.lightBlueAccent : colors.divider,
                     ),
                   );
                 }).toList(),
@@ -268,6 +301,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
 
   /// 下载源选择（解决 huggingface.co DNS 被掐）
   Widget _buildMirrorCard() {
+    final colors = appColorsOf(context);
     const modes = [
       (DownloadMirrorMode.auto, '自动', '先用官方源，失败自动换镜像'),
       (DownloadMirrorMode.mirrorFirst, '优先镜像', '直接走 hf-mirror.com，适合官方源打不开'),
@@ -278,7 +312,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: colors.divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -287,10 +321,10 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
             children: [
               Icon(Icons.public_rounded, size: 18, color: Colors.tealAccent),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '下载源',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: colors.textPrimary,
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
                 ),
@@ -301,7 +335,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           Text(
             '模型都托管在 huggingface.co。如果你的网络解析不了这个域名，'
             '选「优先镜像」即可走 hf-mirror.com。',
-            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
+            style: TextStyle(color: colors.textMuted, fontSize: 11, height: 1.6),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -313,7 +347,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                 label: Text(
                   m.$2,
                   style: TextStyle(
-                    color: selected ? Colors.white : Colors.grey[300],
+                    color: selected ? colors.textPrimary : colors.textSecondary,
                     fontSize: 12,
                   ),
                 ),
@@ -322,7 +356,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                 selectedColor: Colors.teal.withValues(alpha: 0.35),
                 backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                 side: BorderSide(
-                  color: selected ? Colors.tealAccent : Colors.white10,
+                  color: selected ? Colors.tealAccent : colors.divider,
                 ),
               );
             }).toList(),
@@ -330,7 +364,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
           const SizedBox(height: 8),
           Text(
             modes.firstWhere((m) => m.$1 == _mirror).$3,
-            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            style: TextStyle(color: colors.textMuted, fontSize: 10, height: 1.5),
           ),
         ],
       ),
@@ -338,27 +372,28 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Widget _buildEmptyCard() {
+    final colors = appColorsOf(context);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: colors.divider),
       ),
       child: Column(
         children: [
-          Icon(Icons.inbox_rounded, size: 36, color: Colors.grey[700]),
+          Icon(Icons.inbox_rounded, size: 36, color: colors.textMuted),
           const SizedBox(height: 10),
           Text(
             '还没有下载任务',
-            style: TextStyle(color: Colors.grey[500], fontSize: 13),
+            style: TextStyle(color: colors.textSecondary, fontSize: 13),
           ),
           const SizedBox(height: 6),
           Text(
             '在「模型管理」点任意「下载并安装」后，任务会出现在这里，\n'
             '并且支持同时下载、后台下载、断点续传。',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.grey[700], fontSize: 11, height: 1.6),
+            style: TextStyle(color: colors.textMuted, fontSize: 11, height: 1.6),
           ),
         ],
       ),
@@ -366,6 +401,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
   }
 
   Widget _buildTaskCard(DownloadTask task) {
+    final colors = appColorsOf(context);
     final accent = switch (task.state) {
       DownloadTaskState.completed => Colors.greenAccent,
       DownloadTaskState.failed => Colors.redAccent,
@@ -399,8 +435,8 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
               Expanded(
                 child: Text(
                   task.label,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: appColorsOf(context).textPrimary,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -442,7 +478,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
               Text(
                 task.sizeLine,
                 style: TextStyle(
-                  color: Colors.grey[500],
+                  color: colors.textMuted,
                   fontSize: 10,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
@@ -450,17 +486,17 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
               if (task.speedLabel.isNotEmpty)
                 Text(
                   task.speedLabel,
-                  style: TextStyle(color: Colors.grey[500], fontSize: 10),
+                  style: TextStyle(color: colors.textMuted, fontSize: 10),
                 ),
               if (task.remainingLabel.isNotEmpty)
                 Text(
                   task.remainingLabel,
-                  style: TextStyle(color: Colors.grey[500], fontSize: 10),
+                  style: TextStyle(color: colors.textMuted, fontSize: 10),
                 ),
               if (task.fileCount > 0 && task.state == DownloadTaskState.running)
                 Text(
                   '文件 ${task.fileIndex}/${task.fileCount}',
-                  style: TextStyle(color: Colors.grey[700], fontSize: 10),
+                  style: TextStyle(color: colors.textMuted, fontSize: 10),
                 ),
             ],
           ),
@@ -471,7 +507,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
               style: TextStyle(
                 color: task.state == DownloadTaskState.failed
                     ? Colors.redAccent
-                    : Colors.grey[500],
+                    : colors.textMuted,
                 fontSize: 10,
                 height: 1.5,
               ),
@@ -507,7 +543,7 @@ class _DownloadManagerScreenState extends State<DownloadManagerScreen> {
                   onPressed: () => manager.remove(task.packId),
                   child: Text(
                     '移除',
-                    style: TextStyle(color: Colors.grey[500], fontSize: 12),
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
                   ),
                 ),
             ],

@@ -15,7 +15,7 @@ import 'package:live_translate/ui/download_manager_screen.dart';
 import 'package:live_translate/ui/main_screen.dart';
 import 'package:live_translate/ui/model_import_screen.dart';
 import 'package:live_translate/ui/theme_screen.dart';
-import 'package:live_translate/ui/widgets/liquid_bottom_nav.dart';
+import 'package:live_translate/ui/widgets/app_bottom_nav.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -119,7 +119,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 index: _tabIndex,
                 children: [
                   _buildTranslateHome(context, service),
-                  const DownloadTab(),
+                  DownloadTab(onOpenModelImport: _openModelImport),
                   SettingsTabHost(
                     themeMode: widget.themeMode,
                     palette: widget.palette,
@@ -128,19 +128,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            LiquidBottomNavBar(
+            AppBottomNav(
               items: const [
-                LiquidNavItem(
+                AppNavItem(
                   icon: Icons.translate_outlined,
                   activeIcon: Icons.translate_rounded,
                   label: '翻译',
                 ),
-                LiquidNavItem(
+                AppNavItem(
                   icon: Icons.download_outlined,
                   activeIcon: Icons.download_rounded,
                   label: '下载',
                 ),
-                LiquidNavItem(
+                AppNavItem(
                   icon: Icons.settings_outlined,
                   activeIcon: Icons.settings_rounded,
                   label: '设置',
@@ -291,14 +291,11 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(width: 6),
-        // 模型管理与导入入口（原首页二级按钮，v0.33.0 收进标题行）
-        IconButton(
-          key: const ValueKey<String>('open-model-import'),
-          onPressed: _openModelImport,
-          tooltip: '模型管理与导入',
-          icon: Icon(Icons.cloud_download_outlined,
-              size: 20, color: colors.textSecondary),
-        ),
+        // 模型管理与导入入口已从标题行移除（v0.34.0）。
+        //
+        // 用户要求：「右上角那个下载小图标就不要了，就把下载图标那一栏移到
+        // 底部第 2 栏下载那一栏那里」。入口现在挂在「下载」Tab 里，
+        // 见 `DownloadManagerScreen` 的 AppBar 动作区。
       ],
     );
   }

@@ -294,7 +294,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   alignment: Alignment.center,
                   child: Icon(
                     Icons.arrow_back_rounded,
-                    color: Colors.grey[400],
+                    color: appColorsOf(context).textSecondary,
                     size: 20,
                   ),
                 ),
@@ -368,22 +368,33 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   /// 因此这里用一行 Row：预览 `Expanded` 占可用宽度，
   /// 按钮固定在右侧 104dp 宽的圆形发光按钮。
   ///
-  /// ## 为什么不能用 CrossAxisAlignment.stretch
+  /// ## 为什么不能直接用 CrossAxisAlignment.stretch
   ///
   /// 这个 Row 位于 `SingleChildScrollView` 内，垂直方向是**无界**的。
   /// `stretch` 会把无界高度原样传给子项，直接抛
   /// `BoxConstraints forces an infinite height`（ci_test #32 真报错，
-  /// 位置就是这里的 Row）。改成 `start` 让两栏各自按内容定高：
-  /// 预览区按文本行数长高，按钮列固定 92+文字的高度，视觉上仍是
-  /// 「左预览右按钮」的并排关系。
+  /// 位置就是这里的 Row）。
+  ///
+  /// ## 等高靠 IntrinsicHeight（v0.34.0）
+  ///
+  /// 用户反馈：「实时翻译那个框和右边的是等高的，不然底下空出那一栏不好看」——
+  /// 左侧预览按内容高度收缩，右侧按钮列却固定 92+两行文字，两者不等高，
+  /// 视觉上右侧下方多出一块空白。
+  ///
+  /// `IntrinsicHeight` 会把 Row 的高度定成「子项内在高度的最大值」，
+  /// 再让 `stretch` 把两栏拉满到该高度 —— 它给子项的是**有限**约束，
+  /// 所以不会触发之前那个 infinite height。代价是一次额外布局测量，
+  /// 这个 Row 只有两个子项，开销可忽略。
   Widget _buildHeroRow(BuildContext context, TranslationService service) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: _buildLivePreview(service)),
-        const SizedBox(width: 14),
-        _buildStartButton(service),
-      ],
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: _buildLivePreview(service)),
+          const SizedBox(width: 14),
+          _buildStartButton(service),
+        ],
+      ),
     );
   }
 
@@ -466,7 +477,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           Text(
             isRunning ? '停止' : '实时翻译',
             style: TextStyle(
-              color: isRunning ? Colors.redAccent : Colors.blue[300],
+              // v0.34.0：按钮文案跟随主题，浅色模式下 blue[300] 看不清。
+              color: isRunning
+                  ? appColorsOf(this.context).runningGlow
+                  : appColorsOf(this.context).primaryGlow,
               fontSize: 12,
               fontWeight: FontWeight.w600,
             ),
@@ -475,7 +489,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           Text(
             isRunning ? '正在监听' : '待启动',
             style: TextStyle(
-              color: appColorsOf(context).textMuted,
+              color: appColorsOf(this.context).textMuted,
               fontSize: 10,
             ),
           ),
@@ -486,7 +500,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
   /// 实时预览区域
   Widget _buildLivePreview(TranslationService service) {
-    final colors = appColorsOf(context);
+    final colors = appColorsOf(this.context);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -501,12 +515,13 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         children: [
           Row(
             children: [
-              Icon(Icons.mic_rounded, size: 16, color: Colors.blue[300]),
+              Icon(Icons.mic_rounded, size: 16, color: colors.primaryGlow),
               const SizedBox(width: 8),
               Text(
                 '实时识别',
                 style: TextStyle(
-                  color: Colors.blue[300],
+                  // v0.34.0：改用主题主色，浅色模式下 blue[300] 对比度不够。
+                  color: colors.primaryGlow,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -531,7 +546,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 ? service.currentPartialText
                 : '等待语音输入...',
             style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.9),
+              // v0.34.0：浅色模式下这里原本是写死的白色，白底白字完全看不见。
+              color: colors.textPrimary,
               fontSize: 15,
               height: 1.4,
             ),
@@ -545,13 +561,14 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 Icon(
                   Icons.translate_rounded,
                   size: 16,
-                  color: Colors.greenAccent[200],
+                  color: colors.success,
                 ),
                 const SizedBox(width: 8),
                 Text(
                   '实时翻译',
                   style: TextStyle(
-                    color: Colors.greenAccent[200],
+                    // v0.34.0：greenAccent 在浅色底上几乎发白，改用主题 success。
+                    color: colors.success,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -563,7 +580,8 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             Text(
               service.currentTranslatedPartial,
               style: TextStyle(
-                color: Colors.greenAccent[100],
+                // v0.34.0：greenAccent[100] 在浅色背景上是「白上白」，改用主题色。
+                color: colors.textPrimary,
                 fontSize: 15,
                 height: 1.4,
               ),
@@ -758,7 +776,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
           children: [
-            Icon(Icons.tune_rounded, size: 15, color: Colors.grey[500]),
+            Icon(Icons.tune_rounded, size: 15, color: appColorsOf(context).textMuted),
             const SizedBox(width: 8),
             Expanded(
               child: Column(
@@ -766,12 +784,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                 children: [
                   Text(
                     '悬浮窗设置',
-                    style: TextStyle(color: Colors.grey[400], fontSize: 12),
+                    style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     summary,
-                    style: TextStyle(color: Colors.grey[600], fontSize: 11),
+                    style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -830,7 +848,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           Expanded(
             child: Text(
               '悬浮窗权限',
-              style: TextStyle(color: Colors.grey[500], fontSize: 14),
+              style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 14),
             ),
           ),
           const SizedBox(width: 8),
@@ -1003,7 +1021,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     Color? valueColor,
     bool isError = false,
   }) {
-    final colors = appColorsOf(context);
+    final colors = appColorsOf(this.context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
@@ -1077,7 +1095,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             },
           ),
 
-          const Divider(color: Colors.white10, height: 24),
+          Divider(color: appColorsOf(context).divider, height: 24),
 
           // MT 目标语言
           _buildLanguageSetting(
@@ -1100,7 +1118,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
 
   /// 卡片内的灰色说明文字（用于解释每个选择器的作用）
   Widget _buildSectionHint(String text) {
-    final colors = appColorsOf(context);
+    final colors = appColorsOf(this.context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1234,7 +1252,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             ),
           ),
 
-          const Divider(color: Colors.white10, height: 24),
+          Divider(color: appColorsOf(context).divider, height: 24),
 
           // v0.32.0：ASR 计算后端栏已删除（v0.31.0 起 ASR 固定 CPU，
           // 该栏恒显示「CPU（固定）」且不可切换，属纯噪声）。
@@ -1248,7 +1266,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             contentBuilder: (close) => _buildMtModelChips(service, onPicked: close),
           ),
 
-          const Divider(color: Colors.white10, height: 24),
+          Divider(color: appColorsOf(context).divider, height: 24),
 
           // 翻译计算后端（NPU / CPU）+ VAD 后端，同样收进二级菜单
           _buildEngineMenu(
@@ -1302,7 +1320,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         Text(
           '定稿那一句再用离线模型（SenseVoice）重跑一遍，用更准的结果替换'
           '流式原文。需要先在「模型管理」下载 SenseVoice。',
-          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+          style: TextStyle(color: appColorsOf(this.context).textMuted, fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
         _engineMenuRow(
@@ -1475,7 +1493,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         Text(
           label,
           style: TextStyle(
-            color: Colors.grey[400],
+            color: appColorsOf(this.context).textSecondary,
             fontSize: 13,
             fontWeight: FontWeight.w500,
           ),
@@ -1485,7 +1503,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
           Text(
             hint,
             style: TextStyle(
-              color: appColorsOf(context).textMuted,
+              color: appColorsOf(this.context).textMuted,
               fontSize: 11,
               height: 1.5,
             ),
@@ -1507,7 +1525,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: appColorsOf(context).cardSunk,
+                color: appColorsOf(this.context).cardSunk,
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(
                   color: accent.withValues(alpha: 0.35),
@@ -1520,7 +1538,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                     child: Text(
                       currentText,
                       style: TextStyle(
-                        color: appColorsOf(context).textPrimary,
+                        color: appColorsOf(this.context).textPrimary,
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                       ),
@@ -1529,7 +1547,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   Icon(
                     Icons.expand_more_rounded,
                     size: 20,
-                    color: Colors.grey[400],
+                    color: appColorsOf(this.context).textSecondary,
                   ),
                 ],
               ),
@@ -1580,12 +1598,12 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         title,
                         style: TextStyle(
                           color: disabled
-                              ? appColorsOf(context).textMuted.withValues(
+                              ? appColorsOf(this.context).textMuted.withValues(
                                   alpha: 0.5,
                                 )
                               : (selected
                                     ? accent.withValues(alpha: 0.95)
-                                    : appColorsOf(context).textPrimary),
+                                    : appColorsOf(this.context).textPrimary),
                           fontSize: 13,
                           fontWeight: selected
                               ? FontWeight.w600
@@ -1597,7 +1615,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                         Text(
                           subtitle,
                           style: TextStyle(
-                            color: appColorsOf(context).textMuted,
+                            color: appColorsOf(this.context).textMuted,
                             fontSize: 11,
                             height: 1.4,
                           ),
@@ -1612,7 +1630,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                   Icon(
                     Icons.lock_outline_rounded,
                     size: 14,
-                    color: appColorsOf(context).textMuted.withValues(
+                    color: appColorsOf(this.context).textMuted.withValues(
                       alpha: 0.5,
                     ),
                   ),
@@ -1661,7 +1679,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       children: [
         Text(
           '默认 Hexagon NPU（不支持时自动回退 CPU）；切换后端后需重新加载翻译引擎。',
-          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+          style: TextStyle(color: appColorsOf(this.context).textMuted, fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
         Column(
@@ -1747,7 +1765,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
       children: [
         Text(
           '判断「现在有没有人在说话」的模型。不参与喂给识别引擎的音频路径。',
-          style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+          style: TextStyle(color: appColorsOf(this.context).textMuted, fontSize: 11, height: 1.5),
         ),
         const SizedBox(height: 8),
         Column(
@@ -1768,7 +1786,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
         const SizedBox(height: 6),
         Text(
           vadBackendDescription(selected),
-          style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+          style: TextStyle(color: appColorsOf(this.context).textMuted, fontSize: 10, height: 1.5),
         ),
         if (note != null) ...[
           const SizedBox(height: 4),
@@ -1836,7 +1854,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
     required Widget child,
     Widget? action,
   }) {
-    final colors = appColorsOf(context);
+    final colors = appColorsOf(this.context);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
