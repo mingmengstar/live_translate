@@ -13,7 +13,6 @@ import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/translation_service.dart';
 import 'package:live_translate/ui/download_manager_screen.dart';
 import 'package:live_translate/ui/main_screen.dart';
-import 'package:live_translate/ui/model_import_screen.dart';
 import 'package:live_translate/ui/theme_screen.dart';
 import 'package:live_translate/ui/widgets/app_bottom_nav.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
@@ -94,13 +93,6 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  Future<void> _openModelImport() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const ModelImportScreen()),
-    );
-    if (mounted) await _refreshModelStatus();
-  }
-
   @override
   Widget build(BuildContext context) {
     final service = context.watch<TranslationService>();
@@ -119,7 +111,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 index: _tabIndex,
                 children: [
                   _buildTranslateHome(context, service),
-                  DownloadTab(onOpenModelImport: _openModelImport),
+                  const DownloadTab(),
                   SettingsTabHost(
                     themeMode: widget.themeMode,
                     palette: widget.palette,
@@ -295,7 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
         //
         // 用户要求：「右上角那个下载小图标就不要了，就把下载图标那一栏移到
         // 底部第 2 栏下载那一栏那里」。入口现在挂在「下载」Tab 里，
-        // 见 `DownloadManagerScreen` 的 AppBar 动作区。
+        // 见下载 Tab（v0.35.0 合并页 `ModelImportScreen`）。
       ],
     );
   }

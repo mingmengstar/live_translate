@@ -22,10 +22,17 @@ import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/service/translation_service.dart';
-import 'package:live_translate/ui/download_manager_screen.dart';
+import 'package:live_translate/core/theme/app_theme.dart';
+import 'package:live_translate/ui/download_queue_panel.dart';
 
 class ModelImportScreen extends StatefulWidget {
-  const ModelImportScreen({super.key});
+  const ModelImportScreen({super.key, this.embedded = false});
+
+  /// v0.35.0：作为底部导航「下载」Tab 嵌入时为 true。
+  ///
+  /// 嵌入时不再套自己的 Scaffold / AppBar —— 外框由 HomeScreen 提供，
+  /// 否则会在 Tab 里多出一条标题栏。
+  final bool embedded;
 
   @override
   State<ModelImportScreen> createState() => _ModelImportScreenState();
@@ -52,6 +59,22 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
 
   /// 下载哪个 VAD 后端（Silero / Ten）
   VadBackend _vadBackend = AppSettingsStore.defaultVadBackend;
+
+  /// 队列区域的滚动锚点（v0.35.0：点 SnackBar 的「查看」滚到这里）
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _queueKey = GlobalKey();
+
+  /// 滚到内嵌的下载队列区域
+  void _scrollToQueue() {
+    final ctx = _queueKey.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+      alignment: 0.08,
+    );
+  }
 
   /// v0.21.0：下载状态全部来自全局 [DownloadManager]（单例）
   ///
@@ -118,6 +141,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     // 旧实现在这里 `_loader?.cancel()` 直接把下载掐了，这才是
     // 「1GB 下到一半就没了」的根因。现在只解除监听，下载继续跑。
     _downloads.removeListener(_onDownloadsChanged);
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -179,7 +203,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
+          backgroundColor: appColorsOf(context).card,
           // 内边距：左右至少 16，避免贴到屏幕边缘。
           // 上下留白交给 Dialog 自带的 AnimatedPadding 处理 ——
           // 它会读 viewInsets 把对话框整体推到键盘上方，
@@ -188,7 +212,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             horizontal: 16,
             vertical: 24,
           ),
-          title: const Text('设置模型目录', style: TextStyle(color: Colors.white)),
+          title: Text('设置模型目录',
+              style: TextStyle(color: appColorsOf(context).textPrimary)),
           // 关键：可滚动 + min 尺寸。两者必须同时存在，
           // 只写 min 会被压缩，只写 scroll 会让对话框占满高度。
           content: SingleChildScrollView(
@@ -200,7 +225,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   '填写模型所在的绝对路径，App 会从中读取模型文件。'
                   '留空则恢复默认的私有目录。',
                   style: TextStyle(
-                    color: Colors.grey[500],
+                    color: appColorsOf(context).textMuted,
                     fontSize: 12,
                     height: 1.6,
                   ),
@@ -209,7 +234,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 TextField(
                   controller: controller,
                   autofocus: true,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  style: const TextStyle(color: appColorsOf(context).textPrimary, fontSize: 13),
                   // 单行：路径是单行的，允许多行会让回车变成换行而不是提交
                   maxLines: 1,
                   textInputAction: TextInputAction.done,
@@ -217,9 +242,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                       Navigator.of(dialogContext).pop(value),
                   decoration: InputDecoration(
                     hintText: '/storage/emulated/0/Download/models',
-                    hintStyle: TextStyle(color: Colors.grey[700], fontSize: 12),
+                    hintStyle: TextStyle(color: appColorsOf(context).textMuted, fontSize: 12),
                     filled: true,
-                    fillColor: const Color(0xFF2A2A2A),
+                    fillColor: appColorsOf(context).cardSunk,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(10),
                       borderSide: BorderSide.none,
@@ -233,7 +258,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 const SizedBox(height: 10),
                 Text(
                   '常见位置',
-                  style: TextStyle(color: Colors.grey[600], fontSize: 11),
+                  style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11),
                 ),
                 const SizedBox(height: 4),
                 Wrap(
@@ -246,10 +271,10 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                     return ActionChip(
                       label: Text(
                         '${p.split('/').take(5).join('/')}/…',
-                        style: TextStyle(color: Colors.grey[400], fontSize: 10),
+                        style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 10),
                       ),
-                      backgroundColor: const Color(0xFF2A2A2A),
-                      side: const BorderSide(color: Colors.white10),
+                      backgroundColor: appColorsOf(context).cardSunk,
+                      side: BorderSide(color: appColorsOf(context).divider),
                       onPressed: () {
                         controller.text = p;
                         // 手动把光标放到末尾：赋值不会自动移动光标，
@@ -267,7 +292,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text('取消', style: TextStyle(color: Colors.grey[500])),
+              child: Text('取消',
+                  style: TextStyle(color: appColorsOf(context).textMuted)),
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop('__reset__'),
@@ -359,10 +385,10 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
+        backgroundColor: appColorsOf(context).card,
         title: Text(
           pending.length == 1 ? '开始下载' : '开始下载 ${pending.length} 个组件',
-          style: const TextStyle(color: Colors.white),
+          style: TextStyle(color: appColorsOf(context).textPrimary),
         ),
         content: SingleChildScrollView(
           child: Column(
@@ -373,7 +399,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 Text(
                   pack.label,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: appColorsOf(context).textPrimary,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                   ),
@@ -382,7 +408,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 Text(
                   '共 ${pack.files.length} 个文件，合计约 ${pack.totalSizeLabel}。',
                   style: TextStyle(
-                    color: Colors.grey[400],
+                    color: appColorsOf(context).textSecondary,
                     fontSize: 12,
                     height: 1.6,
                   ),
@@ -392,7 +418,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               Text(
                 '下载完成后会比对文件大小做完整性检查。'
                 '中途取消可保留已下载部分，下次继续。',
-                style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
+                style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11, height: 1.6),
               ),
             ],
           ),
@@ -400,7 +426,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text('取消', style: TextStyle(color: Colors.grey[500])),
+            child: Text('取消',
+                style: TextStyle(color: appColorsOf(context).textMuted)),
           ),
           FilledButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
@@ -440,9 +467,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               : '已加入下载队列（${pending.length} 个）：$names',
         ),
         duration: const Duration(seconds: 4),
+        // v0.35.0：下载队列已内嵌在本页，不再跳转「下载管理」页；
+        // 点「查看」直接把列表滚到队列区域。
         action: SnackBarAction(
           label: '查看',
-          onPressed: () => _openDownloadManager(),
+          onPressed: _scrollToQueue,
         ),
       ),
     );
@@ -489,14 +518,6 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     return backend == VadBackend.ten
         ? (status?.hasTenVad ?? false)
         : (status?.hasSileroVad ?? false);
-  }
-
-  /// 打开下载管理页
-  Future<void> _openDownloadManager() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const DownloadManagerScreen()),
-    );
-    if (mounted) await _refresh();
   }
 
   /// 取消某个包的下载（从卡片上点「取消」时用）
@@ -554,23 +575,51 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = appColorsOf(context);
+    final body = RefreshIndicator(
+      onRefresh: _refresh,
+      color: Colors.blue,
+      child: ListView(
+        controller: _scrollController,
+        padding: const EdgeInsets.all(16),
+        children: [
+          _buildStatusCard(),
+          const SizedBox(height: 16),
+          _buildDownloadAllCard(),
+          const SizedBox(height: 16),
+          _buildDownloadCard(),
+          const SizedBox(height: 16),
+          // v0.35.0：下载队列（概览 / 并发 / 下载源 / 任务列表）
+          // 与模型管理合并到同一页 —— 用户反馈「底栏是下载，右上角
+          // 又有一个下载小标，冲突了」，所以两页合成一页，不再有
+          // 单独的「下载管理」入口图标。
+          KeyedSubtree(
+            key: _queueKey,
+            child: const DownloadQueuePanel(),
+          ),
+          const SizedBox(height: 16),
+          _buildDirectoryCard(),
+          const SizedBox(height: 16),
+          _buildFileListCard(),
+          const SizedBox(height: 16),
+          _buildManualGuideCard(),
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+
+    // 嵌入 Tab：外框（含底部导航）由 HomeScreen 提供，不再套 Scaffold。
+    if (widget.embedded) {
+      return body;
+    }
+
     return Scaffold(
-      backgroundColor: const Color(0xFF121212),
+      backgroundColor: colors.scaffold,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF1E1E1E),
+        backgroundColor: colors.scaffold,
         elevation: 0,
         title: const Text('模型管理'),
         actions: [
-          // 下载管理入口（v0.21.0）：队列 / 并发 / 后台 / 下载源都在这页
-          IconButton(
-            onPressed: _openDownloadManager,
-            icon: Badge(
-              isLabelVisible: _downloads.activeCount > 0,
-              label: Text('${_downloads.activeCount}'),
-              child: const Icon(Icons.downloading_rounded),
-            ),
-            tooltip: '下载管理',
-          ),
           IconButton(
             onPressed: _loading ? null : _refresh,
             icon: const Icon(Icons.refresh_rounded),
@@ -578,29 +627,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: RefreshIndicator(
-          onRefresh: _refresh,
-          color: Colors.blue,
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              _buildStatusCard(),
-              const SizedBox(height: 16),
-              _buildDownloadAllCard(),
-              const SizedBox(height: 16),
-              _buildDownloadCard(),
-              const SizedBox(height: 16),
-              _buildDirectoryCard(),
-              const SizedBox(height: 16),
-              _buildFileListCard(),
-              const SizedBox(height: 16),
-              _buildManualGuideCard(),
-              const SizedBox(height: 24),
-            ],
-          ),
-        ),
-      ),
+      body: SafeArea(child: body),
     );
   }
 
@@ -647,7 +674,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: appColorsOf(context).card,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: accent.withValues(alpha: 0.3)),
       ),
@@ -698,7 +725,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           const SizedBox(height: 8),
           Text(
             subtitle,
-            style: TextStyle(color: Colors.grey[500], fontSize: 12, height: 1.5),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 12, height: 1.5),
           ),
         ],
       ),
@@ -742,7 +769,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           end: Alignment.bottomRight,
           colors: [
             Colors.blue.withValues(alpha: 0.18),
-            const Color(0xFF1E1E1E),
+            appColorsOf(context).card,
           ],
         ),
         borderRadius: BorderRadius.circular(18),
@@ -756,11 +783,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               const Icon(Icons.cloud_download_rounded,
                   size: 18, color: Colors.blue),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
                   '一键下载缺失组件',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: appColorsOf(context).textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
                   ),
@@ -772,7 +799,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           Text(
             '将同时下载：${missing.join('、')}。'
             '可在「下载管理」里调整同时下载的数量（默认 3 个）。',
-            style: TextStyle(color: Colors.grey[500], fontSize: 11, height: 1.6),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11, height: 1.6),
           ),
           const SizedBox(height: 12),
           SizedBox(
@@ -867,7 +894,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         children: [
           Text(
             '识别引擎',
-            style: TextStyle(color: Colors.grey[400], fontSize: 12),
+            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -881,8 +908,10 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   spec.label,
                   style: TextStyle(
                     color: !available
-                        ? Colors.grey[600]
-                        : (selected ? Colors.white : Colors.grey[300]),
+                        ? appColorsOf(context).textMuted
+                        : (selected
+                            ? appColorsOf(context).textPrimary
+                            : appColorsOf(context).textSecondary),
                     fontSize: 12,
                   ),
                 ),
@@ -898,11 +927,13 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                     ? null
                     : (_) => setState(() => _asrEngineId = spec.engineId),
                 selectedColor: Colors.blue.withValues(alpha: 0.3),
-                backgroundColor: const Color(0xFF2A2A2A),
+                backgroundColor: appColorsOf(context).cardSunk,
                 side: BorderSide(
                   color: !available
-                      ? Colors.white10
-                      : (selected ? Colors.blue : Colors.white10),
+                      ? appColorsOf(context).divider
+                      : (selected
+                          ? Colors.blue
+                          : appColorsOf(context).divider),
                 ),
               );
             }).toList(),
@@ -914,7 +945,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 : (isStreaming
                     ? (ModelCatalog.asrVariantDetails[_variant] ?? '')
                     : (engineSpec?.description ?? '')),
-            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.5),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11, height: 1.5),
           ),
 
           // ---- 流式引擎才需要选语种 ----
@@ -922,7 +953,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             const SizedBox(height: 12),
             Text(
               '识别语种',
-              style: TextStyle(color: Colors.grey[400], fontSize: 12),
+              style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -934,7 +965,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   label: Text(
                     ModelCatalog.asrVariantLabels[v] ?? v.name,
                     style: TextStyle(
-                      color: selected ? Colors.white : Colors.grey[300],
+                      color: selected
+                          ? appColorsOf(context).textPrimary
+                          : appColorsOf(context).textSecondary,
                       fontSize: 12,
                     ),
                   ),
@@ -942,9 +975,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                   // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
                   onSelected: (_) => setState(() => _variant = v),
                   selectedColor: Colors.blue.withValues(alpha: 0.3),
-                  backgroundColor: const Color(0xFF2A2A2A),
+                  backgroundColor: appColorsOf(context).cardSunk,
                   side: BorderSide(
-                    color: selected ? Colors.blue : Colors.white10,
+                    color: selected
+                        ? Colors.blue
+                        : appColorsOf(context).divider,
                   ),
                 );
               }).toList(),
@@ -1000,7 +1035,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         children: [
           Text(
             'VAD 后端',
-            style: TextStyle(color: Colors.grey[400], fontSize: 12),
+            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -1012,7 +1047,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 label: Text(
                   vadBackendLabel(backend),
                   style: TextStyle(
-                    color: selected ? Colors.white : Colors.grey[300],
+                    color: selected
+                        ? appColorsOf(context).textPrimary
+                        : appColorsOf(context).textSecondary,
                     fontSize: 11,
                   ),
                 ),
@@ -1020,9 +1057,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
                 onSelected: (_) => setState(() => _vadBackend = backend),
                 selectedColor: Colors.teal.withValues(alpha: 0.35),
-                backgroundColor: const Color(0xFF2A2A2A),
+                backgroundColor: appColorsOf(context).cardSunk,
                 side: BorderSide(
-                  color: selected ? Colors.tealAccent : Colors.white10,
+                  color: selected
+                      ? Colors.tealAccent
+                      : appColorsOf(context).divider,
                 ),
               );
             }).toList(),
@@ -1030,7 +1069,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           const SizedBox(height: 6),
           Text(
             vadBackendDescription(_vadBackend),
-            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 10, height: 1.5),
           ),
           const SizedBox(height: 10),
           _buildSizeLine(pack),
@@ -1062,7 +1101,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         children: [
           Text(
             '翻译模型',
-            style: TextStyle(color: Colors.grey[400], fontSize: 12),
+            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 8),
           Wrap(
@@ -1075,7 +1114,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 label: Text(
                   spec.label,
                   style: TextStyle(
-                    color: selected ? Colors.white : Colors.grey[300],
+                    color: selected
+                        ? appColorsOf(context).textPrimary
+                        : appColorsOf(context).textSecondary,
                     fontSize: 11,
                   ),
                 ),
@@ -1083,9 +1124,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
                 onSelected: (_) => setState(() => _mtVariant = v),
                 selectedColor: Colors.purple.withValues(alpha: 0.35),
-                backgroundColor: const Color(0xFF2A2A2A),
+                backgroundColor: appColorsOf(context).cardSunk,
                 side: BorderSide(
-                  color: selected ? Colors.purpleAccent : Colors.white10,
+                  color: selected
+                      ? Colors.purpleAccent
+                      : appColorsOf(context).divider,
                 ),
               );
             }).toList(),
@@ -1093,7 +1136,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           const SizedBox(height: 6),
           Text(
             ModelCatalog.mtSpec(_mtVariant).description,
-            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 10, height: 1.5),
           ),
           const SizedBox(height: 10),
           _buildSizeLine(pack),
@@ -1122,7 +1165,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           end: Alignment.bottomRight,
           colors: [
             accent.withValues(alpha: 0.12),
-            const Color(0xFF1E1E1E),
+            appColorsOf(context).card,
           ],
         ),
         borderRadius: BorderRadius.circular(18),
@@ -1143,7 +1186,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 child: Text(
                   title,
                   style: const TextStyle(
-                    color: Colors.white,
+                    color: appColorsOf(context).textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1155,7 +1198,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           const SizedBox(height: 6),
           Text(
             subtitle,
-            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11, height: 1.6),
           ),
           const SizedBox(height: 14),
           child,
@@ -1167,12 +1210,13 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   Widget _buildSizeLine(ModelPack pack) {
     return Row(
       children: [
-        Icon(Icons.data_usage_rounded, size: 14, color: Colors.grey[500]),
+        Icon(Icons.data_usage_rounded,
+            size: 14, color: appColorsOf(context).textMuted),
         const SizedBox(width: 6),
         Text(
           '约 ${pack.totalSizeLabel} · ${pack.files.length} 个文件',
           style: TextStyle(
-            color: Colors.grey[400],
+            color: appColorsOf(context).textSecondary,
             fontSize: 12,
             fontWeight: FontWeight.w500,
           ),
@@ -1325,7 +1369,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           child: LinearProgressIndicator(
             value: task.fraction,
             minHeight: 6,
-            backgroundColor: const Color(0xFF2A2A2A),
+            backgroundColor: appColorsOf(context).cardSunk,
             valueColor: AlwaysStoppedAnimation<Color>(accent),
           ),
         ),
@@ -1337,7 +1381,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             Text(
               meta.join(' · '),
               style: TextStyle(
-                color: Colors.grey[500],
+                color: appColorsOf(context).textMuted,
                 fontSize: 10,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
@@ -1345,7 +1389,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             if (task.fileCount > 0 && task.state == DownloadTaskState.running)
               Text(
                 '文件 ${task.fileIndex}/${task.fileCount}',
-                style: TextStyle(color: Colors.grey[700], fontSize: 10),
+                style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 10),
               ),
           ],
         ),
@@ -1356,7 +1400,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             style: TextStyle(
               color: task.state == DownloadTaskState.failed
                   ? Colors.redAccent
-                  : Colors.grey[500],
+                  : appColorsOf(context).textMuted,
               fontSize: 10,
               height: 1.5,
             ),
@@ -1375,12 +1419,12 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: appColorsOf(context).card,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
           color: isCustom
               ? Colors.greenAccent.withValues(alpha: 0.3)
-              : Colors.white10,
+              : appColorsOf(context).divider,
         ),
       ),
       child: Column(
@@ -1398,7 +1442,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 child: Text(
                   '模型目录',
                   style: TextStyle(
-                    color: Colors.white,
+                    color: appColorsOf(context).textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1422,7 +1466,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             isCustom
                 ? '正在使用自定义目录（重启后仍然生效）'
                 : '默认存储在应用私有目录；也可以改成 SD 卡或 Download 下的任意文件夹。',
-            style: TextStyle(color: Colors.grey[600], fontSize: 11, height: 1.6),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11, height: 1.6),
           ),
           if (path.isNotEmpty) ...[
             const SizedBox(height: 10),
@@ -1432,7 +1476,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF2A2A2A),
+                  color: appColorsOf(context).cardSunk,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
@@ -1440,14 +1484,14 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                     Icon(
                       Icons.folder_open_rounded,
                       size: 16,
-                      color: Colors.grey[400],
+                      color: appColorsOf(context).textSecondary,
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         path,
                         style: TextStyle(
-                          color: Colors.grey[400],
+                          color: appColorsOf(context).textSecondary,
                           fontSize: 11,
                           fontFamily: 'monospace',
                         ),
@@ -1456,7 +1500,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Icon(Icons.copy_rounded, size: 14, color: Colors.grey[500]),
+                    Icon(Icons.copy_rounded,
+                        size: 14, color: appColorsOf(context).textMuted),
                   ],
                 ),
               ),
@@ -1474,9 +1519,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: appColorsOf(context).card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: appColorsOf(context).divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1485,10 +1530,10 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             children: [
               Icon(Icons.description_rounded, size: 18, color: Colors.blue[300]),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '已检测到的文件',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: appColorsOf(context).textPrimary,
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1497,7 +1542,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               if (status != null && !status.hasError)
                 Text(
                   '${status.presentCount} 个',
-                  style: TextStyle(color: Colors.grey[500], fontSize: 11),
+                  style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11),
                 ),
             ],
           ),
@@ -1541,11 +1586,11 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           ),
           if (status != null && status.presentFiles.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Divider(color: Colors.white.withValues(alpha: 0.06), height: 1),
+            Divider(color: appColorsOf(context).divider, height: 1),
             const SizedBox(height: 10),
             Text(
               '实际文件',
-              style: TextStyle(color: Colors.grey[600], fontSize: 10),
+              style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 10),
             ),
             const SizedBox(height: 4),
             ...status.presentFiles.map(
@@ -1554,7 +1599,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 child: Text(
                   '· $name',
                   style: TextStyle(
-                    color: Colors.grey[500],
+                    color: appColorsOf(context).textMuted,
                     fontSize: 10,
                     fontFamily: 'monospace',
                   ),
@@ -1594,7 +1639,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
 
     final color = ready
         ? Colors.greenAccent
-        : (optional ? Colors.grey[600] : Colors.orangeAccent);
+        : (optional ? appColorsOf(context).textMuted : Colors.orangeAccent);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -1610,7 +1655,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             child: Text(
               label,
               style: TextStyle(
-                color: ready ? Colors.white : Colors.grey[400],
+                color: ready
+                    ? appColorsOf(context).textPrimary
+                    : appColorsOf(context).textSecondary,
                 fontSize: 12,
               ),
             ),
@@ -1618,7 +1665,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           if (optional && !ready)
             Text(
               '可选',
-              style: TextStyle(color: Colors.grey[700], fontSize: 9),
+              style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 9),
             ),
         ],
       ),
@@ -1630,9 +1677,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E1E1E),
+        color: appColorsOf(context).card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white10),
+        border: Border.all(color: appColorsOf(context).divider),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1641,10 +1688,10 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             children: [
               Icon(Icons.terminal_rounded, size: 18, color: Colors.blue[300]),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '手动放入模型',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: appColorsOf(context).textPrimary,
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1657,16 +1704,16 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             '文件名只要以 encoder / decoder / joiner / tokens 开头（扩展名 .onnx 或 .txt），'
             '翻译模型以 .gguf 结尾，都能被自动识别。\n\n'
             '用 ADB 推送时请替换 <包名> 与 <目录>：',
-            style: TextStyle(color: Colors.grey[400], fontSize: 11, height: 1.7),
+            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 11, height: 1.7),
           ),
           const SizedBox(height: 10),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFF0D0D0D),
+              color: appColorsOf(context).cardSunk,
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: Colors.white10),
+              border: Border.all(color: appColorsOf(context).divider),
             ),
             child: const SelectableText(
               'adb push encoder.onnx  <目录>/\n'
@@ -1687,7 +1734,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           const SizedBox(height: 10),
           Text(
             '放入后回到本页下拉刷新即可重新检测。',
-            style: TextStyle(color: Colors.grey[600], fontSize: 10, height: 1.5),
+            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 10, height: 1.5),
           ),
         ],
       ),
