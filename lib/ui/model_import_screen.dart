@@ -234,7 +234,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 TextField(
                   controller: controller,
                   autofocus: true,
-                  style: const TextStyle(color: appColorsOf(context).textPrimary, fontSize: 13),
+                  style: TextStyle(
+                      color: appColorsOf(context).textPrimary, fontSize: 13),
                   // 单行：路径是单行的，允许多行会让回车变成换行而不是提交
                   maxLines: 1,
                   textInputAction: TextInputAction.done,
@@ -398,7 +399,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               for (final pack in pending) ...[
                 Text(
                   pack.label,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: appColorsOf(context).textPrimary,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -1185,7 +1186,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(
+                  style: TextStyle(
                     color: appColorsOf(context).textPrimary,
                     fontSize: 15,
                     fontWeight: FontWeight.w600,
@@ -1438,7 +1439,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 color: isCustom ? Colors.greenAccent : Colors.blue[300],
               ),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
                   '模型目录',
                   style: TextStyle(
