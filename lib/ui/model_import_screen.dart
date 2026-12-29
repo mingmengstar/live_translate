@@ -26,13 +26,17 @@ import 'package:live_translate/core/theme/app_theme.dart';
 import 'package:live_translate/ui/download_queue_panel.dart';
 
 class ModelImportScreen extends StatefulWidget {
-  const ModelImportScreen({super.key, this.embedded = false});
+  const ModelImportScreen({super.key, this.embedded = false, this.topInset = 0});
 
   /// v0.35.0：作为底部导航「下载」Tab 嵌入时为 true。
   ///
   /// 嵌入时不再套自己的 Scaffold / AppBar —— 外框由 HomeScreen 提供，
   /// 否则会在 Tab 里多出一条标题栏。
   final bool embedded;
+
+  /// v0.36.0：外部毛玻璃顶栏的高度。滚动内容顶部让出这么多，
+  /// 首屏不被玻璃条盖住，滚动时内容能从玻璃条背后经过。
+  final double topInset;
 
   @override
   State<ModelImportScreen> createState() => _ModelImportScreenState();
@@ -41,6 +45,10 @@ class ModelImportScreen extends StatefulWidget {
 class _ModelImportScreenState extends State<ModelImportScreen> {
   ModelStatus? _status;
   bool _loading = true;
+
+  /// v0.36.0：模型下载卡片（ASR / VAD / MT）收进一个可折叠栏，
+  /// 默认收起（用户要求「点一下，下面会展示有什么模型」）。
+  bool _modelsExpanded = false;
 
   /// 当前选择的识别模型语种
   AsrModelVariant _variant = AsrModelVariant.zhEn;
@@ -582,7 +590,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       color: Colors.blue,
       child: ListView(
         controller: _scrollController,
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.fromLTRB(16, 16 + widget.topInset, 16, 16),
         children: [
           _buildStatusCard(),
           const SizedBox(height: 16),
@@ -602,8 +610,6 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           _buildDirectoryCard(),
           const SizedBox(height: 16),
           _buildFileListCard(),
-          const SizedBox(height: 16),
-          _buildManualGuideCard(),
           const SizedBox(height: 24),
         ],
       ),
@@ -688,10 +694,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
                 const SizedBox(
                   width: 18,
                   height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(Colors.grey),
-                  ),
+                  child: Icon(Icons.hourglass_top_rounded,
+                      size: 18, color: Colors.grey),
                 )
               else
                 Icon(
@@ -853,14 +857,72 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   // ---------------------------------------------------------------------------
 
   Widget _buildDownloadCard() {
-    return Column(
-      children: [
-        _buildAsrDownloadCard(),
-        const SizedBox(height: 12),
-        _buildVadDownloadCard(),
-        const SizedBox(height: 12),
-        _buildMtDownloadCard(),
-      ],
+    final colors = appColorsOf(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.divider),
+      ),
+      child: Column(
+        children: [
+          // 折叠栏标题：点一下展开 / 收起三张模型卡
+          InkWell(
+            key: const ValueKey<String>('download-models-toggle'),
+            borderRadius: BorderRadius.circular(18),
+            onTap: () =>
+                setState(() => _modelsExpanded = !_modelsExpanded),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 14, 16),
+              child: Row(
+                children: [
+                  const Icon(Icons.download_for_offline_rounded,
+                      size: 18, color: Colors.blue),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '下载模型',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _modelsExpanded ? '收起' : '展开',
+                    style: TextStyle(
+                        color: colors.textMuted, fontSize: 12),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _modelsExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 20,
+                    color: colors.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_modelsExpanded) ...[
+            Divider(height: 1, color: colors.divider),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: [
+                  _buildAsrDownloadCard(),
+                  const SizedBox(height: 12),
+                  _buildVadDownloadCard(),
+                  const SizedBox(height: 12),
+                  _buildMtDownloadCard(),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -1668,75 +1730,6 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               '可选',
               style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 9),
             ),
-        ],
-      ),
-    );
-  }
-
-  /// 手动放置说明
-  Widget _buildManualGuideCard() {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: appColorsOf(context).card,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: appColorsOf(context).divider),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.terminal_rounded, size: 18, color: Colors.blue[300]),
-              const SizedBox(width: 8),
-              Text(
-                '手动放入模型',
-                style: TextStyle(
-                  color: appColorsOf(context).textPrimary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '如果你已经有现成的模型文件，直接把它们复制到上面的模型目录即可。'
-            '文件名只要以 encoder / decoder / joiner / tokens 开头（扩展名 .onnx 或 .txt），'
-            '翻译模型以 .gguf 结尾，都能被自动识别。\n\n'
-            '用 ADB 推送时请替换 <包名> 与 <目录>：',
-            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 11, height: 1.7),
-          ),
-          const SizedBox(height: 10),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: appColorsOf(context).cardSunk,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: appColorsOf(context).divider),
-            ),
-            child: const SelectableText(
-              'adb push encoder.onnx  <目录>/\n'
-              'adb push decoder.onnx  <目录>/\n'
-              'adb push joiner.onnx   <目录>/\n'
-              'adb push tokens.txt    <目录>/\n'
-              'adb push silero_vad.onnx <目录>/\n'
-              'adb push ten-vad.onnx    <目录>/\n'
-              'adb push *.gguf         <目录>/',
-              style: TextStyle(
-                color: Colors.greenAccent,
-                fontSize: 10,
-                fontFamily: 'monospace',
-                height: 1.7,
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            '放入后回到本页下拉刷新即可重新检测。',
-            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 10, height: 1.5),
-          ),
         ],
       ),
     );

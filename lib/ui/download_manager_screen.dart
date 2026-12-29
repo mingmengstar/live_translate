@@ -25,10 +25,13 @@ import 'package:live_translate/ui/model_import_screen.dart';
 
 /// 下载 Tab（v0.35.0：模型管理 + 下载队列合并为同一页）
 class DownloadTab extends StatelessWidget {
-  const DownloadTab({super.key});
+  const DownloadTab({super.key, this.topInset = 0});
+
+  /// v0.36.0：顶部毛玻璃条高度。
+  final double topInset;
 
   @override
   Widget build(BuildContext context) {
-    return const ModelImportScreen(embedded: true);
+    return ModelImportScreen(embedded: true, topInset: topInset);
   }
 }

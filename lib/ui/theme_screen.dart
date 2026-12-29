@@ -27,11 +27,15 @@ class SettingsTabHost extends StatefulWidget {
     required this.themeMode,
     required this.palette,
     required this.onChanged,
+    this.topInset = 0,
   });
 
   final AppThemeMode themeMode;
   final MonetPalette palette;
   final void Function(AppThemeMode mode, MonetPalette palette) onChanged;
+
+  /// v0.36.0：顶部毛玻璃条高度，滚动内容顶部让出。
+  final double topInset;
 
   @override
   State<SettingsTabHost> createState() => _SettingsTabHostState();
@@ -44,6 +48,7 @@ class _SettingsTabHostState extends State<SettingsTabHost> {
       themeMode: widget.themeMode,
       palette: widget.palette,
       onThemeChanged: widget.onChanged,
+      topInset: widget.topInset,
     );
   }
 }
@@ -54,11 +59,15 @@ class SettingsTab extends StatefulWidget {
     required this.themeMode,
     required this.palette,
     required this.onThemeChanged,
+    this.topInset = 0,
   });
 
   final AppThemeMode themeMode;
   final MonetPalette palette;
   final void Function(AppThemeMode mode, MonetPalette palette) onThemeChanged;
+
+  /// v0.36.0：顶部毛玻璃条高度。
+  final double topInset;
 
   @override
   State<SettingsTab> createState() => _SettingsTabState();
@@ -71,7 +80,7 @@ class _SettingsTabState extends State<SettingsTab> {
     return SafeArea(
       bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
+        padding: EdgeInsets.fromLTRB(16, 16 + widget.topInset, 16, 120),
         children: [
           _sectionTitle(context, '外观'),
           const SizedBox(height: 10),

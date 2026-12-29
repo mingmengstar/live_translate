@@ -54,6 +54,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
 
+    // v0.36.0：三张模型卡收进了可折叠的「下载模型」栏，默认收起。
+    // 先点开折叠栏，才能看到下载按钮。
+    await tester.tap(find.byKey(const ValueKey<String>('download-models-toggle')));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
     final buttons = find.widgetWithText(FilledButton, '下载并安装');
     final totalBefore = buttons.evaluate().length;
     expect(totalBefore, greaterThanOrEqualTo(2));

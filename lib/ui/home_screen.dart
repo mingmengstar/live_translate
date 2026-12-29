@@ -16,6 +16,7 @@ import 'package:live_translate/ui/main_screen.dart';
 import 'package:live_translate/ui/theme_screen.dart';
 import 'package:live_translate/ui/widgets/app_bottom_nav.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
+import 'package:live_translate/ui/widgets/glass_top_bar.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -44,6 +45,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 当前底部导航 Tab（v0.33.0）：0=翻译 1=下载 2=设置
   int _tabIndex = 0;
+
+  /// v0.36.0：已访问过的 Tab。IndexedStack 会预构建所有子页，
+  /// 导致没打开过的「下载」页也在后台跑 _refresh() / 监听队列，
+  /// 既浪费又在 flutter test 里干扰 pumpAndSettle。改成首次访问才构建。
+  final Set<int> _visitedTabs = <int>{0};
 
   @override
   void initState() {
@@ -111,12 +117,27 @@ class _HomeScreenState extends State<HomeScreen> {
                 index: _tabIndex,
                 children: [
                   _buildTranslateHome(context, service),
-                  const DownloadTab(),
-                  SettingsTabHost(
-                    themeMode: widget.themeMode,
-                    palette: widget.palette,
-                    onChanged: _handleThemeChanged,
-                  ),
+                  // v0.36.0：下载 / 设置 Tab 也挂同款毛玻璃标题条，
+                  // 内容传 topInset 让出首屏，滚动时从玻璃后透出。
+                  if (_visitedTabs.contains(1))
+                    _buildGlassTab(
+                      '模型下载',
+                      const DownloadTab(topInset: kGlassTopBarHeight),
+                    )
+                  else
+                    const SizedBox.shrink(),
+                  if (_visitedTabs.contains(2))
+                    _buildGlassTab(
+                      '设置',
+                      SettingsTabHost(
+                        themeMode: widget.themeMode,
+                        palette: widget.palette,
+                        onChanged: _handleThemeChanged,
+                        topInset: kGlassTopBarHeight,
+                      ),
+                    )
+                  else
+                    const SizedBox.shrink(),
                 ],
               ),
             ),
@@ -139,7 +160,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
               currentIndex: _tabIndex,
-              onTap: (i) => setState(() => _tabIndex = i),
+              onTap: (i) => setState(() {
+                _tabIndex = i;
+                _visitedTabs.add(i);
+              }),
             ),
           ],
         ),
@@ -153,26 +177,80 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.onThemeChanged?.call(mode, palette);
   }
 
+  /// v0.36.0：给滚动型 Tab 套一个毛玻璃标题条。
+  ///
+  /// 结构与翻译 Tab 相同：Stack 底层是滚动内容（顶部让出
+  /// [kGlassTopBarHeight]），上层是玻璃条。标题文本无交互。
+  Widget _buildGlassTab(String title, Widget body) {
+    return Stack(
+      children: [
+        Positioned.fill(child: body),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+            child: GlassTopBar(
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: appColorsOf(context).textPrimary,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   /// 翻译 Tab（v0.33.0）
   ///
   /// 顶部固定品牌行（含模型状态徽章与导入入口），下面直接复用
   /// `MainScreen(embedded: true)` —— 引擎选择 / 服务状态 / 语言设置
   /// 这套实现只有一份，避免两处分叉。
   Widget _buildTranslateHome(BuildContext context, TranslationService service) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 12, 4),
-          child: _buildBrandHeader(),
-        ),
-        // 悬浮窗异常提示：必须放首屏（BUG-2 回归约束，见 ui_regression_test）。
-        // 放在品牌行与嵌入翻译页之间，覆盖整宽。
-        if (service.overlayNote != null)
+    // v0.36.0：顶部品牌行改为毛玻璃高透悬浮条 ——
+    // 用户要求「顶部有毛玻璃高透的那种效果，不然太突兀」。
+    // 用 Stack 让滚动内容铺满整屏（能滚到玻璃条背后），
+    // 玻璃条覆盖在上层做背景模糊，内容从玻璃后透出。
+    // 悬浮窗异常提示是罕见态：保留原来的上下结构，避免提示条被玻璃条遮住。
+    if (service.overlayNote != null) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+            child: GlassTopBar(child: _buildBrandHeader()),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: _buildOverlayAlert(service),
           ),
-        const Expanded(child: MainScreen(embedded: true)),
+          const Expanded(child: MainScreen(embedded: true)),
+        ],
+      );
+    }
+
+    // 常规态：滚动区铺满整屏（内容能滚到玻璃条背后），
+    // 玻璃条固定浮在上层做背景模糊，滚动内容从玻璃后透出来。
+    return Stack(
+      children: [
+        const Positioned.fill(
+          child: MainScreen(embedded: true, topInset: kGlassTopBarHeight),
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
+            child: GlassTopBar(child: _buildBrandHeader()),
+          ),
+        ),
       ],
     );
   }
@@ -437,3 +515,4 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 }
+

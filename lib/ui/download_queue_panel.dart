@@ -37,6 +37,9 @@ class DownloadQueuePanel extends StatefulWidget {
 class _DownloadQueuePanelState extends State<DownloadQueuePanel> {
   DownloadMirrorMode _mirror = AppSettingsStore.instance.downloadMirror;
 
+  /// v0.36.0：队列面板收进一个可折叠栏，默认收起。
+  bool _expanded = false;
+
   @override
   void initState() {
     super.initState();
@@ -61,100 +64,106 @@ class _DownloadQueuePanelState extends State<DownloadQueuePanel> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = appColorsOf(context);
     return ListenableBuilder(
       listenable: DownloadManager.instance,
       builder: (context, _) {
         final manager = DownloadManager.instance;
         final tasks = manager.tasks;
-        return Column(
-          // stretch：内嵌在 ListView 里时卡片必须撑满宽度，
-          // 用 start 会让卡片按内容收缩，右侧留白很难看。
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildSummaryCard(manager),
-            const SizedBox(height: 14),
-            _buildConcurrencyCard(),
-            const SizedBox(height: 14),
-            _buildMirrorCard(),
-            const SizedBox(height: 14),
-            if (tasks.isEmpty)
-              _buildEmptyCard()
-            else
-              ...tasks.map(_buildTaskCard),
-          ],
+        final running = tasks
+            .where((t) => t.state == DownloadTaskState.running)
+            .length;
+        final queued =
+            tasks.where((t) => t.state == DownloadTaskState.queued).length;
+
+        final String statusText;
+        if (running > 0) {
+          statusText = '正在下载 $running 个任务';
+        } else if (queued > 0) {
+          statusText = '$queued 个任务排队中';
+        } else if (tasks.isNotEmpty) {
+          statusText = '${tasks.length} 个任务';
+        } else {
+          statusText = '并发 / 下载源';
+        }
+
+        return Container(
+          decoration: BoxDecoration(
+            color: colors.card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: colors.divider),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                key: const ValueKey<String>('download-queue-toggle'),
+                borderRadius: BorderRadius.circular(16),
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+                  child: Row(
+                    children: [
+                      Icon(Icons.download_rounded,
+                          size: 18,
+                          color: running > 0
+                              ? Colors.blue
+                              : colors.textSecondary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '下载任务与设置',
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        statusText,
+                        style: TextStyle(
+                          color: running > 0
+                              ? Colors.blue
+                              : colors.textMuted,
+                          fontSize: 11,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        _expanded
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 20,
+                        color: colors.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_expanded) ...[
+                Divider(height: 1, color: colors.divider),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (tasks.isNotEmpty)
+                        ...tasks.map(_buildTaskCard),
+                      _buildConcurrencyCard(),
+                      const SizedBox(height: 14),
+                      _buildMirrorCard(),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
         );
       },
     );
   }
 
-  /// 顶部概览：一句话说清「现在在干什么」
-  Widget _buildSummaryCard(DownloadManager manager) {
-    final colors = appColorsOf(context);
-    final running = manager.tasks
-        .where((t) => t.state == DownloadTaskState.running)
-        .length;
-    final queued =
-        manager.tasks.where((t) => t.state == DownloadTaskState.queued).length;
-    final String title;
-    final String subtitle;
-    final Color accent;
-    if (running > 0) {
-      accent = Colors.blue;
-      title = '正在下载 $running 个任务';
-      subtitle = queued > 0
-          ? '另有 $queued 个排队中。可以切到别的 App 或锁屏，下载会在后台继续。'
-          : '可以切到别的 App 或锁屏，下载会在后台继续。';
-    } else if (queued > 0) {
-      accent = Colors.blue;
-      title = '$queued 个任务排队中';
-      subtitle = '马上开始';
-    } else if (manager.tasks
-        .any((t) => t.state == DownloadTaskState.completed)) {
-      accent = Colors.greenAccent;
-      title = '下载已完成';
-      subtitle = '模型文件已就位，可以回到上面的卡片切换引擎。';
-    } else {
-      accent = Colors.grey;
-      title = '当前没有下载任务';
-      subtitle = '在上面选好要下的模型，点「下载并安装」后任务会出现在这里。';
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: colors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: accent.withValues(alpha: 0.3)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(Icons.download_rounded, size: 18, color: accent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  title,
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            subtitle,
-            style: TextStyle(
-                color: colors.textMuted, fontSize: 11, height: 1.6),
-          ),
-        ],
-      ),
-    );
-  }
 
   /// 并发数选择
   ///
@@ -313,35 +322,6 @@ class _DownloadQueuePanelState extends State<DownloadQueuePanel> {
     );
   }
 
-  Widget _buildEmptyCard() {
-    final colors = appColorsOf(context);
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: colors.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colors.divider),
-      ),
-      child: Column(
-        children: [
-          Icon(Icons.inbox_rounded, size: 36, color: colors.textMuted),
-          const SizedBox(height: 10),
-          Text(
-            '还没有下载任务',
-            style: TextStyle(color: colors.textSecondary, fontSize: 13),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '在上面点任意「下载并安装」后，任务会出现在这里，\n'
-            '并且支持同时下载、后台下载、断点续传。',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: colors.textMuted, fontSize: 11, height: 1.6),
-          ),
-        ],
-      ),
-    );
-  }
 
   Widget _buildTaskCard(DownloadTask task) {
     final colors = appColorsOf(context);

@@ -46,7 +46,7 @@ const double kDropdownItemHeight = 48.0;
 const double kDropdownMenuMaxHeight = kDropdownItemHeight * 6 + 16;
 
 class MainScreen extends StatefulWidget {
-  const MainScreen({super.key, this.embedded = false});
+  const MainScreen({super.key, this.embedded = false, this.topInset = 0});
 
   /// v0.33.0：作为首页「翻译」Tab 的内容嵌入时为 true。
   ///
@@ -54,6 +54,10 @@ class MainScreen extends StatefulWidget {
   /// 由宿主（`HomeScreen`）提供三 Tab 外框。这样引擎选择、服务状态、
   /// 语言设置这套复杂实现**只有一份**，不会出现两处走偏。
   final bool embedded;
+
+  /// v0.36.0：外部毛玻璃顶栏的高度。滚动内容顶部让出这么多，
+  /// 让首屏内容从玻璃条下方开始，滚动时能从玻璃条背后经过。
+  final double topInset;
 
   @override
   State<MainScreen> createState() => _MainScreenState();
@@ -69,6 +73,9 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   ///
   /// 0 = 翻译，1 = 下载，2 = 设置。
   int _tabIndex = 0;
+
+  /// v0.36.0：已访问的 Tab（首次访问才构建，理由同 HomeScreen）。
+  final Set<int> _visitedTabs = <int>{0};
 
   /// 设置 Tab 的主题状态（v0.33.0）
   AppThemeMode _themeMode = AppSettingsStore.defaultThemeMode;
@@ -198,12 +205,18 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                     index: _tabIndex,
                     children: [
                       _buildTranslateTab(context, service),
-                      const DownloadTab(),
-                      SettingsTabHost(
-                        themeMode: _themeMode,
-                        palette: _themePalette,
-                        onChanged: _onThemeChanged,
-                      ),
+                      if (_visitedTabs.contains(1))
+                        const DownloadTab()
+                      else
+                        const SizedBox.shrink(),
+                      if (_visitedTabs.contains(2))
+                        SettingsTabHost(
+                          themeMode: _themeMode,
+                          palette: _themePalette,
+                          onChanged: _onThemeChanged,
+                        )
+                      else
+                        const SizedBox.shrink(),
                     ],
                   ),
                 ),
@@ -227,7 +240,10 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
                     ),
                   ],
                   currentIndex: _tabIndex,
-                  onTap: (i) => setState(() => _tabIndex = i),
+                  onTap: (i) => setState(() {
+                    _tabIndex = i;
+                    _visitedTabs.add(i);
+                  }),
                 ),
               ],
             ),
@@ -249,7 +265,7 @@ class _MainScreenState extends State<MainScreen> with TickerProviderStateMixin {
   /// 已按用户要求移除：悬浮窗诊断卡、性能诊断卡、字幕历史卡。
   Widget _buildTranslateTab(BuildContext context, TranslationService service) {
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      padding: EdgeInsets.fromLTRB(16, widget.topInset, 16, 24),
       child: Column(
         children: [
           // 嵌入模式下由宿主（HomeScreen）提供品牌行，这里不再重复 header
