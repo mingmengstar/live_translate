@@ -514,15 +514,14 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
 
   /// 当前选择的识别包（流式 / 离线引擎）
   ///
-  /// v0.37.0：流式引擎从「按语种单套」改成「全部语种合并包」——
-  /// 用户要求删掉识别语种栏，默认有多少种就下全。
+  /// v0.37.2：恢复按语种下载（用户要求「还是选定语种下载吧」）。
   ModelPack _currentAsrPack() {
     final isStreaming = _asrEngineId == ModelCatalog.streamingEngineId;
     if (!isStreaming) {
       final spec = ModelCatalog.engineSpecById(_asrEngineId);
       return ModelCatalog.engineOnlyPack(spec!);
     }
-    return ModelCatalog.asrAllVariantsPack();
+    return ModelCatalog.asrOnlyPack(variant: _variant);
   }
 
   /// 指定 VAD 后端是否已装
@@ -946,7 +945,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     final isStreaming = _asrEngineId == ModelCatalog.streamingEngineId;
     final engineSpec = ModelCatalog.engineSpecById(_asrEngineId);
     final pack = isStreaming
-        ? ModelCatalog.asrAllVariantsPack()
+        ? ModelCatalog.asrOnlyPack(variant: _variant)
         : ModelCatalog.engineOnlyPack(engineSpec!);
     final done = _isEngineInstalled(_asrEngineId);
 
@@ -985,6 +984,33 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             ],
             onChanged: (id) => setState(() => _asrEngineId = id),
           ),
+          // v0.37.2：语种选择恢复（仅流式引擎需要），
+          // 但不再是摊开的 chip，而是与其他组件一致的浮层下拉。
+          if (isStreaming) ...[
+            const SizedBox(height: 14),
+            FloatingSelect(
+              id: 'asr-variant',
+              label: '识别语种',
+              currentText:
+                  ModelCatalog.asrVariantLabels[_variant] ?? _variant.name,
+              accent: Colors.blue,
+              options: [
+                for (final v in AsrModelVariant.values)
+                  FloatingSelectOption(
+                    value: v.name,
+                    title: ModelCatalog.asrVariantLabels[v] ?? v.name,
+                    subtitle: ModelCatalog.asrVariantDetails[v],
+                    key: ValueKey<String>('asr-variant-opt-${v.name}'),
+                  ),
+              ],
+              onChanged: (name) => setState(() {
+                _variant = AsrModelVariant.values.firstWhere(
+                  (v) => v.name == name,
+                  orElse: () => _variant,
+                );
+              }),
+            ),
+          ],
           const SizedBox(height: 6),
           Text(
             engineSpec?.isAvailable == false
@@ -1024,14 +1050,12 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
 
   /// 某个引擎的权重是否已全部装好
   ///
-  /// v0.37.0：流式引擎改看「全部语种权重是否齐」——
-  /// 只看四件套齐全会误判成已装（可能只装了其中一套语种）。
+  /// 流式引擎按**当前语种**那套四件套判定是否已装（v0.37.2 恢复）。
   bool _isEngineInstalled(String engineId) {
     final status = _status;
     if (status == null) return false;
     if (engineId == ModelCatalog.streamingEngineId) {
-      final names = ModelCatalog.asrAllVariantsPack()
-          .files
+      final names = ModelCatalog.asrFilesFor(_variant)
           .map((f) => f.fileName)
           .toList(growable: false);
       return status.hasAllFiles(names);

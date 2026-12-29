@@ -38,6 +38,7 @@ class CollapsingTitleBar extends StatefulWidget {
     this.subtitle,
     this.leading,
     this.trailing,
+    this.statusBarHeight = 0,
   });
 
   /// 大标题文本（滚过标题后也是压缩条的文案）
@@ -53,6 +54,13 @@ class CollapsingTitleBar extends StatefulWidget {
   /// 整层在 `IgnorePointer` 内（保证滚动手势穿透），所以这里
   /// 不要放需要点击的组件。
   final Widget? trailing;
+
+  /// 状态栏高度（v0.37.2）。
+  ///
+  /// 用户要求「状态栏能不能也给它搞掉，人家顶部是全部都带模糊的」。
+  /// 宿主要给 `SafeArea(top: false)`，把状态栏高度传进来：模糊层从
+  /// 屏幕最顶端（含状态栏）开始铺，标题与内容整体下移到状态栏之下。
+  final double statusBarHeight;
 
   /// 滚动内容（内部自带 Scrollable）。
   /// 顶部让位由宿主用 [kLargeTitleBarHeight] 做内容 padding 实现。
@@ -83,8 +91,12 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     final colors = appColorsOf(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final progress = _progress;
-    final titleTop = 47.0 - (31.0 * progress);
-    final titleSize = 32.0 - (15.0 * progress);
+    final sb = widget.statusBarHeight;
+    // 标题上沿：未滚动时在状态栏下 16dp；滚动时连续上移，
+    // 最终停在顶部毛玻璃条中央（固定高度 1 份标题）。
+    final titleTop = sb + 16.0 - (progress * (sb + 16.0 - 12.0));
+    final blurHeight = sb + kTopGradientBlurHeight;
+    final titleSize = 32.0 - (13.0 * progress);
     final subtitleOpacity = (1.0 - progress * 1.35).clamp(0.0, 1.0);
     final blurTint = isDark ? colors.scaffold : Colors.white;
 
@@ -113,7 +125,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
             right: 0,
             child: IgnorePointer(
               child: SizedBox(
-                height: kTopGradientBlurHeight,
+                height: blurHeight,
                 child: ShaderMask(
                   blendMode: BlendMode.dstIn,
                   shaderCallback: (bounds) => LinearGradient(
@@ -133,7 +145,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                       sigmaY: 22 * progress,
                     ),
                     child: Container(
-                      height: kTopGradientBlurHeight,
+                      height: blurHeight,
                       color: blurTint.withValues(alpha: 0.30 * progress),
                     ),
                   ),
@@ -149,55 +161,44 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
           left: 0,
           right: 0,
           child: SizedBox(
-            height: kLargeTitleBarHeight,
+            height: sb + kLargeTitleBarHeight,
             child: Stack(
               children: [
                 Positioned(
-                  left: 20,
-                  right: 20,
+                  left: 16,
+                  right: 16,
                   top: titleTop,
-                  child: Row(
-                    children: [
-                      if (widget.leading != null && progress < 0.99) ...[
-                        Opacity(opacity: 1 - progress, child: widget.leading!),
-                        const SizedBox(width: 14),
-                      ],
-                      Expanded(
-                        child: Text(
-                          widget.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.textPrimary,
-                            fontSize: titleSize,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -1 + 0.5 * progress,
-                          ),
-                        ),
+                  child: Center(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: titleSize,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -1 + 0.5 * progress,
                       ),
-                      if (widget.trailing != null && progress < 0.99)
-                        Opacity(
-                          opacity: 1 - progress,
-                          child: widget.trailing!,
-                        ),
-                    ],
+                    ),
                   ),
                 ),
                 if (widget.subtitle != null && subtitleOpacity > 0.01)
                   Positioned(
                     left: 20,
                     right: 20,
-                    top: titleTop + 43,
+                    top: titleTop + 40,
                     child: Opacity(
                       opacity: subtitleOpacity,
-                      child: Text(
-                        widget.subtitle!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.textMuted,
-                          fontSize: 12,
-                          letterSpacing: 0.3,
+                      child: Center(
+                        child: Text(
+                          widget.subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 12,
+                            letterSpacing: 0.3,
+                          ),
                         ),
                       ),
                     ),

@@ -107,14 +107,22 @@ void main() {
         ),
       );
       await tester.pump();
-      // v0.37.0：顶部改为「大标题 + 滚动收缩玻璃」后，玻璃条在
-      // 滚过标题高度前根本不渲染，不再有固定条盖住按钮；这里只需
-      // 把详情按钮滚进可视区（先 ensureVisible 再点，避免点到屏幕外）。
+      // v0.37.2：顶部改为「大标题 + 滚动收缩玻璃」后，玻璃层包了
+      // IgnorePointer，理论上不会拦截点击；但 ensureVisible 把按钮
+      // 顶到滚动区顶端时可能仍压在标题层下，所以先用 scrollUntilVisible
+      // 把它滚到可视区中部，再按真实位置点击（不禁手警告，确保点中）。
       final detailsButton = find.byKey(const ValueKey('view_mt_load_error'));
-      await tester.ensureVisible(detailsButton);
+      await tester.scrollUntilVisible(
+        detailsButton,
+        160,
+        scrollable: find.descendant(
+          of: find.byType(MainScreen),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
       await tester.pumpAndSettle();
       expect(detailsButton, findsOneWidget);
-      await tester.tap(detailsButton, warnIfMissed: false);
+      await tester.tap(detailsButton);
       await tester.pumpAndSettle();
 
       expect(find.text('MT 引擎完整加载错误'), findsOneWidget);

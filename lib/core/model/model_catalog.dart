@@ -931,9 +931,9 @@ class ModelCatalog {
           '\n逐帧出字，延迟最低（现网默认）。',
       family: AsrEngineFamily.streamingZipformer,
       modelType: 'zipformer2',
-      // v0.37.0：流式引擎不再按单语种下载，spec 里用全语种合并文件；
-      // 单语种入口 `streamingEngineSpec(variant:)` 仍保留给测试与旧调用方。
-      files: asrAllVariantsPack().files,
+      // v0.37.2：恢复按语种下载后，spec 回到「当前语种那一套」。
+      // 全语种合并包（asrAllVariantsPack）保留但不再作为默认下载入口。
+      files: asrFilesFor(variant),
     );
   }
 

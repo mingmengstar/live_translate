@@ -114,7 +114,11 @@ class _HomeScreenState extends State<HomeScreen> {
     // 进入控制台」等内容已经并入对应 Tab，不再单独呈现。
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      // v0.37.2：不避让顶部安全区 —— 顶部毛玻璃要从状态栏（屏幕最顶端）
+      // 开始铺，否则状态栏那一截是未模糊的裸内容（用户指出的「上面还有
+      // 一截」）。标题与内容各自用 MediaQuery.padding.top 自己让位。
       body: SafeArea(
+        top: false,
         bottom: false,
         child: Column(
           children: [
@@ -129,7 +133,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     CollapsingTitleBar(
                       title: '模型下载',
                       subtitle: '识别 / VAD / 翻译模型按需下载，可自由组合',
-                      child: const DownloadTab(topInset: kLargeTitleBarHeight),
+                      statusBarHeight: MediaQuery.paddingOf(context).top,
+                      child: DownloadTab(
+                        topInset: MediaQuery.paddingOf(context).top +
+                            kLargeTitleBarHeight,
+                      ),
                     )
                   else
                     const SizedBox.shrink(),
@@ -137,11 +145,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     CollapsingTitleBar(
                       title: '设置',
                       subtitle: '外观与偏好，改动立即生效',
+                      statusBarHeight: MediaQuery.paddingOf(context).top,
                       child: SettingsTabHost(
                         themeMode: widget.themeMode,
                         palette: widget.palette,
                         onChanged: _handleThemeChanged,
-                        topInset: kLargeTitleBarHeight,
+                        topInset: MediaQuery.paddingOf(context).top +
+                            kLargeTitleBarHeight,
                       ),
                     )
                   else
@@ -197,9 +207,13 @@ class _HomeScreenState extends State<HomeScreen> {
     // 向下滚动时标题滑进顶部并被毛玻璃模糊，滚过标题高度后稳定成
     // 一条压缩玻璃条。旧的固定条把内容整体下顶，用户反馈「靠太紧了、
     // 很逼仄」，而且它会盖住滚动到顶部的按钮（ci_test #37 失败原因）。
+    final statusBar = MediaQuery.paddingOf(context).top;
+    final contentTop = statusBar + kLargeTitleBarHeight;
+
     return CollapsingTitleBar(
       title: '实时翻译',
       subtitle: '系统内录 · 端侧实时字幕',
+      statusBarHeight: statusBar,
       trailing: _buildStatusBadge(),
       // 悬浮窗异常提示（BUG-2）摆在首屏最上方，随内容滚动，
       // 由 MainScreen 之外的这里插入，保证不被标题层遮挡；
@@ -209,13 +223,13 @@ class _HomeScreenState extends State<HomeScreen> {
           Positioned.fill(
             child: MainScreen(
               embedded: true,
-              topInset: kLargeTitleBarHeight +
+              topInset: contentTop +
                   (service.overlayNote != null ? kOverlayAlertHeight : 0),
             ),
           ),
           if (service.overlayNote != null)
             Positioned(
-              top: kLargeTitleBarHeight,
+              top: contentTop,
               left: 16,
               right: 16,
               child: _buildOverlayAlert(service),
