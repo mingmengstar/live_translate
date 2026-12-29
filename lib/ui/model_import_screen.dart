@@ -24,6 +24,7 @@ import 'package:live_translate/core/service/app_settings.dart';
 import 'package:live_translate/core/service/translation_service.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
 import 'package:live_translate/ui/download_queue_panel.dart';
+import 'package:live_translate/ui/widgets/floating_select.dart';
 
 class ModelImportScreen extends StatefulWidget {
   const ModelImportScreen({super.key, this.embedded = false, this.topInset = 0});
@@ -512,13 +513,16 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   }
 
   /// 当前选择的识别包（流式 / 离线引擎）
+  ///
+  /// v0.37.0：流式引擎从「按语种单套」改成「全部语种合并包」——
+  /// 用户要求删掉识别语种栏，默认有多少种就下全。
   ModelPack _currentAsrPack() {
     final isStreaming = _asrEngineId == ModelCatalog.streamingEngineId;
     if (!isStreaming) {
       final spec = ModelCatalog.engineSpecById(_asrEngineId);
       return ModelCatalog.engineOnlyPack(spec!);
     }
-    return ModelCatalog.asrOnlyPack(variant: _variant);
+    return ModelCatalog.asrAllVariantsPack();
   }
 
   /// 指定 VAD 后端是否已装
@@ -942,121 +946,72 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     final isStreaming = _asrEngineId == ModelCatalog.streamingEngineId;
     final engineSpec = ModelCatalog.engineSpecById(_asrEngineId);
     final pack = isStreaming
-        ? ModelCatalog.asrOnlyPack(variant: _variant)
+        ? ModelCatalog.asrAllVariantsPack()
         : ModelCatalog.engineOnlyPack(engineSpec!);
     final done = _isEngineInstalled(_asrEngineId);
+
+    // v0.37.0：引擎选项从平铺 ChoiceChip 改成浮层下拉（图5 形态）。
+    // 用户要求「把那一堆摊开的，搞成像图5那样子，你要哪个选哪个，
+    // 然后下载就可以了」。
+    final choices = _allEngineChoices();
+    final currentLabel = ModelCatalog.engineSpecById(_asrEngineId)?.label ??
+        ModelCatalog.streamingEngineSpec(variant: _variant).label;
 
     return _downloadCardShell(
       accent: Colors.blue,
       icon: Icons.record_voice_over_rounded,
       title: '识别模型',
-      subtitle: '把声音转成文字。缺这个就什么都做不了，体积 99~232MB。',
+      subtitle: '把声音转成文字。缺这个就什么都做不了，体积 99~340MB。',
       done: done,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '识别引擎',
-            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _allEngineChoices().map((spec) {
-              final selected = spec.engineId == _asrEngineId;
-              final available = spec.isAvailable;
-              return ChoiceChip(
-                label: Text(
-                  spec.label,
-                  style: TextStyle(
-                    color: !available
-                        ? appColorsOf(context).textMuted
-                        : (selected
-                            ? appColorsOf(context).textPrimary
-                            : appColorsOf(context).textSecondary),
-                    fontSize: 12,
-                  ),
+          FloatingSelect(
+            id: 'asr-engine',
+            label: '识别引擎',
+            currentText: currentLabel,
+            accent: Colors.blue,
+            options: [
+              for (final spec in choices)
+                FloatingSelectOption(
+                  value: spec.engineId,
+                  title: spec.label,
+                  subtitle: spec.isAvailable
+                      ? _engineSizeHint(spec)
+                      : (spec.unavailableReason ?? '该引擎尚未接入'),
+                  enabled: spec.isAvailable,
+                  key: ValueKey<String>('asr-engine-opt-${spec.engineId}'),
                 ),
-                selected: selected,
-                // 未接入的引擎（Vosk / whisper.cpp）不可点：
-                // 点了也切不过去，只会让用户以为「选了就生效」
-                //
-                // v0.24.0：下载中**不再禁用**选择器。旧实现用全局
-                // `_downloading` 一刀切，导致「下着 ASR 就没法再选 VAD/MT
-                // 去排队」—— 用户要的就是同时下多个。选择器只影响
-                // 「下一次点下载会入队什么」，不会改动已在跑的任务。
-                onSelected: !available
-                    ? null
-                    : (_) => setState(() => _asrEngineId = spec.engineId),
-                selectedColor: Colors.blue.withValues(alpha: 0.3),
-                backgroundColor: appColorsOf(context).cardSunk,
-                side: BorderSide(
-                  color: !available
-                      ? appColorsOf(context).divider
-                      : (selected
-                          ? Colors.blue
-                          : appColorsOf(context).divider),
-                ),
-              );
-            }).toList(),
+            ],
+            onChanged: (id) => setState(() => _asrEngineId = id),
           ),
           const SizedBox(height: 6),
           Text(
             engineSpec?.isAvailable == false
                 ? (engineSpec?.unavailableReason ?? '该引擎尚未接入')
                 : (isStreaming
-                    ? (ModelCatalog.asrVariantDetails[_variant] ?? '')
+                    ? '会一次下齐全部语种权重（不用再选语种），'
+                        '识别时按「语言设置」自动选用对应那套。'
                     : (engineSpec?.description ?? '')),
-            style: TextStyle(color: appColorsOf(context).textMuted, fontSize: 11, height: 1.5),
+            style: TextStyle(
+                color: appColorsOf(context).textMuted,
+                fontSize: 11,
+                height: 1.5),
           ),
-
-          // ---- 流式引擎才需要选语种 ----
-          if (isStreaming) ...[
-            const SizedBox(height: 12),
-            Text(
-              '识别语种',
-              style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: AsrModelVariant.values.map((v) {
-                final selected = v == _variant;
-                return ChoiceChip(
-                  label: Text(
-                    ModelCatalog.asrVariantLabels[v] ?? v.name,
-                    style: TextStyle(
-                      color: selected
-                          ? appColorsOf(context).textPrimary
-                          : appColorsOf(context).textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                  selected: selected,
-                  // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
-                  onSelected: (_) => setState(() => _variant = v),
-                  selectedColor: Colors.blue.withValues(alpha: 0.3),
-                  backgroundColor: appColorsOf(context).cardSunk,
-                  side: BorderSide(
-                    color: selected
-                        ? Colors.blue
-                        : appColorsOf(context).divider,
-                  ),
-                );
-              }).toList(),
-            ),
-          ],
-
-          const SizedBox(height: 10),
+          const SizedBox(height: 14),
           _buildSizeLine(pack),
-
           const SizedBox(height: 12),
           _buildDownloadButton(pack, accent: Colors.blue),
         ],
       ),
     );
+  }
+
+  /// 下拉选项里的体积提示（v0.37.0）
+  String _engineSizeHint(AsrEngineSpec spec) {
+    final bytes = spec.files.fold<int>(0, (sum, f) => sum + f.sizeBytes);
+    final mb = (bytes / (1024 * 1024)).round();
+    return '约 ${mb}MB · ${spec.files.length} 个权重文件';
   }
 
   /// 选择器里要列出的全部引擎：流式排第一，其余按清单顺序
@@ -1068,10 +1023,19 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   }
 
   /// 某个引擎的权重是否已全部装好
+  ///
+  /// v0.37.0：流式引擎改看「全部语种权重是否齐」——
+  /// 只看四件套齐全会误判成已装（可能只装了其中一套语种）。
   bool _isEngineInstalled(String engineId) {
     final status = _status;
     if (status == null) return false;
-    if (engineId == ModelCatalog.streamingEngineId) return status.asrReady;
+    if (engineId == ModelCatalog.streamingEngineId) {
+      final names = ModelCatalog.asrAllVariantsPack()
+          .files
+          .map((f) => f.fileName)
+          .toList(growable: false);
+      return status.hasAllFiles(names);
+    }
     final spec = ModelCatalog.engineSpecById(engineId);
     if (spec == null || spec.files.isEmpty) return false;
     return status.hasAllFiles(
@@ -1096,38 +1060,26 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'VAD 后端',
-            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: kVadSelectableBackends.map((backend) {
-              final selected = backend == _vadBackend;
-              return ChoiceChip(
-                label: Text(
-                  vadBackendLabel(backend),
-                  style: TextStyle(
-                    color: selected
-                        ? appColorsOf(context).textPrimary
-                        : appColorsOf(context).textSecondary,
-                    fontSize: 11,
-                  ),
+          FloatingSelect(
+            id: 'vad-backend',
+            label: 'VAD 后端',
+            currentText: vadBackendLabel(_vadBackend),
+            accent: Colors.teal,
+            options: [
+              for (final backend in kVadSelectableBackends)
+                FloatingSelectOption(
+                  value: backend.name,
+                  title: vadBackendLabel(backend),
+                  subtitle: vadBackendDescription(backend),
+                  key: ValueKey<String>('vad-backend-opt-${backend.name}'),
                 ),
-                selected: selected,
-                // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
-                onSelected: (_) => setState(() => _vadBackend = backend),
-                selectedColor: Colors.teal.withValues(alpha: 0.35),
-                backgroundColor: appColorsOf(context).cardSunk,
-                side: BorderSide(
-                  color: selected
-                      ? Colors.tealAccent
-                      : appColorsOf(context).divider,
-                ),
+            ],
+            onChanged: (name) => setState(() {
+              _vadBackend = kVadSelectableBackends.firstWhere(
+                (b) => b.name == name,
+                orElse: () => _vadBackend,
               );
-            }).toList(),
+            }),
           ),
           const SizedBox(height: 6),
           Text(
@@ -1162,39 +1114,26 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            '翻译模型',
-            style: TextStyle(color: appColorsOf(context).textSecondary, fontSize: 12),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: MtModelVariant.values.map((v) {
-              final selected = v == _mtVariant;
-              final spec = ModelCatalog.mtSpec(v);
-              return ChoiceChip(
-                label: Text(
-                  spec.label,
-                  style: TextStyle(
-                    color: selected
-                        ? appColorsOf(context).textPrimary
-                        : appColorsOf(context).textSecondary,
-                    fontSize: 11,
-                  ),
+          FloatingSelect(
+            id: 'mt-model',
+            label: '翻译模型',
+            currentText: ModelCatalog.mtSpec(_mtVariant).label,
+            accent: Colors.purple,
+            options: [
+              for (final v in MtModelVariant.values)
+                FloatingSelectOption(
+                  value: v.name,
+                  title: ModelCatalog.mtSpec(v).label,
+                  subtitle: ModelCatalog.mtSpec(v).description,
+                  key: ValueKey<String>('mt-model-opt-${v.name}'),
                 ),
-                selected: selected,
-                // v0.24.0：下载中不禁用（见识别引擎选择器的说明）
-                onSelected: (_) => setState(() => _mtVariant = v),
-                selectedColor: Colors.purple.withValues(alpha: 0.35),
-                backgroundColor: appColorsOf(context).cardSunk,
-                side: BorderSide(
-                  color: selected
-                      ? Colors.purpleAccent
-                      : appColorsOf(context).divider,
-                ),
+            ],
+            onChanged: (name) => setState(() {
+              _mtVariant = MtModelVariant.values.firstWhere(
+                (v) => v.name == name,
+                orElse: () => _mtVariant,
               );
-            }).toList(),
+            }),
           ),
           const SizedBox(height: 6),
           Text(

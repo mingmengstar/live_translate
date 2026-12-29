@@ -931,7 +931,9 @@ class ModelCatalog {
           '\n逐帧出字，延迟最低（现网默认）。',
       family: AsrEngineFamily.streamingZipformer,
       modelType: 'zipformer2',
-      files: asrFilesFor(variant),
+      // v0.37.0：流式引擎不再按单语种下载，spec 里用全语种合并文件；
+      // 单语种入口 `streamingEngineSpec(variant:)` 仍保留给测试与旧调用方。
+      files: asrAllVariantsPack().files,
     );
   }
 
@@ -1020,6 +1022,27 @@ class ModelCatalog {
       id: 'asr-only-${variant.name}',
       label: asrVariantLabels[variant] ?? variant.name,
       description: asrVariantDetails[variant] ?? '',
+      files: files,
+    );
+  }
+
+  /// 流式识别的「全部语种」合并包（v0.37.0）
+  ///
+  /// 用户确认：「识别语种那个也删掉，那一栏默认就是，他有多少种就下全了
+  /// 就行了」。所以流式引擎不再让用户挑单语种，而是一次性下载全部变体
+  /// 的四件套。识别时由引擎按语言设置选对应的一套。
+  ///
+  /// packId 带 `asr-all-` 前缀，与 `asr-only-*` / `asr-engine-*` 区分，
+  /// 避免断点续传的 `.part` 归属串台。
+  static ModelPack asrAllVariantsPack() {
+    final files = <RemoteModelFile>[
+      for (final variant in AsrModelVariant.values) ...asrFilesFor(variant),
+    ];
+    return ModelPack(
+      id: 'asr-all-variants',
+      label: '流式识别 · 全部语种',
+      description:
+          '一次下齐 ${AsrModelVariant.values.length} 套语种权重，识别时按语言自动选',
       files: files,
     );
   }

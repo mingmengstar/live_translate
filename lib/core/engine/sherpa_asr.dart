@@ -24,6 +24,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:live_translate/core/i18n/language_registry.dart';
+import 'package:live_translate/core/model/model_catalog.dart';
 import 'package:live_translate/core/model/model_storage.dart';
 import 'asr_engine.dart';
 import 'sherpa_asr_worker.dart';
@@ -120,17 +121,42 @@ class SherpaASREngine implements ASREngine {
     currentLanguage = language;
 
     // 1) 解析四件套路径（允许 config 显式覆盖，便于测试 / 指定语言包）
+    //
+    // v0.37.0：流式识别改成「一次下齐全部语种权重」，目录里会同时存在
+    // 多套 encoder/decoder（zh-en / zh / en-kroko / multi ...）。
+    // 旧实现按角色取「第一个」会拼出错配（中文 encoder + 日语 tokens），
+    // 加载直接失败。所以这里先按当前语言算出目标语种变体，用它的
+    // **精确文件名**解析；该语种权重不全时再退回按角色解析（单语种旧装法）。
+    final variant = ModelCatalog.recommendedFor(language);
+    final variantFiles = ModelCatalog.asrFilesFor(variant);
+    final variantMap = variantFiles.isEmpty
+        ? null
+        : await ModelStorage.instance.resolveFileMap(
+            variantFiles.map((f) => f.fileName),
+          );
+
+    Map<ModelFileRole, String> byRole = const {};
+    for (final f in variantFiles) {
+      if (variantMap != null && variantMap.containsKey(f.fileName)) {
+        byRole = {...byRole, f.role: variantMap[f.fileName]!};
+      }
+    }
+
     _encoderPath =
         (config['encoderPath'] as String?) ??
+        byRole[ModelFileRole.asrEncoder] ??
         await ModelStorage.instance.resolveFileForRole('encoder');
     _decoderPath =
         (config['decoderPath'] as String?) ??
+        byRole[ModelFileRole.asrDecoder] ??
         await ModelStorage.instance.resolveFileForRole('decoder');
     _joinerPath =
         (config['joinerPath'] as String?) ??
+        byRole[ModelFileRole.asrJoiner] ??
         await ModelStorage.instance.resolveFileForRole('joiner');
     _tokensPath =
         (config['tokensPath'] as String?) ??
+        byRole[ModelFileRole.asrTokens] ??
         await ModelStorage.instance.resolveFileForRole('tokens');
 
     final missing = <String>[

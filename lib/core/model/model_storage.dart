@@ -413,6 +413,28 @@ class ModelStorage {
     return '${status.directoryPath}${Platform.pathSeparator}$name';
   }
 
+  /// 按**精确文件名**解析一组权重，返回到绝对路径的映射（v0.37.0）
+  ///
+  /// 流式识别现在一次性下载「全部语种」权重，目录里会同时存在
+  /// `encoder-zh-en-int8.onnx` / `encoder-zh-int8.onnx` / `encoder-multi-int8.onnx`
+  /// 等多套文件。此时 [resolveFileForRole] 的「按角色取第一个」会拿错文件
+  /// （可能把中文权重配给日语解码器，加载直接失败），必须按语种精确指定。
+  ///
+  /// 返回 null 表示清单里有文件不在目录中（调用方自行降级）。
+  Future<Map<String, String>?> resolveFileMap(
+    Iterable<String> fileNames,
+  ) async {
+    final status = await inspect();
+    if (status.hasError) return null;
+    final map = <String, String>{};
+    for (final name in fileNames) {
+      if (!status.presentFiles.contains(name)) return null;
+      map[name] =
+          '${status.directoryPath}${Platform.pathSeparator}$name';
+    }
+    return map;
+  }
+
   /// 查找 Silero VAD 模型绝对路径（缺失返回 null）
   Future<String?> resolveSileroVadModelPath() async {
     final status = await inspect();

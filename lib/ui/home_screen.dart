@@ -16,7 +16,13 @@ import 'package:live_translate/ui/main_screen.dart';
 import 'package:live_translate/ui/theme_screen.dart';
 import 'package:live_translate/ui/widgets/app_bottom_nav.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
-import 'package:live_translate/ui/widgets/glass_top_bar.dart';
+import 'package:live_translate/ui/widgets/collapsing_title_bar.dart';
+
+/// 首屏悬浮窗异常提示条的占位高度（v0.37.0）
+///
+/// 提示条是浮在滚动内容之上的独立层，必须有固定占位，
+/// 否则会压住第一张卡片。实际渲染高度超出时由内容自然遮挡。
+const double kOverlayAlertHeight = 104;
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -120,20 +126,22 @@ class _HomeScreenState extends State<HomeScreen> {
                   // v0.36.0：下载 / 设置 Tab 也挂同款毛玻璃标题条，
                   // 内容传 topInset 让出首屏，滚动时从玻璃后透出。
                   if (_visitedTabs.contains(1))
-                    _buildGlassTab(
-                      '模型下载',
-                      const DownloadTab(topInset: kGlassTopBarHeight),
+                    CollapsingTitleBar(
+                      title: '模型下载',
+                      subtitle: '识别 / VAD / 翻译模型按需下载，可自由组合',
+                      child: const DownloadTab(topInset: kLargeTitleBarHeight),
                     )
                   else
                     const SizedBox.shrink(),
                   if (_visitedTabs.contains(2))
-                    _buildGlassTab(
-                      '设置',
-                      SettingsTabHost(
+                    CollapsingTitleBar(
+                      title: '设置',
+                      subtitle: '外观与偏好，改动立即生效',
+                      child: SettingsTabHost(
                         themeMode: widget.themeMode,
                         palette: widget.palette,
                         onChanged: _handleThemeChanged,
-                        topInset: kGlassTopBarHeight,
+                        topInset: kLargeTitleBarHeight,
                       ),
                     )
                   else
@@ -177,86 +185,52 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.onThemeChanged?.call(mode, palette);
   }
 
-  /// v0.36.0：给滚动型 Tab 套一个毛玻璃标题条。
-  ///
-  /// 结构与翻译 Tab 相同：Stack 底层是滚动内容（顶部让出
-  /// [kGlassTopBarHeight]），上层是玻璃条。标题文本无交互。
-  Widget _buildGlassTab(String title, Widget body) {
-    return Stack(
-      children: [
-        Positioned.fill(child: body),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-            child: GlassTopBar(
-              child: Text(
-                title,
-                style: TextStyle(
-                  color: appColorsOf(context).textPrimary,
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.5,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   /// 翻译 Tab（v0.33.0）
   ///
   /// 顶部固定品牌行（含模型状态徽章与导入入口），下面直接复用
   /// `MainScreen(embedded: true)` —— 引擎选择 / 服务状态 / 语言设置
   /// 这套实现只有一份，避免两处分叉。
   Widget _buildTranslateHome(BuildContext context, TranslationService service) {
-    // v0.36.0：顶部品牌行改为毛玻璃高透悬浮条 ——
-    // 用户要求「顶部有毛玻璃高透的那种效果，不然太突兀」。
-    // 用 Stack 让滚动内容铺满整屏（能滚到玻璃条背后），
-    // 玻璃条覆盖在上层做背景模糊，内容从玻璃后透出。
-    // 悬浮窗异常提示是罕见态：保留原来的上下结构，避免提示条被玻璃条遮住。
-    if (service.overlayNote != null) {
-      return Column(
+    // v0.37.0：固定悬浮玻璃条改为「大标题 + 滚动收缩玻璃」。
+    //
+    // 用户参照 LSposed 管理器给出的形态：首屏顶部留白 + 大号标题，
+    // 向下滚动时标题滑进顶部并被毛玻璃模糊，滚过标题高度后稳定成
+    // 一条压缩玻璃条。旧的固定条把内容整体下顶，用户反馈「靠太紧了、
+    // 很逼仄」，而且它会盖住滚动到顶部的按钮（ci_test #37 失败原因）。
+    return CollapsingTitleBar(
+      title: '实时翻译',
+      subtitle: '系统内录 · 端侧实时字幕',
+      trailing: _buildStatusBadge(),
+      // 悬浮窗异常提示（BUG-2）摆在首屏最上方，随内容滚动，
+      // 由 MainScreen 之外的这里插入，保证不被标题层遮挡；
+      // 有提示时内容区多让出 kOverlayAlertHeight，避免压住首张卡片。
+      child: Stack(
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-            child: GlassTopBar(child: _buildBrandHeader()),
+          Positioned.fill(
+            child: MainScreen(
+              embedded: true,
+              topInset: kLargeTitleBarHeight +
+                  (service.overlayNote != null ? kOverlayAlertHeight : 0),
+            ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: _buildOverlayAlert(service),
-          ),
-          const Expanded(child: MainScreen(embedded: true)),
+          if (service.overlayNote != null)
+            Positioned(
+              top: kLargeTitleBarHeight,
+              left: 16,
+              right: 16,
+              child: _buildOverlayAlert(service),
+            ),
         ],
-      );
-    }
-
-    // 常规态：滚动区铺满整屏（内容能滚到玻璃条背后），
-    // 玻璃条固定浮在上层做背景模糊，滚动内容从玻璃后透出来。
-    return Stack(
-      children: [
-        const Positioned.fill(
-          child: MainScreen(embedded: true, topInset: kGlassTopBarHeight),
-        ),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 6),
-            child: GlassTopBar(child: _buildBrandHeader()),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  /// 品牌标题（v0.33.0：跟随主题 + 模型状态徽章 + 导入入口）
-  Widget _buildBrandHeader() {
+  /// 模型状态徽章（v0.37.0：从原品牌行抽出的独立徽章）
+  ///
+  /// 大标题已由 [CollapsingTitleBar] 承担，原「图标 + 两行文字 + 徽章」
+  /// 的品牌行不再需要。徽章本身放在忽略指针的标题层里显示，
+  /// 所以去掉了原来的点击重新检测交互（检测在每次进页面时自动跑）。
+  Widget _buildStatusBadge() {
     final colors = appColorsOf(context);
     final status = _modelStatus;
     final ready = status?.isReady ?? false;
@@ -277,96 +251,35 @@ class _HomeScreenState extends State<HomeScreen> {
       badgeText = '缺模型';
     }
 
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                colors.primaryGlow.withValues(alpha: 0.32),
-                colors.success.withValues(alpha: 0.18),
-              ],
-            ),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: colors.primaryGlow.withValues(alpha: 0.3)),
-          ),
-          child: Icon(
-            Icons.translate_rounded,
-            color: colors.primaryGlow,
-            size: 28,
-          ),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '实时翻译',
-                style: TextStyle(
-                  color: colors.textPrimary,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.8,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '系统内录 · 端侧实时字幕',
-                style: TextStyle(
-                  color: colors.textMuted,
-                  fontSize: 12,
-                  letterSpacing: 0.3,
-                ),
-              ),
-            ],
-          ),
-        ),
-        // 模型状态徽章（点一下重新检测）
-        InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: _refreshModelStatus,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: badgeColor.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: badgeColor.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
             decoration: BoxDecoration(
-              color: badgeColor.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: badgeColor.withValues(alpha: 0.35)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: badgeColor,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  badgeText,
-                  style: TextStyle(
-                    color: badgeColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
+              shape: BoxShape.circle,
+              color: badgeColor,
             ),
           ),
-        ),
-        const SizedBox(width: 6),
-        // 模型管理与导入入口已从标题行移除（v0.34.0）。
-        //
-        // 用户要求：「右上角那个下载小图标就不要了，就把下载图标那一栏移到
-        // 底部第 2 栏下载那一栏那里」。入口现在挂在「下载」Tab 里，
-        // 见下载 Tab（v0.35.0 合并页 `ModelImportScreen`）。
-      ],
+          const SizedBox(width: 6),
+          Text(
+            badgeText,
+            style: TextStyle(
+              color: badgeColor,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
     );
   }
 

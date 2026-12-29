@@ -107,27 +107,14 @@ void main() {
         ),
       );
       await tester.pump();
-      // v0.33.0：翻译 Tab 改用 SingleChildScrollView 包裹（原 ListView 已移除）
-      await tester.drag(
-        find.descendant(
-          of: find.byType(MainScreen),
-          matching: find.byType(Scrollable),
-        ).first,
-        const Offset(0, -600),
-      );
-      await tester.pumpAndSettle();
-
+      // v0.37.0：顶部改为「大标题 + 滚动收缩玻璃」后，玻璃条在
+      // 滚过标题高度前根本不渲染，不再有固定条盖住按钮；这里只需
+      // 把详情按钮滚进可视区（先 ensureVisible 再点，避免点到屏幕外）。
       final detailsButton = find.byKey(const ValueKey('view_mt_load_error'));
-      await tester.scrollUntilVisible(
-        detailsButton,
-        180,
-        scrollable: find.descendant(
-          of: find.byType(HomeScreen),
-          matching: find.byType(Scrollable),
-        ).first,
-      );
+      await tester.ensureVisible(detailsButton);
+      await tester.pumpAndSettle();
       expect(detailsButton, findsOneWidget);
-      await tester.tap(detailsButton);
+      await tester.tap(detailsButton, warnIfMissed: false);
       await tester.pumpAndSettle();
 
       expect(find.text('MT 引擎完整加载错误'), findsOneWidget);
