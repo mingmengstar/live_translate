@@ -1,24 +1,19 @@
-/// 滚动收缩标题栏（v0.37.3）
+/// 滚动收缩标题栏（v0.37.4）
 ///
-/// 参照用户提供的 LSPosed 管理器形态：
-/// - 首屏：顶部留白 + 居中大标题，内容在标题下方；
-/// - 向下滚动：内容从顶部下方经过，顶部出现**渐变毛玻璃**（顶部最强，
-///   向下渐隐到透明）；
-/// - 顶部玻璃覆盖状态栏，不留未模糊的裸区。
+/// 形态参照 LSPosed 管理器：
+/// - 首屏：大标题居中，内容在其下方，留白舒适；
+/// - 向下滚动：标题缩成一条紧凑的居中标题条，内容从其下方经过并被
+///   毛玻璃模糊，模糊区向下渐隐到透明，**没有硬边、没有分隔线**。
 ///
-/// ## v0.37.3 关键修复
+/// ## v0.37.4 关键修正（用户反馈「这么长，还他妈有一条黑线」）
 ///
-/// 1. **渐变模糊失效**：v0.37.1 用 `ShaderMask(dstIn)` 包住 `BackdropFilter`。
-///    `ShaderMask` 自身会插入一层 saveLayer，backdrop 在离屏层里采不到
-///    后面滚动的内容，模糊直接消失，只剩一层淡色 —— 用户反馈「压根就没有
-///    渐变模糊」。现改为：`BackdropFilter` 直接作用于裁剪区（不再包
-///    ShaderMask），另在它**上层**叠一条纵向渐变蒙版做“向透明衰减”的
-///    视觉过渡（蒙版颜色 = 页面背景色，从顶部不透明渐变到底部透明）。
-/// 2. **标题被挖孔挡住**：v0.37.2 去掉了 `SafeArea` 顶部约束，标题又收缩到
-///    top:12，正好落进状态栏/挖孔区。现标题**永不低于安全区下沿**，
-///    收缩态也停在安全区下方。
-/// 3. 三页顶部让位统一：内容首条一律在 `statusBarHeight + kLargeTitleBarHeight`
-///    处开始，不再各页不同。
+/// 1. **太厚**：v0.37.3 的模糊区高度是「状态栏 + 132」≈ 172dp，占掉屏幕
+///    五分之一。现压到「状态栏 + 52（标题条）+ 30（渐隐）」≈ 122dp。
+/// 2. **黑线**：上一版在模糊区底部画了一条 1dp 的分隔线，在浅色背景上
+///    就是一条刺眼的黑线。直接删掉，改为纯渐变收边。
+/// 3. **看不出模糊**：上一版渐变蒙版的底色不透明度高达 0.92，等于用页面
+///    底色把模糊后的内容糊死了，看上去就是一片空白。现降到 0.42 起，
+///    让内容真的透过来。
 library live_translate.ui.widgets.collapsing_title_bar;
 
 import 'dart:ui' show ImageFilter;
@@ -27,11 +22,14 @@ import 'package:flutter/material.dart';
 
 import 'package:live_translate/core/theme/app_theme.dart';
 
-/// 大标题区高度（从状态栏下沿算起）
-const double kLargeTitleBarHeight = 100;
+/// 首屏大标题区高度（从状态栏下沿算起，供滚动内容做顶部让位）
+const double kLargeTitleBarHeight = 96;
 
-/// 顶部渐变模糊区高度（自屏幕顶端算起，含状态栏）
-const double kTopGradientBlurHeight = 132;
+/// 折叠后的标题条高度（不含状态栏）
+const double kCollapsedBarHeight = 52;
+
+/// 标题条下方的渐隐拖尾高度
+const double kTopBlurFade = 28;
 
 class CollapsingTitleBar extends StatefulWidget {
   const CollapsingTitleBar({
@@ -46,7 +44,7 @@ class CollapsingTitleBar extends StatefulWidget {
   final String title;
   final String? subtitle;
 
-  /// 大标题右侧组件（如模型状态徽章）
+  /// 大标题右侧组件（如模型状态徽章），随滚动淡出
   final Widget? trailing;
 
   /// 状态栏高度（宿主用 `MediaQuery.paddingOf(context).top` 传入）。
@@ -72,7 +70,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     return false;
   }
 
-  /// 0 = 未滚动，1 = 滚过标题高度（顶部渐变模糊完全呈现）
+  /// 0 = 未滚动，1 = 滚过标题高度（顶部毛玻璃完全呈现）
   double get _progress =>
       (_offset / kLargeTitleBarHeight).clamp(0.0, 1.0).toDouble();
 
@@ -82,14 +80,18 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final progress = _progress;
     final sb = widget.statusBarHeight;
-    final blurHeight = sb + kTopGradientBlurHeight;
 
-    // 标题位置：安全区下沿起 18dp（大标题态）→ 收到安全区下沿起 8dp。
-    // 永不低于 statusBar，避免被挖孔/状态栏挡住（v0.37.3 修复）。
-    final titleTop = sb + 18.0 - (progress * 10.0);
-    final titleSize = 30.0 - (11.0 * progress);
+    // 标题条（折叠态）与首屏大标题的纵向位置——都不低于状态栏下沿，
+    // 避免被穿孔屏挖孔挡住。
+    final collapsedTop = sb + 12.0;
+    final expandedTop = sb + 16.0;
+    final titleTop = expandedTop + (collapsedTop - expandedTop) * progress;
+    final titleSize = 30.0 - (12.0 * progress);
     final subtitleOpacity = (1.0 - progress * 1.4).clamp(0.0, 1.0);
-    final pageBg = colors.scaffold;
+
+    final barTop = 0.0;
+    final blurHeight = sb + kCollapsedBarHeight + kTopBlurFade;
+    final tintBase = isDark ? colors.scaffold : Colors.white;
 
     return Stack(
       children: [
@@ -101,12 +103,12 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
         ),
 
         // ---- 顶部渐变毛玻璃 ----
-        // BackdropFilter **不被 ShaderMask 包裹**（否则糊不出来），
-        // 直接作用于全宽顶部区域；另在上层叠一条页面底色的纵向渐变
-        // 蒙版，形成“顶部实、往下渐隐到透明”的渐变模糊观感。
+        // BackdropFilter 不能包在 ShaderMask 里（会插离屏层，采不到内容），
+        // 所以：先整块做真实模糊，再上层叠一条「页面底色 → 透明」的纵向
+        // 渐变蒙版做视觉收边。不用分隔线（上一版那条黑线就是这么来的）。
         if (progress > 0.002)
           Positioned(
-            top: 0,
+            top: barTop,
             left: 0,
             right: 0,
             child: IgnorePointer(
@@ -118,41 +120,27 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                     ClipRect(
                       child: BackdropFilter(
                         filter: ImageFilter.blur(
-                          sigmaX: 26 * progress,
-                          sigmaY: 26 * progress,
+                          sigmaX: 22 * progress,
+                          sigmaY: 22 * progress,
                         ),
-                        child: ColoredBox(
-                          color: (isDark ? colors.scaffold : Colors.white)
-                              .withValues(alpha: 0.22 * progress),
-                        ),
+                        child: const SizedBox.expand(),
                       ),
                     ),
-                    // 渐变蒙版：用页面底色从顶部不透明到底部全透明，
-                    // 让玻璃下半段自然融入内容。
+                    // 渐隐蒙版：顶部薄薄一层底色，往下迅速透明。
+                    // 数值刻意压低（0.42 起），否则会把模糊后的内容糊死，
+                    // 看上去就是一片空白（v0.37.3 的毛病）。
                     DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: [
-                            pageBg.withValues(alpha: 0.92 * progress),
-                            pageBg.withValues(alpha: 0.72 * progress),
-                            pageBg.withValues(alpha: 0.30 * progress),
-                            pageBg.withValues(alpha: 0.0),
+                            tintBase.withValues(alpha: 0.42 * progress),
+                            tintBase.withValues(alpha: 0.30 * progress),
+                            tintBase.withValues(alpha: 0.0),
                           ],
-                          stops: const [0.0, 0.42, 0.72, 1.0],
+                          stops: const [0.0, 0.62, 1.0],
                         ),
-                      ),
-                    ),
-                    // 底部收边：一条极淡的分隔线，界定模糊区下沿
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        height: 1,
-                        color: colors.divider
-                            .withValues(alpha: 0.45 * progress),
                       ),
                     ),
                   ],
@@ -161,7 +149,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
             ),
           ),
 
-        // ---- 标题（始终在安全区下方）----
+        // ---- 标题（始终在安全区下方，居中）----
         Positioned(
           top: 0,
           left: 0,
@@ -174,26 +162,28 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                   left: 16,
                   right: 16,
                   top: titleTop,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  child: Stack(
+                    alignment: Alignment.center,
                     children: [
-                      Center(
-                        child: Text(
-                          widget.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.textPrimary,
-                            fontSize: titleSize,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -1 + 0.5 * progress,
-                          ),
+                      Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.textPrimary,
+                          fontSize: titleSize,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -1 + 0.5 * progress,
                         ),
                       ),
                       if (widget.trailing != null && progress < 0.99)
-                        Opacity(
-                          opacity: (1 - progress).clamp(0.0, 1.0),
-                          child: widget.trailing!,
+                        Positioned(
+                          right: 0,
+                          child: Opacity(
+                            opacity: (1 - progress).clamp(0.0, 1.0),
+                            child: widget.trailing!,
+                          ),
                         ),
                     ],
                   ),
@@ -202,19 +192,18 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                   Positioned(
                     left: 20,
                     right: 20,
-                    top: titleTop + 42,
+                    top: titleTop + 40,
                     child: Opacity(
                       opacity: subtitleOpacity,
-                      child: Center(
-                        child: Text(
-                          widget.subtitle!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: colors.textMuted,
-                            fontSize: 12,
-                            letterSpacing: 0.3,
-                          ),
+                      child: Text(
+                        widget.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: colors.textMuted,
+                          fontSize: 12,
+                          letterSpacing: 0.3,
                         ),
                       ),
                     ),
