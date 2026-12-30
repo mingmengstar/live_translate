@@ -1,16 +1,17 @@
-/// 滚动收缩标题栏（v0.37.5）
+/// 滚动收缩标题栏（v0.37.6）
 ///
-/// 形态参照 LSPosed 管理器：大标题居中，滚动后收成一条很矮的居中标题，
-/// 顶部毛玻璃向下**羽化渐隐**，不是一刀切的玻璃板。
+/// 形态参照 LSPosed 管理器：大标题居中；滚动后收成一条很矮的居中标题，
+/// 顶部毛玻璃**自上而下连续衰减**（羽化过渡），没有可见分界线。
 ///
-/// ## v0.37.5 修正（用户反馈「还是太高」「边缘太锐利，别人的有羽化效果」）
+/// ## v0.37.6 修正（用户反馈「明显一条分界线」「要无级不要分层」）
 ///
-/// 1. **更矮**：折叠态只留 `状态栏 + 44dp`，标题距顶部约 4dp。
-/// 2. **羽化边缘**：单层 `BackdropFilter` 在矩形边界处会硬切，看着就是
-///    一块玻璃板。这里改成**多层递减的模糊带**：从顶到底铺 6 条高度
-///    依次递减的模糊区，sigma 也从强到弱，越靠下模糊越轻 —— 累积起来
-///    就成了自上而下渐弱的羽化过渡（LSPosed 的 AGSL 着色器也是这个
-///    思路：沿纵向用 smoothstep 把模糊半径衰减到 0）。
+/// 上一版用 6 层递减模糊带叠加，每层都有矩形硬边，累积后依然是一条
+/// 明显分界。现改为**细条带连续插值**：
+/// - 把模糊区切成 [kBlurStrips] 条 2dp 高的薄片；
+/// - 每条薄片的 sigma 按纵向位置**连续**从强衰减到 0（不是 6 个台阶）；
+/// - 薄片之间向下重叠 1dp，消除片间接缝。
+///
+/// 这样得到的不是「一块玻璃」，而是从清晰到模糊连续过渡的羽化边缘。
 library live_translate.ui.widgets.collapsing_title_bar;
 
 import 'dart:ui' show ImageFilter;
@@ -20,10 +21,16 @@ import 'package:flutter/material.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
 
 /// 首屏大标题区高度（从状态栏下沿算起，供滚动内容做顶部让位）
-const double kLargeTitleBarHeight = 82;
+const double kLargeTitleBarHeight = 68;
 
 /// 折叠后的标题条高度（不含状态栏）——很矮
-const double kCollapsedBarHeight = 44;
+const double kCollapsedBarHeight = 42;
+
+/// 羽化过渡带高度（标题条底边往下）
+const double kBlurFadeHeight = 30;
+
+/// 模糊薄片数量：越多过渡越连续（每条 1px~2dp）
+const int kBlurStrips = 30;
 
 class CollapsingTitleBar extends StatefulWidget {
   const CollapsingTitleBar({
@@ -72,16 +79,19 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     final progress = _progress;
     final sb = widget.statusBarHeight;
 
-    // 标题永远在安全区下方：大标题态 14dp，折叠后贴到 4dp。
-    final titleTop = sb + 14.0 - (10.0 * progress);
-    final titleSize = 28.0 - (12.0 * progress);
-    final subtitleOpacity = (1.0 - progress * 1.6).clamp(0.0, 1.0);
+    // 标题永远在安全区下方：大标题态 12dp，折叠后贴到 4dp。
+    final titleTop = sb + 12.0 - (8.0 * progress);
+    final titleSize = 26.0 - (11.0 * progress);
+    final subtitleOpacity = (1.0 - progress * 1.8).clamp(0.0, 1.0);
     final tintBase = isDark ? colors.scaffold : Colors.white;
-    final barBottom = sb + kCollapsedBarHeight;
 
-    // 羽化带宽：从标题条底边再往下 26dp 逐渐消失。
-    const feather = 26.0;
-    final blurBottom = barBottom + feather;
+    final barBottom = sb + kCollapsedBarHeight;
+    final blurBottom = barBottom + kBlurFadeHeight;
+
+    // 薄片高度：固定 2dp，重叠 1dp 消除接缝
+    const stripH = 2.0;
+    final stripCount =
+        ((blurBottom - 0) / stripH).ceil().clamp(1, kBlurStrips * 3);
 
     return Stack(
       children: [
@@ -102,43 +112,36 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                 height: blurBottom,
                 child: Stack(
                   children: [
-                    // ---- 多层羽化模糊带 ----
-                    // 每层从顶部开始，高度递减、sigma 递减。
-                    // 累积效果：顶部最模糊，越往下越轻，到最底一层完全
-                    // 消失 —— 边缘是“羽化”出来的，不是硬切。
-                    for (var i = 0; i < 6; i++)
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        height: barBottom + feather * (1 - i / 6),
-                        child: ClipRect(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(
-                              sigmaX: (16 - i * 2.4) * progress,
-                              sigmaY: (16 - i * 2.4) * progress,
-                            ),
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
+                    // ---- 细条带连续衰减的模糊（无级）----
+                    // 每条薄片的 sigma 只取决于它在纵向的位置：
+                    // 顶部最强（16），往下连续衰减到 0（羽化到底）。
+                    // 用 pow 曲线让衰减是「平滑起步、尾部渐弱」，
+                    // 视觉上就是连续的渐隐，而不是台阶。
+                    for (var i = 0; i < stripCount; i++)
+                      _blurStrip(
+                        index: i,
+                        stripH: stripH,
+                        blurBottom: blurBottom,
+                        barBottom: barBottom,
+                        progress: progress,
                       ),
 
-                    // ---- 底色渐变（保证文字可读 + 掩饰硬边）----
+                    // ---- 极淡的底色，仅用于文字可读（不再盖住模糊）----
                     DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: [
-                            tintBase.withValues(alpha: 0.30 * progress),
                             tintBase.withValues(alpha: 0.22 * progress),
-                            tintBase.withValues(alpha: 0.10 * progress),
+                            tintBase.withValues(alpha: 0.14 * progress),
+                            tintBase.withValues(alpha: 0.06 * progress),
                             tintBase.withValues(alpha: 0.0),
                           ],
                           stops: [
                             0.0,
                             barBottom / blurBottom,
-                            0.88,
+                            0.9,
                             1.0,
                           ],
                         ),
@@ -193,7 +196,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                   Positioned(
                     left: 20,
                     right: 20,
-                    top: titleTop + 36,
+                    top: titleTop + 32,
                     child: Opacity(
                       opacity: subtitleOpacity,
                       child: Text(
@@ -203,7 +206,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           color: colors.textMuted,
-                          fontSize: 12,
+                          fontSize: 11,
                           letterSpacing: 0.3,
                         ),
                       ),
@@ -214,6 +217,44 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
           ),
         ),
       ],
+    );
+  }
+
+  /// 一条模糊薄片（v0.37.6）
+  ///
+  /// sigma 只由它在纵向的位置决定：标题条区域保持满强度，羽化带内
+  /// 用 smoothstep 连续衰减到 0。薄片之间向下重叠 1dp 消除接缝，
+  /// 叠出来的就是无级渐隐，而不是台阶。
+  Widget _blurStrip({
+    required int index,
+    required double stripH,
+    required double blurBottom,
+    required double barBottom,
+    required double progress,
+  }) {
+    final top = index * stripH;
+    final t = (top / blurBottom).clamp(0.0, 1.0);
+    final bodyEnd = barBottom / blurBottom;
+    final double fall;
+    if (t <= bodyEnd) {
+      fall = 1.0;
+    } else {
+      final u = ((t - bodyEnd) / (1 - bodyEnd)).clamp(0.0, 1.0);
+      fall = 1.0 - u * u * (3 - 2 * u);
+    }
+    final sigma = 16.0 * progress * fall;
+    if (sigma <= 0.05) return const SizedBox.shrink();
+    return Positioned(
+      top: top,
+      left: 0,
+      right: 0,
+      height: stripH + 1.0,
+      child: ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+          child: const SizedBox.expand(),
+        ),
+      ),
     );
   }
 }
