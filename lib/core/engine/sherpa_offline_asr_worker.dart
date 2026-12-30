@@ -209,6 +209,7 @@ class _OfflineAsrState {
     final model = (msg['model'] as String?) ?? '';
     final encoder = (msg['encoder'] as String?) ?? '';
     final decoder = (msg['decoder'] as String?) ?? '';
+    final joiner = (msg['joiner'] as String?) ?? '';
     final tokens = (msg['tokens'] as String?) ?? '';
     final language = (msg['language'] as String?) ?? '';
     final numThreads = (msg['numThreads'] as num?)?.toInt() ?? 2;
@@ -293,6 +294,25 @@ class _OfflineAsrState {
           provider: provider,
           debug: false,
           modelType: modelType.isEmpty ? 'wenet_ctc' : modelType,
+        );
+        break;
+
+      case 'offlineTransducer':
+        // v0.40.0：离线 transducer（日语 ReazonSpeech）四件套
+        if (encoder.isEmpty || decoder.isEmpty || joiner.isEmpty) {
+          throw StateError('离线 transducer 需要 encoder + decoder + joiner 路径');
+        }
+        modelConfig = sherpa.OfflineModelConfig(
+          transducer: sherpa.OfflineTransducerModelConfig(
+            encoder: encoder,
+            decoder: decoder,
+            joiner: joiner,
+          ),
+          tokens: tokens,
+          numThreads: numThreads,
+          provider: provider,
+          debug: false,
+          modelType: modelType.isEmpty ? 'zipformer2' : modelType,
         );
         break;
 

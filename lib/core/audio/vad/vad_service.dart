@@ -288,6 +288,7 @@ class VadService {
         'preferSilero': c.preferSilero,
         // 用户显式指定的后端；null 时 worker 回退到 preferSilero 判定
         'preferredBackend': c.preferredBackend?.name,
+        'preRollMs': c.preRollMs,
         'sileroModelPath': c.sileroModelPath,
         'tenVadModelPath': c.tenVadModelPath,
         'sileroThreshold': c.sileroThreshold,

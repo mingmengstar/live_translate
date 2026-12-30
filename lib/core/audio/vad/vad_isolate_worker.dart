@@ -108,6 +108,10 @@ class _VadWorkerState {
 
   // 原始数据待重新分帧缓冲
   final List<int> _raw = [];
+
+  // v0.40.0：前滚音频缓冲（PCM16）——VAD 判定到语音时，把这段之前
+  // 的 preRollMs 音频拼到段首，减少句首缺字。
+  final List<int> _preRoll = [];
   VadState _lastState = VadState.idle;
   int _levelCounter = 0;
 
@@ -145,7 +149,7 @@ class _VadWorkerState {
       noiseFloorAdaptRate: d('noiseFloorAdaptRate', 0.05),
       silenceFrameTolerance: i('silenceFrameTolerance', 10),
       minSpeechFrames: i('minSpeechFrames', 3),
-      maxBufferFrames: i('maxBufferFrames', 300),
+      maxBufferFrames: i('maxBufferFrames', 400),
       preferSilero: b('preferSilero', true),
       // 显式指定的后端：null 表示走旧逻辑（preferSilero ? silero : energy）
       preferredBackend: backendWire is String && backendWire.isNotEmpty
@@ -157,7 +161,8 @@ class _VadWorkerState {
       sileroThreshold: d('sileroThreshold', 0.5),
       sileroMinSilenceDuration: d('sileroMinSilenceDuration', 0.25),
       sileroMinSpeechDuration: d('sileroMinSpeechDuration', 0.25),
-      sileroMaxSpeechDuration: d('sileroMaxSpeechDuration', 8.0),
+      sileroMaxSpeechDuration: d('sileroMaxSpeechDuration', 10.0),
+      preRollMs: i('preRollMs', 150),
     );
   }
 
@@ -237,7 +242,14 @@ class _VadWorkerState {
         hysteresisRatio: _config.hysteresisRatio,
         adaptRate: _config.noiseFloorAdaptRate,
       );
-      _segmenter = VadSegmenter(config: _config);
+      // v0.40.0：前导回补按 preRollMs 算（默认 150ms / 30ms = 5 帧），
+      // 不再写死 3 帧（90ms）——用户实测段首容易缺第一个辅音/假名。
+      final preRollFrames =
+          (_config.preRollMs / _config.frameDurationMs).ceil();
+      _segmenter = VadSegmenter(
+        config: _config,
+        leadingPadFrames: preRollFrames < 3 ? 3 : preRollFrames,
+      );
     }
 
     _out.send({
@@ -274,8 +286,14 @@ class _VadWorkerState {
     final samples = pcm16ToFloat32(frame);
 
     if (_modelVad != null) {
+      // v0.40.0：维护最近 preRollMs 的音频，供段首回补。
+      final preRollBytes = _config.preRollMs * _config.bytesPerMs;
+      _preRoll.addAll(frame);
+      if (preRollBytes > 0 && _preRoll.length > preRollBytes) {
+        _preRoll.removeRange(0, _preRoll.length - preRollBytes);
+      }
       for (final seg in _modelVad!.feed(samples)) {
-        _emitSegment(seg, out);
+        _emitSegment(_withPreRoll(seg), out);
       }
       _maybeEmitLevel(samples, out);
       return;
@@ -300,6 +318,32 @@ class _VadWorkerState {
     _levelCounter++;
     if (_levelCounter % 20 != 0) return;
     out.send({'type': 'level', 'rms': rmsOf(samples)});
+  }
+
+  /// 把前滚缓冲拼到段首（模型 VAD 路径）
+  ///
+  /// 只拼段首之前的部分：段内已包含的音频不能重复，否则解码会重复出字。
+  VadSegment _withPreRoll(VadSegment seg) {
+    if (_preRoll.isEmpty || _config.preRollMs <= 0) return seg;
+    final segBytes = seg.pcm.length;
+    // 取前滚缓冲里「段开始之前」的那一段：尾部往前跳过段长度。
+    var take = _preRoll.length - segBytes;
+    if (take <= 0) return seg;
+    final preRollBytes = _config.preRollMs * _config.bytesPerMs;
+    if (take > preRollBytes) take = preRollBytes;
+    if (take <= 0) return seg;
+    final start = _preRoll.length - segBytes - take;
+    if (start < 0) return seg;
+    final out = Uint8List(take + segBytes);
+    out.setRange(0, take, _preRoll, start);
+    out.setRange(take, take + segBytes, seg.pcm);
+    return VadSegment(
+      pcm: out,
+      speechFrames: seg.speechFrames,
+      totalFrames: seg.totalFrames +
+          (take / _config.bytesPerFrame).ceil(),
+      sampleRate: seg.sampleRate,
+    );
   }
 
   void _emitSegment(VadSegment seg, _Sender out) {
@@ -330,12 +374,14 @@ class _VadWorkerState {
 
   void reset() {
     _raw.clear();
+    _preRoll.clear();
     _segmenter?.reset();
     _lastState = VadState.idle;
   }
 
   void dispose() {
     _raw.clear();
+    _preRoll.clear();
     _energy?.dispose();
     _energy = null;
     _modelVad?.dispose();

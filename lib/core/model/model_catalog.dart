@@ -134,6 +134,12 @@ enum AsrEngineFamily {
 
   /// WeNet CTC（离线）
   wenetCtc,
+
+  /// 离线 transducer（zipformer transducer 四件套，整段解码）
+  ///
+  /// v0.40.0：日语专用 ReazonSpeech 模型就是这种结构（encoder/decoder/
+  /// joiner/tokens），只能整段解码，不能逐帧流式。
+  offlineTransducer,
 }
 
 /// 一个可下载、可切换的 ASR 引擎规格
@@ -768,6 +774,64 @@ class ModelCatalog {
   /// 流式引擎 id（必须与 `SherpaASREngine.kEngineId` 一致，有测试守护）
   static const String streamingEngineId = 'sherpa_asr';
 
+  /// 日语专用 ReazonSpeech 离线 transducer（v0.40.0）
+  ///
+  /// ## 为什么需要它
+  ///
+  /// sherpa-onnx 官方**没有**日语特化的流式 ONNX 模型：fujielab 的
+  /// 日语流式 zipformer 只有 PyTorch model.pt（无 ONNX 导出），
+  /// ReazonSpeech k2-v2 是离线 transducer。现网流式只能靠多语种
+  /// zipformer（ar_en_id_ja_ru_th_vi_zh）兼顾日语。
+  ///
+  /// 所以本模型定位是「日语二遍校正」：流式照旧出草稿，定稿时用这个
+  /// 日语专用模型整段重解，把 CER 降下来。不占实时链路。
+  ///
+  /// 文件名一律 `ja-` 前缀（不能带 encoder-/decoder-，否则会污染流式
+  /// 四件套的就绪判定）。
+  static const AsrEngineSpec japaneseReazonEngine = AsrEngineSpec(
+    engineId: 'sherpa_ja_reazon',
+    label: '日语 ReazonSpeech · 离线',
+    description: '日语专用（ReazonSpeech 训练），约 176MB。整段解码，不能流式；'
+        '用作日语定稿二遍校正，CER 明显低于多语种流式模型。',
+    family: AsrEngineFamily.offlineTransducer,
+    modelType: 'zipformer2',
+    languages: ['ja'],
+    files: [
+      RemoteModelFile(
+        fileName: 'ja-encoder-int8.onnx',
+        url: 'https://huggingface.co/'
+            'DeL-TaiseiOzaki/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/'
+            'resolve/main/encoder-epoch-99-avg-1.int8.onnx',
+        sizeBytes: 154670139,
+        role: ModelFileRole.asrEncoder,
+      ),
+      RemoteModelFile(
+        fileName: 'ja-decoder.onnx',
+        url: 'https://huggingface.co/'
+            'DeL-TaiseiOzaki/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/'
+            'resolve/main/decoder-epoch-99-avg-1.onnx',
+        sizeBytes: 11767836,
+        role: ModelFileRole.asrDecoder,
+      ),
+      RemoteModelFile(
+        fileName: 'ja-joiner.onnx',
+        url: 'https://huggingface.co/'
+            'DeL-TaiseiOzaki/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/'
+            'resolve/main/joiner-epoch-99-avg-1.onnx',
+        sizeBytes: 10720115,
+        role: ModelFileRole.asrJoiner,
+      ),
+      RemoteModelFile(
+        fileName: 'tokens-ja-reazon.txt',
+        url: 'https://huggingface.co/'
+            'DeL-TaiseiOzaki/sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01/'
+            'resolve/main/tokens.txt',
+        sizeBytes: 45754,
+        role: ModelFileRole.asrTokens,
+      ),
+    ],
+  );
+
   /// SenseVoice（FunASR 系，离线）
   static const AsrEngineSpec senseVoiceEngine = AsrEngineSpec(
     engineId: 'sherpa_sensevoice',
@@ -911,6 +975,7 @@ class ModelCatalog {
   /// 流式引擎的权重随「识别语种」变，所以它的 spec 由
   /// [streamingEngineSpec] 动态生成，这里只放固定权重的那几个。
   static const List<AsrEngineSpec> engineSpecs = [
+    japaneseReazonEngine,
     senseVoiceEngine,
     whisperEngine,
     paraformerEngine,

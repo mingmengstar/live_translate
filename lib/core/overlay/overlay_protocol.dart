@@ -55,6 +55,14 @@ class OverlaySubtitleField {
   ///
   /// 带了这个标记，overlay 无条件覆盖最后一张卡片。
   static const String replaceLast = 'replaceLast';
+
+  /// 段落 ID（v0.40.0）：一句话的唯一标识，用于「按 ID 替换」
+  ///
+  /// 两阶段翻译（草稿 → 静默后重译）与残句合并都需要知道
+  /// 「这次推的是哪一段」。只靠 replaceLast 只能覆盖最后一张，
+  /// 一旦中间有新句插入，草稿替换就会错位。带 segmentId 后
+  /// overlay 可以直接定位到那张卡片。
+  static const String segmentId = 'segmentId';
 }
 
 /// 用户能触发的动作

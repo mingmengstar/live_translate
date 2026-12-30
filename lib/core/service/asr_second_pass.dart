@@ -51,13 +51,26 @@ class AsrSecondPass {
   /// 用哪个离线引擎做校正
   ///
   /// 默认 SenseVoice：中/英/日/韩/粤，自带标点，且本仓库已有下载定义。
-  final AsrEngineSpec spec;
+  ///
+  /// v0.40.0：日语改优先用 ReazonSpeech 日语专用模型（CER 更低）；
+  /// 该模型未下载时自动回退 SenseVoice。
+  AsrEngineSpec spec;
+
+  /// 按语种选校正模型（v0.40.0）
+  ///
+  /// 日语专用 ReazonSpeech 存在时优先用它；否则用 SenseVoice。
+  static AsrEngineSpec specForLanguage(String language) {
+    if (language == 'ja') return ModelCatalog.japaneseReazonEngine;
+    return ModelCatalog.senseVoiceEngine;
+  }
 
   /// 单次校正的最长等待（毫秒）
   ///
   /// 离线模型整段解码一次通常 200~800ms。给 3s 是「宁可放弃也不要卡」：
   /// 超过 3s 说明这一句异常长或设备正忙，用流式原文收尾更划算。
-  static const int correctTimeoutMs = 3000;
+  /// v0.40.0：日语 ReazonSpeech 是离线 transducer（四件套），整段解码比
+  /// SenseVoice 略慢，超时从 3s 提到 4s；仍不拖实时链路（校正不阻塞上屏）。
+  static const int correctTimeoutMs = 4000;
 
   /// 校正用的音频上限（毫秒）
   ///
@@ -86,8 +99,22 @@ class AsrSecondPass {
     bool npu = false,
   }) async {
     await dispose();
+    // v0.40.0：按语种选模型（日语 → ReazonSpeech 专用）。
+    // 若专用模型未下载，回退 SenseVoice 再试一次。
+    final preferred = specForLanguage(language);
+    if (await _tryInit(preferred, language)) return true;
+    if (preferred.engineId != ModelCatalog.senseVoiceEngine.engineId) {
+      if (await _tryInit(ModelCatalog.senseVoiceEngine, language)) return true;
+    }
+    _note = '二遍校正未启用：${preferred.label} 模型未就绪';
+    log('[SecondPass] $_note', name: 'SecondPass');
+    return false;
+  }
+
+  /// 尝试用指定 spec 起校正引擎（v0.40.0）
+  Future<bool> _tryInit(AsrEngineSpec target, String language) async {
     try {
-      final engine = SherpaOfflineASREngine(spec);
+      final engine = SherpaOfflineASREngine(target);
       await engine.initialize(
         language: language,
         // v0.31.0：ASR 计算后端冻结为 CPU（与 _selectASREngine 同一决策，
@@ -96,13 +123,13 @@ class AsrSecondPass {
         config: {'asrProvider': 'cpu'},
       );
       _engine = engine;
+      spec = target;
       _ready = true;
-      _note = '二遍校正已启用：${spec.label}';
+      _note = '二遍校正已启用：${target.label}';
       log('[SecondPass] $_note', name: 'SecondPass');
       return true;
     } catch (e) {
-      _note = '二遍校正未启用：${spec.label} 模型未就绪';
-      log('[SecondPass] $_note ($e)', name: 'SecondPass');
+      log('[SecondPass] ${target.label} 加载失败: $e', name: 'SecondPass');
       return false;
     }
   }

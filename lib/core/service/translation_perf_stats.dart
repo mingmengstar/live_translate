@@ -88,6 +88,28 @@ class TranslationPerfStats {
   /// 最近一次从入队到真正开始推理的等待（ms）
   int? lastQueueWaitMs;
 
+  // ---------------------------------------------------------------------------
+  // v0.40.0：验收指标
+  // ---------------------------------------------------------------------------
+
+  /// 已定稿的句子总数
+  int finalizedSentences = 0;
+
+  /// 其中「完整句」的数量（不以助词结尾 / 含句末标点）
+  int completeSentences = 0;
+
+  /// 静默重译发起的次数
+  int refineAttempts = 0;
+
+  /// 静默重译成功替换草稿的次数（草稿替换成功）
+  int refineReplacements = 0;
+
+  /// 端到端延迟样本（ms）：首字 ASR → 对应译文首字
+  final List<int> _e2eLatencies = <int>[];
+
+  /// 最近一次端到端延迟（ms）
+  int? lastE2eMs;
+
   /// 排队等待峰值（ms）
   int? maxQueueWaitMs;
 
@@ -182,6 +204,49 @@ class TranslationPerfStats {
   int? avgQueueWaitMsRecent;
   final List<int> _queueWaits = [];
 
+  /// 记录一句定稿（v0.40.0）
+  void recordSentenceFinalized({required bool complete}) {
+    finalizedSentences++;
+    if (complete) completeSentences++;
+  }
+
+  /// 记录一次静默重译发起（v0.40.0）
+  void recordRefineStart() {
+    refineAttempts++;
+  }
+
+  /// 记录一次静默重译成功替换草稿（v0.40.0）
+  void recordRefineReplaced() {
+    refineReplacements++;
+  }
+
+  /// 记录一次端到端延迟（ms）
+  void recordE2e(int ms) {
+    if (ms < 0) return;
+    lastE2eMs = ms;
+    _e2eLatencies.add(ms);
+    if (_e2eLatencies.length > 200) _e2eLatencies.removeAt(0);
+  }
+
+  /// 端到端延迟中位数（ms）；无样本时为 null
+  int? get e2eMedianMs {
+    if (_e2eLatencies.isEmpty) return null;
+    final sorted = List<int>.from(_e2eLatencies)..sort();
+    return sorted[sorted.length ~/ 2];
+  }
+
+  /// 完整句比例（0~1）；无定稿时为 null
+  double? get completeSentenceRatio {
+    if (finalizedSentences == 0) return null;
+    return completeSentences / finalizedSentences;
+  }
+
+  /// 草稿替换成功率（0~1）；无重译时为 null
+  double? get refineSuccessRate {
+    if (refineAttempts == 0) return null;
+    return refineReplacements / refineAttempts;
+  }
+
   // ---------------------------------------------------------------------------
   // 展示格式
   // ---------------------------------------------------------------------------
@@ -215,9 +280,21 @@ class TranslationPerfStats {
       '待办覆盖 $queueOverwrites';
 
   /// 一行完整摘要（复制到聊天里用）
+  /// 验收摘要（v0.40.0）：延迟中位数 / 完整句比例 / 草稿替换成功率
+  String get acceptanceSummary {
+    final e2e = e2eMedianMs == null ? '—' : '${e2eMedianMs}ms';
+    final complete = completeSentenceRatio == null
+        ? '—'
+        : '${(completeSentenceRatio! * 100).toStringAsFixed(0)}%';
+    final refine = refineSuccessRate == null
+        ? '—'
+        : '${(refineSuccessRate! * 100).toStringAsFixed(0)}%';
+    return '端到端中位数[$e2e] 完整句比例[$complete] '        '草稿替换成功率[$refine]';
+  }
+
   String get oneLine =>
       'ASR[$asrSummary] MT首字[$firstTokenSummary] MT总耗时[$totalSummary] '
-      '队列[$queueSummary] 积压[$backlogSummary]';
+      '队列[$queueSummary] 积压[$backlogSummary] 验收[$acceptanceSummary]';
 
   /// 清零全部统计
   void reset() {
@@ -247,5 +324,13 @@ class TranslationPerfStats {
     // v0.31.0：自适应降级的滑动窗口也要清
     avgQueueWaitMsRecent = null;
     _queueWaits.clear();
+
+    // v0.40.0 验收指标
+    finalizedSentences = 0;
+    completeSentences = 0;
+    refineAttempts = 0;
+    refineReplacements = 0;
+    _e2eLatencies.clear();
+    lastE2eMs = null;
   }
 }

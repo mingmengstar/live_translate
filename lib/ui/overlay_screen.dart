@@ -121,12 +121,16 @@ class _SentenceCard {
   final bool isPlaceholder; // 译文是否为占位（尚未有真实译文）
   final int timestamp;
 
+  /// 段落 ID（v0.40.0）：同一句的草稿/定稿/重译共用，用于按 ID 替换
+  final int segmentId;
+
   const _SentenceCard({
     required this.sourceText,
     required this.translatedText,
     required this.isFinal,
     required this.isPlaceholder,
     required this.timestamp,
+    this.segmentId = 0,
   });
 
   _SentenceCard copyWith({
@@ -135,6 +139,7 @@ class _SentenceCard {
     bool? isFinal,
     bool? isPlaceholder,
     int? timestamp,
+    int? segmentId,
   }) {
     return _SentenceCard(
       sourceText: sourceText ?? this.sourceText,
@@ -142,6 +147,7 @@ class _SentenceCard {
       isFinal: isFinal ?? this.isFinal,
       isPlaceholder: isPlaceholder ?? this.isPlaceholder,
       timestamp: timestamp ?? this.timestamp,
+      segmentId: segmentId ?? this.segmentId,
     );
   }
 }
@@ -263,6 +269,9 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 校正后的原文与流式原文公共前缀可能为 0，续写判定会当成新句子。
   /// 带了这个标记就无条件覆盖最后一张，不追加。
   bool _pendingReplaceLast = false;
+
+  /// 待应用字幕的段落 ID（v0.40.0）
+  int _pendingSegmentId = 0;
 
   /// 上一次真正收到字幕的**本机**时刻（ms）
   ///
@@ -470,6 +479,8 @@ class _OverlayScreenState extends State<OverlayScreen>
     // v0.28.7：定稿二遍校正的「原地修订」标记
     _pendingReplaceLast =
         data[OverlaySubtitleField.replaceLast] as bool? ?? false;
+    // v0.40.0：段落 ID
+    _pendingSegmentId = (data[OverlaySubtitleField.segmentId] as num?)?.toInt() ?? 0;
 
     // 立即应用到卡片结构，无防抖，保证首字即显、逐字即显
     if (!mounted) return;
@@ -485,6 +496,9 @@ class _OverlayScreenState extends State<OverlayScreen>
     // v0.28.7：定稿二遍校正 —— 无条件覆盖最后一张，不判续写
     final replaceLast = _pendingReplaceLast;
     _pendingReplaceLast = false;
+    // v0.40.0：段落 ID —— 能命中已有卡片时直接原地更新
+    final segmentId = _pendingSegmentId;
+    _pendingSegmentId = 0;
 
     if (source.isEmpty && translated.isEmpty) {
       // 空内容不处理
@@ -506,6 +520,27 @@ class _OverlayScreenState extends State<OverlayScreen>
     //    - 否则 ⇒ 真正的新句子，追加新卡片。
     // 4. 兜底：超过 2.5s 没收到任何推送后突然来新内容 ⇒ 视为新句
     //    （主侧漏发 final 时唯一的自愈路径）。
+    // v0.40.0：按段落 ID 定位。同一句话的草稿/定稿/重译共用 ID，
+    // 只要这张卡片还在，就直接原地更新——不依赖「它恰好是最后一张」。
+    if (segmentId > 0) {
+      final hit = _cards.indexWhere((c) => c.segmentId == segmentId);
+      if (hit >= 0) {
+        setState(() {
+          final card = _cards[hit];
+          _cards[hit] = card.copyWith(
+            sourceText: source.isEmpty ? card.sourceText : source,
+            translatedText:
+                translated.isEmpty ? card.translatedText : translated,
+            isFinal: isFinal,
+            isPlaceholder: translated.isEmpty,
+            timestamp: timestamp,
+          );
+          _streamingCardIndex = hit;
+        });
+        return;
+      }
+    }
+
     bool isNewSentence = false;
     if (_cards.isEmpty) {
       isNewSentence = true;
@@ -561,6 +596,7 @@ class _OverlayScreenState extends State<OverlayScreen>
           isFinal: isFinal,
           isPlaceholder: translated.isEmpty,
           timestamp: timestamp,
+          segmentId: segmentId,
         ));
         _streamingCardIndex = _cards.length - 1;
         // v0.29.0：新句重置揭示进度 —— 否则上一句已揭示的字数会让

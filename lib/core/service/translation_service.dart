@@ -21,6 +21,7 @@ import 'package:live_translate/core/service/asr_audio_ring.dart';
 import 'package:live_translate/core/service/asr_second_pass.dart';
 import 'package:live_translate/core/service/target_language_guard.dart';
 import 'package:live_translate/core/service/translation_perf_stats.dart';
+import 'package:live_translate/core/service/translation_preprocess.dart';
 
 class TranslationService extends ChangeNotifier {
   bool _disposing = false;
@@ -95,6 +96,18 @@ class TranslationService extends ChangeNotifier {
   /// 正在进行的二遍校正序号（单飞 + 迟到结果丢弃）
   int _secondPassSeq = 0;
 
+  /// 段落 ID 自增器（v0.40.0）
+  ///
+  /// 每开始新一句 +1，草稿 / 定稿 / 二遍重译共享同一个 ID，
+  /// 悬浮窗据此按 ID 替换而不是「盲盖最后一张」。
+  int _segmentSeq = 0;
+
+  /// 当前句的段落 ID（0 表示尚未分配）
+  int _currentSegmentId = 0;
+
+  /// 当前句 ASR 首次出字的时刻（ms，v0.40.0 端到端延迟埋点）
+  int? _segmentFirstAsrMs;
+
   /// 二遍校正状态说明（UI/日志可展示）
   String? get secondPassNote => _secondPass.note;
 
@@ -142,6 +155,9 @@ class TranslationService extends ChangeNotifier {
   /// （`DENの発酵豆腐` → `秘伝の発酵豆腐`），overlay 的续写判定会当成新句子，
   /// 屏幕上就同时留着错的那张。带这个标记 overlay 无条件覆盖最后一张。
   bool _pendingReplaceLast = false;
+
+  /// 待推送字幕的段落 ID（v0.40.0）
+  int _pendingSegmentId = 0;
 
   // ---- v0.17.0：原文 / 译文共用同一份推送基准 ----
   //
@@ -1848,6 +1864,12 @@ class TranslationService extends ChangeNotifier {
     }
 
     _currentPartialText = text;
+    // v0.40.0：新句（上一句已提交，_sentenceSource 为空）分配段落 ID。
+    // 同一句的后续中间结果与定稿都沿用这个 ID。
+    if (_sentenceSource.isEmpty) {
+      _currentSegmentId = ++_segmentSeq;
+      _segmentFirstAsrMs = DateTime.now().millisecondsSinceEpoch;
+    }
     _sentenceSource = text;
 
     // ## v0.28.8：定稿门槛只剩「非中/英/日文字」一道
@@ -1948,6 +1970,63 @@ class TranslationService extends ChangeNotifier {
     _enqueueTranslation(isFinal: false);
   }
 
+  /// 残句合并门的等待时长（ms）
+  static const int _fragmentHoldMs = 1500;
+
+  /// 两阶段重译：静默多久后对刚结束的语义段做质量重译（ms）
+  static const int _refineQuietMs = 2000;
+
+  /// 静默重译定时器（v0.40.0）
+  Timer? _refineTimer;
+
+  /// 待重译的段落快照（原文 / 旧译文 / 段号 / 旧译文）
+  String? _refineSource;
+  String? _refineDraft;
+  int _refineSegmentId = 0;
+
+  /// 正在等待续句的残句文本（null 表示没有待合并的残句）
+  String? _heldFragment;
+
+  /// 等待续句的定时器
+  Timer? _fragmentTimer;
+
+  /// 待合并残句的段号（合并后沿用第一段的 ID）
+  int _heldFragmentSegmentId = 0;
+
+  /// 是否应当先按住这句、等下一段合并
+  bool _shouldHoldForContinuation(String text) {
+    if (_mtSourceLang != 'ja') return false;
+    return isLikelyIncompleteJapanese(text);
+  }
+
+  /// 挂起残句：等下一段合并，超时就单独翻译
+  void _holdFragmentForMerge(String text) {
+    _fragmentTimer?.cancel();
+    _heldFragment = text;
+    _heldFragmentSegmentId = _currentSegmentId;
+    _fragmentTimer = Timer(
+      const Duration(milliseconds: _fragmentHoldMs),
+      () {
+        final held = _heldFragment;
+        _heldFragment = null;
+        _fragmentTimer = null;
+        if (held == null || _disposing || !_isServiceRunning) return;
+        _applyFinalText(held);
+      },
+    );
+  }
+
+  /// 有挂起的残句时，把新到的定稿拼上去一起翻
+  String? _consumeHeldFragment(String text) {
+    final held = _heldFragment;
+    if (held == null) return null;
+    _fragmentTimer?.cancel();
+    _fragmentTimer = null;
+    _heldFragment = null;
+    _currentSegmentId = _heldFragmentSegmentId;
+    return mergeFragments(held, text);
+  }
+
   /// 定稿：先尝试二遍校正，再走正常的定稿翻译
   ///
   /// ## 时序（关键：不能让用户干等）
@@ -1963,6 +2042,23 @@ class TranslationService extends ChangeNotifier {
   ///
   /// 若期间下一句已经定稿（[_secondPassSeq] 变了），旧的校正结果丢弃。
   void _handleFinalWithSecondPass(String streamedText) {
+    // v0.40.0：若有挂起的残句，先把新定稿拼上去（合并成一句再翻）。
+    final merged = _consumeHeldFragment(streamedText);
+    if (merged != null) {
+      streamedText = merged;
+      _sentenceSource = merged;
+      _currentPartialText = merged;
+    }
+    // v0.40.0：残句合并门。
+    //
+    // 日语一句常被切两段（换气/拖音），第一段以助词结尾（「私は昨日、」
+    // 「駅に行って」）。单独翻译必然语义残缺。此时不立即翻译，
+    // 挂 1.5s 等待：下一段若接上就合并翻译，没接上（超时）就照常
+    // 按残句翻。等待期间不阻塞上屏——原文照旧先上屏。
+    if (_shouldHoldForContinuation(streamedText)) {
+      _holdFragmentForMerge(streamedText);
+      return;
+    }
     // 1) 先用流式原文走正常定稿（不等校正）
     _applyFinalText(streamedText);
 
@@ -2644,6 +2740,12 @@ class TranslationService extends ChangeNotifier {
 
     final text = _sentenceSource;
     if (text.isEmpty) return;
+    // v0.40.0：送翻译前做 ITN（汉字数字 → 阿拉伯数字）。
+    //
+    // 只影响送给 MT 的文本，上屏原文保持 ASR 原样（用户要看的是
+    // 识别结果，不能被改写）。日语「千九百四十年」→「1940年」
+    // 能减少 token 并让译文更自然。
+    final mtText = applyItnBeforeTranslate(text, sourceLang: _mtSourceLang);
     final mt = _engineManager.currentMT;
     if (mt == null) {
       _isTranslating = false;
@@ -2685,7 +2787,7 @@ class TranslationService extends ChangeNotifier {
     // 注意 `previousTranslation` 两条路径都带：它是前缀复用的唯一输入，
     // 不带的话中间态会和定稿「各说各的」，定稿时字幕会整段跳变。
     final request = StreamTranslateRequest(
-      text: text,
+      text: mtText,
       previousTranslation: previous,
       previousSource: previousSource,
       recentSources: isFinal
@@ -2724,7 +2826,7 @@ class TranslationService extends ChangeNotifier {
       } else {
         unawaited(
           mt.translateStream(
-            text: text,
+            text: mtText,
             onChunk: (chunk) =>
                 _onMTChunk(runId: runId, chunk: chunk, sourceText: text),
             onComplete: (result) {
@@ -3046,6 +3148,13 @@ class TranslationService extends ChangeNotifier {
     if (runId == _perfRunId && _perfFirstTokenMs == null) {
       _perfFirstTokenMs =
           DateTime.now().millisecondsSinceEpoch - _perfRunStartMs;
+      // v0.40.0：端到端延迟 = 译文首字 - 本句 ASR 首字
+      final anchor = _segmentFirstAsrMs;
+      if (anchor != null) {
+        _perf.recordE2e(
+          DateTime.now().millisecondsSinceEpoch - anchor,
+        );
+      }
     }
     _lastStreamedPartial = partial;
     _currentTranslatedPartial = partial;
@@ -3061,6 +3170,106 @@ class TranslationService extends ChangeNotifier {
     _scheduleDebouncedUpdate(isFinal: false, scope: 'mt', replaceLast: true);
   }
 
+  /// 静默后质量重译：用完整 StreamRevise 上下文重译一段，并按段号替换
+  ///
+  /// ## 为什么能提质量
+  ///
+  /// 草稿阶段（quickPass）为了低延迟去掉了前文上下文与上一版译文；
+  /// 静默说明这句真的说完了，此时用完整路径（带 _recentSources）
+  /// 再跑一次，模型能看到上下文，措辞更连贯。
+  ///
+  /// ## 为什么安全
+  ///
+  /// - 不换模型（仍是同一个 MT 引擎），不接云端；
+  /// - 只在「静默 2s 且无新句」时触发，不和实时链路抢单飞 MT；
+  /// - 有超时（8s），超时直接放弃，保留草稿；
+  /// - 结果与草稿相同/为空/越界时不动，避免无意义刷屏。
+  Future<void> _refineSegment(
+    String source,
+    String draft,
+    int segmentId,
+  ) async {
+    final mt = _engineManager.currentMT;
+    if (mt == null) return;
+    // 单飞 MT：正在跑实时翻译时不要挤进去（llama.cpp 并发闸门会报
+    // 「another generate is already in flight」）。直接放弃本次重译，
+    // 保留草稿——反正实时链路已经占据推理资源了。
+    if (_mtLoopRunning) return;
+    _perf.recordRefineStart();
+    final mtText = applyItnBeforeTranslate(source, sourceLang: _mtSourceLang);
+    final request = StreamTranslateRequest(
+      text: mtText,
+      isFinal: true,
+      recentSources: List<String>.from(_recentSources),
+    );
+    try {
+      MTResult? result;
+      final completer = Completer<MTResult?>();
+      if (mt is LlamaMTEngine) {
+        unawaited(
+          mt.translateStreamRevise(
+            request: request,
+            onChunk: (_) {},
+            onComplete: (r) {
+              if (!completer.isCompleted) completer.complete(r);
+            },
+            onError: (e, st) {
+              if (!completer.isCompleted) completer.completeError(e, st);
+            },
+          ),
+        );
+      } else {
+        unawaited(
+          mt.translateStream(
+            text: mtText,
+            onChunk: (_) {},
+            onComplete: (r) {
+              if (!completer.isCompleted) completer.complete(r);
+            },
+            onError: (e, st) {
+              if (!completer.isCompleted) completer.completeError(e, st);
+            },
+          ),
+        );
+      }
+      result = await completer.future.timeout(
+        const Duration(seconds: 8),
+        onTimeout: () => null,
+      );
+      if (result == null) return;
+      final refined = result.translatedText.trim();
+      if (refined.isEmpty || refined == draft) return;
+      if (!TargetLanguageGuard.isTargetLanguage(refined, _mtTargetLang)) return;
+      if (_disposing || !_isServiceRunning) return;
+      // 原地替换该段字幕（按段号，不依赖「它还是最后一条」）
+      final idx = _subtitleBuffer.indexWhere((e) => e.segmentId == segmentId);
+      if (idx < 0) return;
+      final old = _subtitleBuffer[idx];
+      _subtitleBuffer[idx] = SubtitleEntry(
+        sourceText: old.sourceText,
+        translatedText: refined,
+        timestamp: old.timestamp,
+        isFinal: true,
+        sourceLang: old.sourceLang,
+        targetLang: old.targetLang,
+        sessionSeq: old.sessionSeq,
+        segmentId: old.segmentId,
+      );
+      // v0.40.0：验收埋点 —— 草稿替换成功
+      _perf.recordRefineReplaced();
+      // 通知悬浮窗：按段号替换对应卡片
+      _pendingSourceText = old.sourceText;
+      _pendingTranslatedText = refined;
+      _pendingIsFinal = true;
+      _pendingSegmentId = old.segmentId;
+      _pendingReplaceLast = false;
+      _sendToOverlay();
+      notifyListeners();
+    } catch (e) {
+      log('[TranslationService] 静默重译失败: $e', name: 'TranslationService');
+    }
+  }
+
   /// 定稿一句：归入前文上下文 + 清空本句状态
   ///
   /// [fromCorrection] 为 true 表示这是「二遍校正后的重译定稿」：
@@ -3072,6 +3281,8 @@ class TranslationService extends ChangeNotifier {
     bool fromCorrection = false,
   }) {
     _sentenceFinalized = true;
+    // v0.40.0：先捕获本句段号——下面清空 _currentSegmentId 后静默重译还要用
+    final committedSegmentId = _currentSegmentId;
 
     // 前文上下文只保留最近 N 句原文（模型卡建议最多 5 句）
     // v0.30.0：超长句进上下文前截断（保留句首，语境靠句首），
@@ -3096,10 +3307,16 @@ class TranslationService extends ChangeNotifier {
       }
     }
 
+    // v0.40.0：定稿落盘前把段号对齐（_pendingSegmentId 可能还停在上一拍）
+    _pendingSegmentId = committedSegmentId;
     _addSubtitleEntry(
       sourceText: source,
       translatedText: translation,
       isFinal: true,
+    );
+    // v0.40.0：验收埋点 —— 完整句比例
+    _perf.recordSentenceFinalized(
+      complete: !isLikelyIncompleteJapanese(source),
     );
 
     // 开启新句：清空本句状态，但**保留** _recentSources 作为上下文
@@ -3107,6 +3324,9 @@ class TranslationService extends ChangeNotifier {
     _sentencePreviousSource = '';
     _sentenceTranslation = '';
     _sentenceFinalized = false;
+    // v0.40.0：本句结束，下一句会重新分配段号
+    _currentSegmentId = 0;
+    _segmentFirstAsrMs = null;
     _currentPartialText = '';
     _currentTranslatedPartial = '';
     // 清去重基准：下一句的第一版部分译文即使与这句的最终译文相同，
@@ -3145,7 +3365,42 @@ class TranslationService extends ChangeNotifier {
         pendingFor == source) {
       _applyCorrectedFinal(source, pendingCorrected);
     }
+
+    // v0.40.0：两阶段翻译的第二阶段 —— 静默 2s 后质量重译。
+    //
+    // 第一阶段的草稿（quickPass）为了低延迟，去掉了前文上下文与
+    // 上一版译文；静默说明这句真的说完了，此时用完整 StreamRevise
+    // 路径（带上下文）重译一次，结果按段号原地替换草稿。
+    // 不换模型、不走云端，只是把同一次推理的质量档位从草稿提到定稿。
+    if (!fromCorrection) {
+      _scheduleRefine(source, translation, committedSegmentId);
+    }
   }
+
+  /// 挂静默重译：到点若仍无新句，则重译该段并原地替换
+  void _scheduleRefine(String source, String draft, int segmentId) {
+    _refineTimer?.cancel();
+    _refineSource = source;
+    _refineDraft = draft;
+    _refineSegmentId = segmentId;
+    _refineTimer = Timer(
+      const Duration(milliseconds: _refineQuietMs),
+      () {
+        _refineTimer = null;
+        final src = _refineSource;
+        final oldDraft = _refineDraft;
+        final segId = _refineSegmentId;
+        _refineSource = null;
+        _refineDraft = null;
+        _refineSegmentId = 0;
+        if (src == null || _disposing || !_isServiceRunning) return;
+        // 有新句开始了就不重译旧段（避免和实时链路抢单飞 MT）
+        if (_sentenceSource.isNotEmpty) return;
+        unawaited(_refineSegment(src, oldDraft ?? '', segId));
+      },
+    );
+  }
+
 
   /// 前文上下文（供引擎读取，测试也用它做断言）
   List<String> get recentSources => List.unmodifiable(_recentSources);
@@ -3189,6 +3444,13 @@ class TranslationService extends ChangeNotifier {
   ///   这个标志会残留成 true，导致新一轮第一句的中间结果全被忽略。
   void _resetStreamingState() {
     _audioStreamBroken = false;
+    // v0.40.0：清掉挂起的残句与定时器
+    _refineTimer?.cancel();
+    _refineTimer = null;
+    _fragmentTimer?.cancel();
+    _fragmentTimer = null;
+    _heldFragment = null;
+    _heldFragmentSegmentId = 0;
     _sentenceSource = '';
     _sentencePreviousSource = '';
     _sentenceTranslation = '';
@@ -3319,6 +3581,7 @@ class TranslationService extends ChangeNotifier {
     _pendingSourceText = _pairSourceText;
     _pendingTranslatedText = _pairTranslatedText;
     _pendingIsFinal = isFinal;
+    _pendingSegmentId = _currentSegmentId;
     // v0.28.7：校正重译是「原地改最后一张卡片」，不是新句子
     // （`_sendToOverlay` 读完这个标记就复位，是一次性的）
     _pendingReplaceLast = replaceLast;
@@ -3410,6 +3673,7 @@ class TranslationService extends ChangeNotifier {
       sourceLang: _mtSourceLang,
       targetLang: _mtTargetLang,
       sessionSeq: _sessionSeq,
+      segmentId: _pendingSegmentId,
     );
 
     // ## 为什么要区分「插入」与「原地更新」
@@ -3447,6 +3711,7 @@ class TranslationService extends ChangeNotifier {
         sourceLang: _mtSourceLang,
         targetLang: _mtTargetLang,
         sessionSeq: _sessionSeq,
+        segmentId: top.segmentId,
       );
       notifyListeners();
       return;
@@ -3496,6 +3761,8 @@ class TranslationService extends ChangeNotifier {
         // v0.28.7：校正重译要覆盖最后一张卡片，而不是追加一张
         if (_pendingReplaceLast)
           OverlaySubtitleField.replaceLast: true,
+        // v0.40.0：段落 ID，overlay 据此按 ID 替换卡片
+        OverlaySubtitleField.segmentId: _pendingSegmentId,
         'timestamp': DateTime.now().millisecondsSinceEpoch,
       });
       // 一次性标记：这一拍推完就复位，别让后面的正常字幕也被当成校正
@@ -3739,6 +4006,12 @@ class TranslationService extends ChangeNotifier {
     _mtDebounceTimer?.cancel();
     _draftGateTimer?.cancel();
     _draftGateTimer = null;
+    // v0.40.0：残句合并门定时器
+    _fragmentTimer?.cancel();
+    _fragmentTimer = null;
+    // v0.40.0：静默重译定时器
+    _refineTimer?.cancel();
+    _refineTimer = null;
     _healthCheckTimer?.cancel();
     _healthCheckTimer = null;
     _overlayCommandSub?.cancel();
@@ -3773,6 +4046,10 @@ class SubtitleEntry {
   /// 默认 0 是为了兼容老测试里直接构造的条目（它们都属于第一轮）。
   final int sessionSeq;
 
+  /// 段落 ID（v0.40.0）：同一句话的草稿 / 定稿 / 重译共享同一个 ID，
+  /// 便于「按 ID 替换」而不依赖「覆盖最后一张」的假设。
+  final int segmentId;
+
   const SubtitleEntry({
     required this.sourceText,
     required this.translatedText,
@@ -3781,6 +4058,7 @@ class SubtitleEntry {
     required this.sourceLang,
     required this.targetLang,
     this.sessionSeq = 0,
+    this.segmentId = 0,
   });
 
   @override

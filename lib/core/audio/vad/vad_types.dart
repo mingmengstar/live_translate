@@ -183,6 +183,12 @@ class VadConfig {
   /// Silero 单段最长时长 (s)，超过强制切分
   final double sileroMaxSpeechDuration;
 
+  /// VAD 触发时向前预滚的音频时长 (ms)
+  ///
+  /// 用户实测：VAD 在语音起点才判定为语音，段首常缺第一个辅音/假名。
+  /// 向前多带 100~300ms 音频可以明显减少句首缺字；默认 150ms。
+  final int preRollMs;
+
   const VadConfig({
     this.sampleRate = 16000,
     this.frameDurationMs = 30,
@@ -192,15 +198,18 @@ class VadConfig {
     this.noiseFloorAdaptRate = 0.05,
     this.silenceFrameTolerance = 10,
     this.minSpeechFrames = 3,
-    this.maxBufferFrames = 300, // 约 9 秒 @ 30ms/帧
+    // v0.40.0：300 → 400 帧（约 12 秒 @ 30ms/帧）——用户要求最大分段 10~12s，
+    // 避免长句在 9 秒处被强制切断导致断词。
+    this.maxBufferFrames = 400,
     this.preferSilero = true,
     this.preferredBackend,
     this.sileroModelPath,
     this.tenVadModelPath,
     this.sileroThreshold = 0.5,
-    this.sileroMinSilenceDuration = 0.25,
+    this.sileroMinSilenceDuration = 0.35,
     this.sileroMinSpeechDuration = 0.25,
-    this.sileroMaxSpeechDuration = 8.0,
+    this.sileroMaxSpeechDuration = 10.0,
+    this.preRollMs = 150,
   });
 
   /// 每帧的采样点数
@@ -208,6 +217,9 @@ class VadConfig {
 
   /// 每帧的字节数 (16bit = 2 bytes)
   int get bytesPerFrame => samplesPerFrame * 2;
+
+  /// 每毫秒的字节数（16bit 单声道：sampleRate * 2 / 1000）
+  int get bytesPerMs => (sampleRate * 2) ~/ 1000;
 
   /// 语音结束所需静音时长 (ms)
   int get silenceHangoverMs => silenceFrameTolerance * frameDurationMs;
@@ -230,6 +242,7 @@ class VadConfig {
     double? sileroMinSilenceDuration,
     double? sileroMinSpeechDuration,
     double? sileroMaxSpeechDuration,
+    int? preRollMs,
   }) {
     return VadConfig(
       sampleRate: sampleRate ?? this.sampleRate,
@@ -253,6 +266,7 @@ class VadConfig {
           sileroMinSpeechDuration ?? this.sileroMinSpeechDuration,
       sileroMaxSpeechDuration:
           sileroMaxSpeechDuration ?? this.sileroMaxSpeechDuration,
+      preRollMs: preRollMs ?? this.preRollMs,
     );
   }
 

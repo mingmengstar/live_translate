@@ -86,6 +86,9 @@ class SherpaOfflineASREngine implements ASREngine {
   String? _modelPath;
   String? _encoderPath;
   String? _decoderPath;
+
+  /// 离线 transducer 的 joiner 路径（v0.40.0）
+  String? _joinerPath;
   String? _tokensPath;
 
   bool get isModelReady => _modelReady;
@@ -123,6 +126,8 @@ class SherpaOfflineASREngine implements ASREngine {
         await _resolveFile(spec.fileForRole(ModelFileRole.asrEncoder)?.fileName);
     _decoderPath = (config['decoderPath'] as String?) ??
         await _resolveFile(spec.fileForRole(ModelFileRole.asrDecoder)?.fileName);
+    _joinerPath = (config['joinerPath'] as String?) ??
+        await _resolveFile(spec.fileForRole(ModelFileRole.asrJoiner)?.fileName);
 
     final missing = <String>[];
     switch (spec.family!) {
@@ -134,6 +139,12 @@ class SherpaOfflineASREngine implements ASREngine {
       case AsrEngineFamily.whisper:
         if (_encoderPath == null) missing.add('encoder');
         if (_decoderPath == null) missing.add('decoder');
+        break;
+      case AsrEngineFamily.offlineTransducer:
+        // v0.40.0：离线 transducer 四件套（encoder/decoder/joiner）
+        if (_encoderPath == null) missing.add('encoder');
+        if (_decoderPath == null) missing.add('decoder');
+        if (_joinerPath == null) missing.add('joiner');
         break;
       case AsrEngineFamily.streamingZipformer:
         // 流式家族不走本引擎（由 SherpaASREngine 负责）
@@ -226,6 +237,7 @@ class SherpaOfflineASREngine implements ASREngine {
                   'model': _modelPath ?? '',
                   'encoder': _encoderPath ?? '',
                   'decoder': _decoderPath ?? '',
+                  'joiner': _joinerPath ?? '',
                   'tokens': _tokensPath ?? '',
                   'language': currentLanguage,
                   'numThreads': numThreads,
