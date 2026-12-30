@@ -1,19 +1,16 @@
-/// 滚动收缩标题栏（v0.37.4）
+/// 滚动收缩标题栏（v0.37.5）
 ///
-/// 形态参照 LSPosed 管理器：
-/// - 首屏：大标题居中，内容在其下方，留白舒适；
-/// - 向下滚动：标题缩成一条紧凑的居中标题条，内容从其下方经过并被
-///   毛玻璃模糊，模糊区向下渐隐到透明，**没有硬边、没有分隔线**。
+/// 形态参照 LSPosed 管理器：大标题居中，滚动后收成一条很矮的居中标题，
+/// 顶部毛玻璃向下**羽化渐隐**，不是一刀切的玻璃板。
 ///
-/// ## v0.37.4 关键修正（用户反馈「这么长，还他妈有一条黑线」）
+/// ## v0.37.5 修正（用户反馈「还是太高」「边缘太锐利，别人的有羽化效果」）
 ///
-/// 1. **太厚**：v0.37.3 的模糊区高度是「状态栏 + 132」≈ 172dp，占掉屏幕
-///    五分之一。现压到「状态栏 + 52（标题条）+ 30（渐隐）」≈ 122dp。
-/// 2. **黑线**：上一版在模糊区底部画了一条 1dp 的分隔线，在浅色背景上
-///    就是一条刺眼的黑线。直接删掉，改为纯渐变收边。
-/// 3. **看不出模糊**：上一版渐变蒙版的底色不透明度高达 0.92，等于用页面
-///    底色把模糊后的内容糊死了，看上去就是一片空白。现降到 0.42 起，
-///    让内容真的透过来。
+/// 1. **更矮**：折叠态只留 `状态栏 + 44dp`，标题距顶部约 4dp。
+/// 2. **羽化边缘**：单层 `BackdropFilter` 在矩形边界处会硬切，看着就是
+///    一块玻璃板。这里改成**多层递减的模糊带**：从顶到底铺 6 条高度
+///    依次递减的模糊区，sigma 也从强到弱，越靠下模糊越轻 —— 累积起来
+///    就成了自上而下渐弱的羽化过渡（LSPosed 的 AGSL 着色器也是这个
+///    思路：沿纵向用 smoothstep 把模糊半径衰减到 0）。
 library live_translate.ui.widgets.collapsing_title_bar;
 
 import 'dart:ui' show ImageFilter;
@@ -23,13 +20,10 @@ import 'package:flutter/material.dart';
 import 'package:live_translate/core/theme/app_theme.dart';
 
 /// 首屏大标题区高度（从状态栏下沿算起，供滚动内容做顶部让位）
-const double kLargeTitleBarHeight = 96;
+const double kLargeTitleBarHeight = 82;
 
-/// 折叠后的标题条高度（不含状态栏）
-const double kCollapsedBarHeight = 52;
-
-/// 标题条下方的渐隐拖尾高度
-const double kTopBlurFade = 28;
+/// 折叠后的标题条高度（不含状态栏）——很矮
+const double kCollapsedBarHeight = 44;
 
 class CollapsingTitleBar extends StatefulWidget {
   const CollapsingTitleBar({
@@ -48,11 +42,9 @@ class CollapsingTitleBar extends StatefulWidget {
   final Widget? trailing;
 
   /// 状态栏高度（宿主用 `MediaQuery.paddingOf(context).top` 传入）。
-  /// 模糊层从屏幕最顶端开始铺；标题与内容从安全区下沿开始排。
   final double statusBarHeight;
 
-  /// 滚动内容（内部自带 Scrollable）。首条内容的顶部让位由宿主按
-  /// `statusBarHeight + kLargeTitleBarHeight` 计算。
+  /// 滚动内容（内部自带 Scrollable）。
   final Widget child;
 
   @override
@@ -70,7 +62,6 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     return false;
   }
 
-  /// 0 = 未滚动，1 = 滚过标题高度（顶部毛玻璃完全呈现）
   double get _progress =>
       (_offset / kLargeTitleBarHeight).clamp(0.0, 1.0).toDouble();
 
@@ -81,17 +72,16 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     final progress = _progress;
     final sb = widget.statusBarHeight;
 
-    // 标题条（折叠态）与首屏大标题的纵向位置——都不低于状态栏下沿，
-    // 避免被穿孔屏挖孔挡住。
-    final collapsedTop = sb + 12.0;
-    final expandedTop = sb + 16.0;
-    final titleTop = expandedTop + (collapsedTop - expandedTop) * progress;
-    final titleSize = 30.0 - (12.0 * progress);
-    final subtitleOpacity = (1.0 - progress * 1.4).clamp(0.0, 1.0);
-
-    final barTop = 0.0;
-    final blurHeight = sb + kCollapsedBarHeight + kTopBlurFade;
+    // 标题永远在安全区下方：大标题态 14dp，折叠后贴到 4dp。
+    final titleTop = sb + 14.0 - (10.0 * progress);
+    final titleSize = 28.0 - (12.0 * progress);
+    final subtitleOpacity = (1.0 - progress * 1.6).clamp(0.0, 1.0);
     final tintBase = isDark ? colors.scaffold : Colors.white;
+    final barBottom = sb + kCollapsedBarHeight;
+
+    // 羽化带宽：从标题条底边再往下 26dp 逐渐消失。
+    const feather = 26.0;
+    final blurBottom = barBottom + feather;
 
     return Stack(
       children: [
@@ -102,44 +92,55 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
           ),
         ),
 
-        // ---- 顶部渐变毛玻璃 ----
-        // BackdropFilter 不能包在 ShaderMask 里（会插离屏层，采不到内容），
-        // 所以：先整块做真实模糊，再上层叠一条「页面底色 → 透明」的纵向
-        // 渐变蒙版做视觉收边。不用分隔线（上一版那条黑线就是这么来的）。
         if (progress > 0.002)
           Positioned(
-            top: barTop,
+            top: 0,
             left: 0,
             right: 0,
             child: IgnorePointer(
               child: SizedBox(
-                height: blurHeight,
+                height: blurBottom,
                 child: Stack(
-                  fit: StackFit.expand,
                   children: [
-                    ClipRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(
-                          sigmaX: 22 * progress,
-                          sigmaY: 22 * progress,
+                    // ---- 多层羽化模糊带 ----
+                    // 每层从顶部开始，高度递减、sigma 递减。
+                    // 累积效果：顶部最模糊，越往下越轻，到最底一层完全
+                    // 消失 —— 边缘是“羽化”出来的，不是硬切。
+                    for (var i = 0; i < 6; i++)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: barBottom + feather * (1 - i / 6),
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(
+                              sigmaX: (16 - i * 2.4) * progress,
+                              sigmaY: (16 - i * 2.4) * progress,
+                            ),
+                            child: const SizedBox.expand(),
+                          ),
                         ),
-                        child: const SizedBox.expand(),
                       ),
-                    ),
-                    // 渐隐蒙版：顶部薄薄一层底色，往下迅速透明。
-                    // 数值刻意压低（0.42 起），否则会把模糊后的内容糊死，
-                    // 看上去就是一片空白（v0.37.3 的毛病）。
+
+                    // ---- 底色渐变（保证文字可读 + 掩饰硬边）----
                     DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
                           colors: [
-                            tintBase.withValues(alpha: 0.42 * progress),
                             tintBase.withValues(alpha: 0.30 * progress),
+                            tintBase.withValues(alpha: 0.22 * progress),
+                            tintBase.withValues(alpha: 0.10 * progress),
                             tintBase.withValues(alpha: 0.0),
                           ],
-                          stops: const [0.0, 0.62, 1.0],
+                          stops: [
+                            0.0,
+                            barBottom / blurBottom,
+                            0.88,
+                            1.0,
+                          ],
                         ),
                       ),
                     ),
@@ -192,7 +193,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                   Positioned(
                     left: 20,
                     right: 20,
-                    top: titleTop + 40,
+                    top: titleTop + 36,
                     child: Opacity(
                       opacity: subtitleOpacity,
                       child: Text(
