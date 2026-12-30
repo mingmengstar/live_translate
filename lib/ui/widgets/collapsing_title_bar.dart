@@ -1,19 +1,17 @@
-/// 滚动收缩标题栏（v0.38.0）
+/// 滚动收缩标题栏（v0.39.0）
 ///
-/// ## 照搬 LSPosed 的做法
+/// 形态参照 LSPosed 管理器：大标题居中，向下滚动时标题收成一条很矮的
+/// 居中标题，背景做渐进模糊（顶部强 → 向下衰减到 0）。
 ///
-/// 用户给的参考应用（LSPosed 2.0.4）里，顶部毛玻璃是**一次渲染完成的渐进
-/// 模糊**：模糊半径由着色器按像素的纵向位置连续计算（顶部强、往下衰减到
-/// 0），所以既没有分层台阶，也没有多一次离屏渲染。
-///
-/// Flutter 侧对应的 API 是 `ImageFilter.shader(FragmentShader)`（Impeller
-/// 专用），配合 `BackdropFilter` 就能把背景作为 sampler 交给着色器：
-/// - 着色器 `shaders/top_progressive_blur.frag` 做 7x7 高斯，半径随纵向
-///   连续衰减（smoothstep），一次 pass 出图；
-/// - 不再叠多层 `BackdropFilter`，也不再用整页 `setState` 触发重建。
-///
-/// 不支持 shader filter 的环境（非 Impeller，如 flutter test）回退到
-/// 单层普通模糊，行为一致。
+/// ## v0.39.0 三处修正（用户截图反馈）
+/// 1. 模糊范围太大：标题条下沿 40dp + 羽化 26dp = 66dp，整块顶部糊成一片。
+///    现在折叠条 34dp + 羽化 12dp = 46dp，并且最大模糊半径从 16dp 降到
+///    9dp，模糊只贴在标题条附近，不再盖住下面的卡片。
+/// 2. 砂面玻璃感：旧版 7x7 轴对齐网格核在大半径时采样点摊成规则点阵，
+///    叠在文字上就是一层细密纱纹；着色器改为同心圆环采样（逐环错角），
+///    出图就是普通高斯模糊。
+/// 3. 标题与下方内容挨太紧：大标题态标题距状态栏 10dp，折叠态 8dp，
+///    标题字号 24→15，条高 34dp，文字下沿到内容有明确留白。
 library live_translate.ui.widgets.collapsing_title_bar;
 
 import 'dart:ui' as ui;
@@ -26,10 +24,10 @@ import 'package:live_translate/core/theme/app_theme.dart';
 const double kLargeTitleBarHeight = 45;
 
 /// 折叠后的标题条高度（不含状态栏）
-const double kCollapsedBarHeight = 40;
+const double kCollapsedBarHeight = 34;
 
 /// 渐隐过渡带高度（标题条底边往下）
-const double kBlurFadeHeight = 26;
+const double kBlurFadeHeight = 12;
 
 class CollapsingTitleBar extends StatefulWidget {
   const CollapsingTitleBar({
@@ -135,8 +133,8 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     final progress =
         (offset / kLargeTitleBarHeight).clamp(0.0, 1.0).toDouble();
 
-    // 标题永远在安全区下方：大标题态 6dp，折叠后 4dp。
-    final titleTop = sb + 6.0 - (2.0 * progress);
+    // 标题始终在安全区下方并留出呼吸间距：大标题态 10dp，折叠后 8dp。
+    final titleTop = sb + 10.0 - (2.0 * progress);
     final titleSize = 24.0 - (9.0 * progress);
     final subtitleOpacity = (1.0 - progress * 1.8).clamp(0.0, 1.0);
 
@@ -249,8 +247,8 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
         ..setFloat(2, progress)
         ..setFloat(3, barBottom * dpr)
         ..setFloat(4, kBlurFadeHeight * dpr)
-        ..setFloat(5, 16.0 * dpr)
-        ..setFloat(6, 0.22);
+        ..setFloat(5, 9.0 * dpr)
+        ..setFloat(6, 0.08);
       return ClipRect(
         child: BackdropFilter(
           filter: ui.ImageFilter.shader(shader),
@@ -263,8 +261,8 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     return ClipRect(
       child: BackdropFilter(
         filter: ui.ImageFilter.blur(
-          sigmaX: 12 * progress,
-          sigmaY: 12 * progress,
+          sigmaX: 8 * progress,
+          sigmaY: 8 * progress,
         ),
         child: DecoratedBox(
           decoration: BoxDecoration(
@@ -272,8 +270,8 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                tintBase.withValues(alpha: 0.30 * progress),
-                tintBase.withValues(alpha: 0.18 * progress),
+                tintBase.withValues(alpha: 0.16 * progress),
+                tintBase.withValues(alpha: 0.10 * progress),
                 tintBase.withValues(alpha: 0.0),
               ],
               stops: [

@@ -1,14 +1,16 @@
 #include <flutter/runtime_effect.glsl>
 
-// 顶部渐进模糊（v0.38.0）
+// 顶部渐进模糊（v0.39.0）
 //
 // 对应 LSPosed 管理器 AGSL 渐进模糊的 Flutter 实现：单次渲染完成，
 // 模糊半径沿纵向连续衰减（顶部强 → 向下 0），没有分层台阶，
 // 也不会叠多层 BackdropFilter。
 //
-// ImageFilter.shader 约定：
-//   - 第一个 float uniform 必须是 vec2，引擎注入纹理尺寸；
-//   - 第一个 sampler2D 由引擎注入滤波输入。
+// v0.39.0 修正：
+// - 旧版 7x7 轴对齐网格核在半径大时会采样成规则点阵，叠在文字上就是
+//   「砂面玻璃」细纹；现在改为同心圆环采样（每环 8 点并逐环旋转角度），
+//   没有网格方向，出图就是普通高斯模糊；
+// - 最大半径从 16dp 降到 9dp，模糊带高度也压短，避免整块顶部糊成一片。
 
 uniform vec2 u_size;        // 引擎注入：纹理尺寸
 uniform sampler2D u_input;  // 引擎注入：滤波输入（背景）
@@ -30,36 +32,39 @@ float falloff(float y) {
 void main() {
   vec2 frag = FlutterFragCoord().xy;
   vec2 uv = frag / u_size;
+  float y = frag.y; // 逻辑坐标：0 在顶部（与 FlutterFragCoord 一致）
 #ifdef IMPELLER_TARGET_OPENGLES
-  // GLES 后端 y 轴方向相反。
+  // GLES 后端纹理采样 y 轴方向相反。
   uv.y = 1.0 - uv.y;
 #endif
-  float y = uv.y * u_size.y;
-
   float radius = u_strength * u_progress * falloff(y);
   vec4 src = texture(u_input, uv);
-  if (radius <= 0.35) {
+  if (radius <= 0.5) {
     frag_color = src;
     return;
   }
 
-  // 7x7 高斯（固定 49 次采样，半径只改偏移与权重，GPU 开销恒定）。
-  vec2 texel = 1.0 / u_size;
-  vec4 acc = vec4(0.0);
-  float wsum = 0.0;
-  for (int i = -3; i <= 3; i++) {
-    for (int j = -3; j <= 3; j++) {
-      vec2 off = vec2(float(i), float(j)) * radius * 0.33;
-      vec2 s = clamp(uv + off * texel, vec2(0.0), vec2(1.0));
-      float w = exp(-(float(i * i + j * j)) / 4.5);
-      acc += texture(u_input, s) * w;
-      wsum += w;
+  // 同心圆环高斯：中心 + 4 环 x 8 点 = 33 次采样。
+  // 每环按 r*1.7 弧度旋转，打破轴对齐采样点阵（消除砂面感）。
+  vec2 rpx = vec2(radius) / u_size;
+  vec4 acc = src * 0.18;
+  float wsum = 0.18;
+  const int RINGS = 4;
+  for (int r = 1; r <= RINGS; r++) {
+    float rr = float(r) / float(RINGS);
+    float ringW = exp(-2.1 * rr * rr);
+    float a0 = float(r) * 1.7;
+    for (int k = 0; k < 8; k++) {
+      float a = a0 + float(k) * 0.7853981634;
+      vec2 off = vec2(cos(a), sin(a)) * (rr * rpx);
+      vec2 s = clamp(uv + off, vec2(0.0), vec2(1.0));
+      acc += texture(u_input, s) * ringW;
+      wsum += ringW;
     }
   }
   vec4 blurred = acc / wsum;
 
-  // 顶部薄染色（保证标题可读），随进度淡入。
-  vec3 tintCol = vec3(1.0);
-  vec3 col = mix(blurred.rgb, tintCol, u_tint * u_progress);
+  // 顶部极薄染色（保证标题可读），随进度淡入；刻意压低避免发白。
+  vec3 col = mix(blurred.rgb, vec3(1.0), u_tint * u_progress);
   frag_color = vec4(col, blurred.a);
 }
