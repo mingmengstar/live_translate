@@ -106,7 +106,11 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  
+
+  # v0.38.0：顶部渐进模糊着色器（对应 LSPosed 的 AGSL 模糊）
+  shaders:
+    - shaders/top_progressive_blur.frag
+
   # 资源文件
   assets:
     - assets/models/
