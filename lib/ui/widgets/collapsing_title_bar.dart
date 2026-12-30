@@ -1,18 +1,24 @@
-/// 滚动收缩标题栏（v0.37.0）
+/// 滚动收缩标题栏（v0.37.3）
 ///
-/// 用户参照 LSposed 管理器给出的目标形态（图1/图2/图3）：
-/// - 首屏：顶部留白 + 大号标题，内容与标题之间有呼吸感，不再逼仄；
-/// - 向下滚动：大标题随内容一起上移，滑进顶部区域后**被毛玻璃模糊**
-///   （图2 的「微微模糊」）；
-/// - 滚过标题高度后：顶部稳定显示一条通栏毛玻璃压缩条（图3），
-///   玻璃透明度与模糊强度随滚动进度从 0 渐升到 1。
+/// 参照用户提供的 LSPosed 管理器形态：
+/// - 首屏：顶部留白 + 居中大标题，内容在标题下方；
+/// - 向下滚动：内容从顶部下方经过，顶部出现**渐变毛玻璃**（顶部最强，
+///   向下渐隐到透明）；
+/// - 顶部玻璃覆盖状态栏，不留未模糊的裸区。
 ///
-/// ## 与 v0.36.0 固定玻璃条（`GlassTopBar`）的区别
+/// ## v0.37.3 关键修复
 ///
-/// 固定条把首屏内容整体往下顶、占掉一大块空间，用户反馈「靠太紧了，
-/// 感觉很逼仄」。本组件首屏只有大标题，玻璃条只在滚过标题后才出现；
-/// 且整层包 `IgnorePointer`，不拦截顶部区域的滚动手势，也不再把
-/// 底下的按钮盖得点不到（ci_test #37 的 hit test 失败即源于旧固定条）。
+/// 1. **渐变模糊失效**：v0.37.1 用 `ShaderMask(dstIn)` 包住 `BackdropFilter`。
+///    `ShaderMask` 自身会插入一层 saveLayer，backdrop 在离屏层里采不到
+///    后面滚动的内容，模糊直接消失，只剩一层淡色 —— 用户反馈「压根就没有
+///    渐变模糊」。现改为：`BackdropFilter` 直接作用于裁剪区（不再包
+///    ShaderMask），另在它**上层**叠一条纵向渐变蒙版做“向透明衰减”的
+///    视觉过渡（蒙版颜色 = 页面背景色，从顶部不透明渐变到底部透明）。
+/// 2. **标题被挖孔挡住**：v0.37.2 去掉了 `SafeArea` 顶部约束，标题又收缩到
+///    top:12，正好落进状态栏/挖孔区。现标题**永不低于安全区下沿**，
+///    收缩态也停在安全区下方。
+/// 3. 三页顶部让位统一：内容首条一律在 `statusBarHeight + kLargeTitleBarHeight`
+///    处开始，不再各页不同。
 library live_translate.ui.widgets.collapsing_title_bar;
 
 import 'dart:ui' show ImageFilter;
@@ -21,14 +27,11 @@ import 'package:flutter/material.dart';
 
 import 'package:live_translate/core/theme/app_theme.dart';
 
-/// 大标题区高度（含标题、副标题与下方留白）
-///
-/// 滚动内容的顶部 padding 需要让出这么多，保证首屏首条内容
-/// 出现在大标题下方（宿主直接引用本常量）。
-const double kLargeTitleBarHeight = 124;
+/// 大标题区高度（从状态栏下沿算起）
+const double kLargeTitleBarHeight = 100;
 
-/// 滚动后全宽毛玻璃渐变覆盖高度（顶部大区域，不是窄导航条）。
-const double kTopGradientBlurHeight = 188;
+/// 顶部渐变模糊区高度（自屏幕顶端算起，含状态栏）
+const double kTopGradientBlurHeight = 132;
 
 class CollapsingTitleBar extends StatefulWidget {
   const CollapsingTitleBar({
@@ -36,34 +39,22 @@ class CollapsingTitleBar extends StatefulWidget {
     required this.title,
     required this.child,
     this.subtitle,
-    this.leading,
     this.trailing,
     this.statusBarHeight = 0,
   });
 
-  /// 大标题文本（滚过标题后也是压缩条的文案）
   final String title;
-
-  /// 可选副标题（仅大标题态显示）
   final String? subtitle;
 
-  /// 大标题左侧组件（如品牌图标），仅大标题态显示
-  final Widget? leading;
-
-  /// 大标题右侧组件（如模型状态徽章），仅大标题态显示。
-  /// 整层在 `IgnorePointer` 内（保证滚动手势穿透），所以这里
-  /// 不要放需要点击的组件。
+  /// 大标题右侧组件（如模型状态徽章）
   final Widget? trailing;
 
-  /// 状态栏高度（v0.37.2）。
-  ///
-  /// 用户要求「状态栏能不能也给它搞掉，人家顶部是全部都带模糊的」。
-  /// 宿主要给 `SafeArea(top: false)`，把状态栏高度传进来：模糊层从
-  /// 屏幕最顶端（含状态栏）开始铺，标题与内容整体下移到状态栏之下。
+  /// 状态栏高度（宿主用 `MediaQuery.paddingOf(context).top` 传入）。
+  /// 模糊层从屏幕最顶端开始铺；标题与内容从安全区下沿开始排。
   final double statusBarHeight;
 
-  /// 滚动内容（内部自带 Scrollable）。
-  /// 顶部让位由宿主用 [kLargeTitleBarHeight] 做内容 padding 实现。
+  /// 滚动内容（内部自带 Scrollable）。首条内容的顶部让位由宿主按
+  /// `statusBarHeight + kLargeTitleBarHeight` 计算。
   final Widget child;
 
   @override
@@ -76,13 +67,12 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
   bool _onScroll(ScrollNotification n) {
     if (n.metrics.axis != Axis.vertical) return false;
     final pixels = n.metrics.pixels.clamp(0.0, double.infinity).toDouble();
-    // 1px 内的抖动不重建（惯性滚动末段的高频微动）。
     if ((pixels - _offset).abs() < 1.0) return false;
     setState(() => _offset = pixels);
     return false;
   }
 
-  /// 0 = 未滚动（纯大标题），1 = 滚过标题高度（玻璃条完全显示）
+  /// 0 = 未滚动，1 = 滚过标题高度（顶部渐变模糊完全呈现）
   double get _progress =>
       (_offset / kLargeTitleBarHeight).clamp(0.0, 1.0).toDouble();
 
@@ -92,17 +82,17 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final progress = _progress;
     final sb = widget.statusBarHeight;
-    // 标题上沿：未滚动时在状态栏下 16dp；滚动时连续上移，
-    // 最终停在顶部毛玻璃条中央（固定高度 1 份标题）。
-    final titleTop = sb + 16.0 - (progress * (sb + 16.0 - 12.0));
     final blurHeight = sb + kTopGradientBlurHeight;
-    final titleSize = 32.0 - (13.0 * progress);
-    final subtitleOpacity = (1.0 - progress * 1.35).clamp(0.0, 1.0);
-    final blurTint = isDark ? colors.scaffold : Colors.white;
+
+    // 标题位置：安全区下沿起 18dp（大标题态）→ 收到安全区下沿起 8dp。
+    // 永不低于 statusBar，避免被挖孔/状态栏挡住（v0.37.3 修复）。
+    final titleTop = sb + 18.0 - (progress * 10.0);
+    final titleSize = 30.0 - (11.0 * progress);
+    final subtitleOpacity = (1.0 - progress * 1.4).clamp(0.0, 1.0);
+    final pageBg = colors.scaffold;
 
     return Stack(
       children: [
-        // 滚动内容铺满整屏；滚动偏移在这里监听。
         Positioned.fill(
           child: NotificationListener<ScrollNotification>(
             onNotification: _onScroll,
@@ -110,14 +100,10 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
           ),
         ),
 
-        // 滚动后全宽、较高的顶部虚化区域。
-        //
-        // 关键区别：
-        // 1. 不再用 56dp 窄玻璃条，而是整个顶部 188dp 全宽参与 BackdropFilter；
-        // 2. ShaderMask 的 dstIn 渐变让模糊强度沿纵向从顶部向下渐隐，
-        //    不是把一层均匀半透明颜色铺在内容上；
-        // 3. 不用 Opacity 包 BackdropFilter，避免离屏透明层让 backdrop
-        //    采样不到后面的滚动内容；sigma 和底色 alpha 直接按滚动进度计算。
+        // ---- 顶部渐变毛玻璃 ----
+        // BackdropFilter **不被 ShaderMask 包裹**（否则糊不出来），
+        // 直接作用于全宽顶部区域；另在上层叠一条页面底色的纵向渐变
+        // 蒙版，形成“顶部实、往下渐隐到透明”的渐变模糊观感。
         if (progress > 0.002)
           Positioned(
             top: 0,
@@ -126,36 +112,56 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
             child: IgnorePointer(
               child: SizedBox(
                 height: blurHeight,
-                child: ShaderMask(
-                  blendMode: BlendMode.dstIn,
-                  shaderCallback: (bounds) => LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withValues(alpha: 0.88 * progress),
-                      Colors.black.withValues(alpha: 0.76 * progress),
-                      Colors.black.withValues(alpha: 0.34 * progress),
-                      Colors.transparent,
-                    ],
-                    stops: const [0.0, 0.48, 0.76, 1.0],
-                  ).createShader(bounds),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(
-                      sigmaX: 22 * progress,
-                      sigmaY: 22 * progress,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(
+                          sigmaX: 26 * progress,
+                          sigmaY: 26 * progress,
+                        ),
+                        child: ColoredBox(
+                          color: (isDark ? colors.scaffold : Colors.white)
+                              .withValues(alpha: 0.22 * progress),
+                        ),
+                      ),
                     ),
-                    child: Container(
-                      height: blurHeight,
-                      color: blurTint.withValues(alpha: 0.30 * progress),
+                    // 渐变蒙版：用页面底色从顶部不透明到底部全透明，
+                    // 让玻璃下半段自然融入内容。
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            pageBg.withValues(alpha: 0.92 * progress),
+                            pageBg.withValues(alpha: 0.72 * progress),
+                            pageBg.withValues(alpha: 0.30 * progress),
+                            pageBg.withValues(alpha: 0.0),
+                          ],
+                          stops: const [0.0, 0.42, 0.72, 1.0],
+                        ),
+                      ),
                     ),
-                  ),
+                    // 底部收边：一条极淡的分隔线，界定模糊区下沿
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: Container(
+                        height: 1,
+                        color: colors.divider
+                            .withValues(alpha: 0.45 * progress),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
 
-        // 只保留一个标题实例：随滚动上移、字号连续缩小。
-        // 不再额外叠一行小标题，避免截图里出现双重/重影文字。
+        // ---- 标题（始终在安全区下方）----
         Positioned(
           top: 0,
           left: 0,
@@ -168,25 +174,35 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
                   left: 16,
                   right: 16,
                   top: titleTop,
-                  child: Center(
-                    child: Text(
-                      widget.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: colors.textPrimary,
-                        fontSize: titleSize,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -1 + 0.5 * progress,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Center(
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontSize: titleSize,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -1 + 0.5 * progress,
+                          ),
+                        ),
                       ),
-                    ),
+                      if (widget.trailing != null && progress < 0.99)
+                        Opacity(
+                          opacity: (1 - progress).clamp(0.0, 1.0),
+                          child: widget.trailing!,
+                        ),
+                    ],
                   ),
                 ),
                 if (widget.subtitle != null && subtitleOpacity > 0.01)
                   Positioned(
                     left: 20,
                     right: 20,
-                    top: titleTop + 40,
+                    top: titleTop + 42,
                     child: Opacity(
                       opacity: subtitleOpacity,
                       child: Center(

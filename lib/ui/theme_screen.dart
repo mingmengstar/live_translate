@@ -77,10 +77,13 @@ class _SettingsTabState extends State<SettingsTab> {
   @override
   Widget build(BuildContext context) {
     final colors = appColorsOf(context);
+    // v0.37.3：不再套 SafeArea(top) —— topInset 已含状态栏高度，
+    // 再避让一次会把顶部留白翻倍（用户反馈「设置那里留太多空」）。
     return SafeArea(
+      top: false,
       bottom: false,
       child: ListView(
-        padding: EdgeInsets.fromLTRB(16, 16 + widget.topInset, 16, 120),
+        padding: EdgeInsets.fromLTRB(16, widget.topInset, 16, 120),
         children: [
           _sectionTitle(context, '外观'),
           const SizedBox(height: 10),

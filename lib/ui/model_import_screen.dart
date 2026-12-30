@@ -593,7 +593,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       color: Colors.blue,
       child: ListView(
         controller: _scrollController,
-        padding: EdgeInsets.fromLTRB(16, 16 + widget.topInset, 16, 16),
+        padding: EdgeInsets.fromLTRB(16, widget.topInset, 16, 16),
         children: [
           _buildStatusCard(),
           const SizedBox(height: 16),
