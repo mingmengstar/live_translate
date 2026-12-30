@@ -29,6 +29,12 @@ const double kCollapsedBarHeight = 34;
 /// 渐隐过渡带高度（标题条底边往下）
 const double kBlurFadeHeight = 12;
 
+/// 大标题区（含副标题）下沿到内容顶部的间距（v0.39.1）
+///
+/// 之前内容起点只让到 `kLargeTitleBarHeight + 2`，而标题 + 副标题实际占到
+/// 状态栏下约 52dp，副标题直接压在首张卡片顶边上。现在统一用这个常量留白。
+const double kTitleContentSpacing = 18;
+
 class CollapsingTitleBar extends StatefulWidget {
   const CollapsingTitleBar({
     super.key,
@@ -199,7 +205,7 @@ class _CollapsingTitleBarState extends State<CollapsingTitleBar> {
             Positioned(
               left: 20,
               right: 20,
-              top: titleTop + 28,
+              top: titleTop + 32,
               child: Opacity(
                 opacity: subtitleOpacity,
                 child: Text(

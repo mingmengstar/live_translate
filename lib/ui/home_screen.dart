@@ -136,7 +136,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       statusBarHeight: MediaQuery.paddingOf(context).top,
                       child: DownloadTab(
                         topInset: MediaQuery.paddingOf(context).top +
-                            kLargeTitleBarHeight + 2,
+                            kLargeTitleBarHeight +
+                            kTitleContentSpacing,
                       ),
                     )
                   else
@@ -151,7 +152,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         palette: widget.palette,
                         onChanged: _handleThemeChanged,
                         topInset: MediaQuery.paddingOf(context).top +
-                            kLargeTitleBarHeight + 2,
+                            kLargeTitleBarHeight +
+                            kTitleContentSpacing,
                       ),
                     )
                   else
@@ -208,7 +210,8 @@ class _HomeScreenState extends State<HomeScreen> {
     // 一条压缩玻璃条。旧的固定条把内容整体下顶，用户反馈「靠太紧了、
     // 很逼仄」，而且它会盖住滚动到顶部的按钮（ci_test #37 失败原因）。
     final statusBar = MediaQuery.paddingOf(context).top;
-    final contentTop = statusBar + kLargeTitleBarHeight + 2;
+    final contentTop =
+        statusBar + kLargeTitleBarHeight + kTitleContentSpacing;
 
     return CollapsingTitleBar(
       title: '实时翻译',
