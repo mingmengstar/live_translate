@@ -68,9 +68,9 @@ class AsrSecondPass {
   ///
   /// 离线模型整段解码一次通常 200~800ms。给 3s 是「宁可放弃也不要卡」：
   /// 超过 3s 说明这一句异常长或设备正忙，用流式原文收尾更划算。
-  /// v0.40.0：日语 ReazonSpeech 是离线 transducer（四件套），整段解码比
-  /// SenseVoice 略慢，超时从 3s 提到 4s；仍不拖实时链路（校正不阻塞上屏）。
-  static const int correctTimeoutMs = 4000;
+  /// （v0.40.0 曾提到 4s，真机上这让「校正晚到」拖长占用、体感变慢，
+  /// 已按测试钉死的 3s 还原。）
+  static const int correctTimeoutMs = 3000;
 
   /// 校正用的音频上限（毫秒）
   ///
