@@ -46,6 +46,7 @@ class FloatingSelect extends StatelessWidget {
     required this.label,
     required this.options,
     required this.currentText,
+    this.currentValue,
     required this.onChanged,
     this.accent = Colors.blue,
     this.hint,
@@ -61,6 +62,13 @@ class FloatingSelect extends StatelessWidget {
 
   /// 收起态显示的当前值文本
   final String currentText;
+
+  /// 当前选中项的值（与 [FloatingSelectOption.value] 比较，用于高亮与打勾）
+  ///
+  /// 旧实现直接拿 [currentText]（展示文本）比 option.value，下载页的
+  /// 下拉是「文本 ≠ 引擎 id」，永远匹配不上：面板里没有任何一行有选中态，
+  /// 用户以为选了没生效 / 选不了。
+  final String? currentValue;
 
   final ValueChanged<String> onChanged;
 
@@ -177,7 +185,7 @@ class FloatingSelect extends StatelessWidget {
     FloatingSelectOption option,
   ) {
     final colors = appColorsOf(anchorContext);
-    final selected = option.value == currentText;
+    final selected = option.value == (currentValue ?? currentText);
     final disabled = !option.enabled;
     return Container(
       key: option.key ?? ValueKey<String>('select-$id-opt-${option.value}'),

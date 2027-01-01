@@ -3858,7 +3858,15 @@ class TranslationService extends ChangeNotifier {
   ///
   /// 返回 false 时原因在 [lastAsrSwitchNote]（如「Whisper 的模型未下载」）。
   Future<bool> selectAsrEngine(String engineId) async {
-    if (_asrEngine == engineId) return true;
+    // 只有「目标引擎确实已加载并初始化完成」才算已经是当前引擎。
+    // 旧实现只看 id 是否相同：一旦上一次切换失败（如模型当时还没下完），
+    // `_asrEngine` 已被写成目标 id，之后再点选永远直接 return true，
+    // 用户看到的就是「下完了却怎么点都选不了」。
+    if (_asrEngine == engineId &&
+        _engineManager.currentASRId == engineId &&
+        (_engineManager.currentASR?.isInitialized ?? false)) {
+      return true;
+    }
     final spec = ModelCatalog.engineSpecById(engineId);
     if (engineId != SherpaASREngine.kEngineId && spec == null) {
       _lastAsrSwitchNote = '未知的 ASR 引擎：$engineId';

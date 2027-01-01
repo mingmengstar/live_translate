@@ -969,6 +969,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             id: 'asr-engine',
             label: '识别引擎',
             currentText: currentLabel,
+            currentValue: _asrEngineId,
             accent: Colors.blue,
             options: [
               for (final spec in choices)
@@ -993,6 +994,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
               label: '识别语种',
               currentText:
                   ModelCatalog.asrVariantLabels[_variant] ?? _variant.name,
+              currentValue: _variant.name,
               accent: Colors.blue,
               options: [
                 for (final v in AsrModelVariant.values)
@@ -1027,7 +1029,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           const SizedBox(height: 14),
           _buildSizeLine(pack),
           const SizedBox(height: 12),
-          _buildDownloadButton(pack, accent: Colors.blue),
+          _buildDownloadButton(pack, accent: Colors.blue, installed: done),
         ],
       ),
     );
@@ -1046,6 +1048,26 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
       ModelCatalog.streamingEngineSpec(variant: _variant),
       ...ModelCatalog.engineSpecs,
     ];
+  }
+
+  /// 下载页选了识别引擎：立即落盘；该引擎已装好就立刻切换生效
+  ///
+  /// 旧实现只 setState 改页内字段（仅用于决定「下哪个包」），
+  /// 于是用户下完日语 ReazonSpeech 后回来选它并不会真正切过去，
+  /// 翻译页仍跑旧引擎 —— 观感就是「模型下好了却选不了」。
+  void _onAsrEnginePicked(String id) {
+    setState(() => _asrEngineId = id);
+    unawaited(AppSettingsStore.instance.saveModelChoice(asrEngine: id));
+    if (!_isEngineInstalled(id) || !mounted) return;
+    final service = context.read<TranslationService>();
+    unawaited(service.selectAsrEngine(id).then((ok) {
+      if (!mounted || ok) return;
+      final note = service.lastAsrSwitchNote;
+      if (note != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(note)));
+      }
+    }));
   }
 
   /// 某个引擎的权重是否已全部装好
@@ -1088,6 +1110,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             id: 'vad-backend',
             label: 'VAD 后端',
             currentText: vadBackendLabel(_vadBackend),
+            currentValue: _vadBackend.name,
             accent: Colors.teal,
             options: [
               for (final backend in kVadSelectableBackends)
@@ -1114,7 +1137,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           _buildSizeLine(pack),
 
           const SizedBox(height: 12),
-          _buildDownloadButton(pack, accent: Colors.teal),
+          _buildDownloadButton(pack, accent: Colors.teal, installed: installed),
         ],
       ),
     );
@@ -1142,6 +1165,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             id: 'mt-model',
             label: '翻译模型',
             currentText: ModelCatalog.mtSpec(_mtVariant).label,
+            currentValue: _mtVariant.name,
             accent: Colors.purple,
             options: [
               for (final v in MtModelVariant.values)
@@ -1168,7 +1192,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           _buildSizeLine(pack),
 
           const SizedBox(height: 12),
-          _buildDownloadButton(pack, accent: Colors.purple),
+          _buildDownloadButton(pack, accent: Colors.purple, installed: installed),
         ],
       ),
     );
@@ -1256,7 +1280,8 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 进度只显示在「当前正在下的那个包」上：三张卡片共用一个 `_progress`，
   /// 靠 packId 判断归属。不判断的话，下 ASR 时 VAD 卡片也会跳出进度条，
   /// 用户会以为两个在同时下。
-  Widget _buildDownloadButton(ModelPack pack, {required Color accent}) {
+  Widget _buildDownloadButton(ModelPack pack,
+      {required Color accent, bool installed = false}) {
     // v0.21.0：改成「每个包各自一条队列任务」——
     // 三张卡片可以同时点，不再互相阻塞（旧的 `_downloading` 是全局单例锁）。
     final task = _downloads.taskOf(pack.id);
@@ -1282,6 +1307,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
             running: running,
             queued: queued,
             done: done,
+            installed: installed,
           ),
         ),
       ],
@@ -1295,6 +1321,7 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
     required bool running,
     required bool queued,
     required bool done,
+    required bool installed,
   }) {
     if (running || queued) {
       return OutlinedButton.icon(
@@ -1318,6 +1345,22 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
         style: OutlinedButton.styleFrom(
           foregroundColor: accent,
           side: BorderSide(color: accent.withValues(alpha: 0.5)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+        ),
+      );
+    }
+    // 已下载完成（按磁盘权重判定，不是只看本次任务的瞬时状态）：
+    // 按钮置灰并显示「已下载」，不再给一个看起来还能再点的下载按钮。
+    if (installed) {
+      return FilledButton.icon(
+        onPressed: null,
+        icon: const Icon(Icons.check_circle_rounded, size: 18),
+        label: const Text('已下载'),
+        style: FilledButton.styleFrom(
+          disabledBackgroundColor: Colors.grey.withValues(alpha: 0.22),
+          disabledForegroundColor: Colors.grey,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
