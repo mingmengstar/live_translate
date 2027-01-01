@@ -157,9 +157,14 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   Future<void> _refresh() async {
     setState(() => _loading = true);
     final status = await ModelStorage.instance.inspect();
+    final files = await ModelStorage.instance.listModelFiles();
     if (!mounted) return;
     setState(() {
       _status = status;
+      _modelFiles = files;
+      // 已不存在的文件从勾选集合里剔除（例如刚被移除）
+      final existing = files.map((f) => f.fileName).toSet();
+      _selectedForRemoval.removeWhere((name) => !existing.contains(name));
       _loading = false;
     });
   }
@@ -600,6 +605,9 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
           _buildDownloadAllCard(),
           const SizedBox(height: 16),
           _buildDownloadCard(),
+          const SizedBox(height: 16),
+          // v0.40.2：已下载模型的查看与多选移除（用户要求放在下载 Tab 里）
+          _buildRemoveModelsCard(),
           const SizedBox(height: 16),
           // v0.35.0：下载队列（概览 / 并发 / 下载源 / 任务列表）
           // 与模型管理合并到同一页 —— 用户反馈「底栏是下载，右上角
@@ -1582,6 +1590,246 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   }
 
   /// 文件清单（按角色展示，兼容分语种命名）
+  /// 「移除模型」卡片（v0.40.2）
+  ///
+  /// 下载出错的文件难以定位、手动删目录又怕删到别的组件。
+  /// 这里直接列出模型目录里全部已下载的权重（文件名 + 大小 + 类别），
+  /// 支持多选后一次性移除。
+  Widget _buildRemoveModelsCard() {
+    final colors = appColorsOf(context);
+    final files = _modelFiles;
+    final allSelected =
+        files.isNotEmpty && _selectedForRemoval.length == files.length;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.divider),
+      ),
+      child: Column(
+        children: [
+          InkWell(
+            key: const ValueKey<String>('remove-models-toggle'),
+            borderRadius: BorderRadius.circular(18),
+            onTap: () => setState(() => _removeExpanded = !_removeExpanded),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 14, 16),
+              child: Row(
+                children: [
+                  const Icon(Icons.delete_outline_rounded,
+                      size: 18, color: Colors.redAccent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '移除模型',
+                      style: TextStyle(
+                        color: colors.textPrimary,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${files.length} 个文件 · ${_removeExpanded ? '收起' : '展开'}',
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _removeExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 20,
+                    color: colors.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_removeExpanded) ...[
+            Divider(height: 1, color: colors.divider),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: files.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text(
+                        '模型目录里还没有已下载的模型文件。',
+                        style: TextStyle(color: colors.textMuted, fontSize: 12),
+                      ),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            TextButton(
+                              key: const ValueKey<String>('remove-select-all'),
+                              onPressed: () => setState(() {
+                                if (allSelected) {
+                                  _selectedForRemoval.clear();
+                                } else {
+                                  _selectedForRemoval.addAll(
+                                    files.map((f) => f.fileName),
+                                  );
+                                }
+                              }),
+                              child: Text(allSelected ? '取消全选' : '全选'),
+                            ),
+                            const Spacer(),
+                            Text(
+                              '已选 ${_selectedForRemoval.length} 个',
+                              style: TextStyle(
+                                  color: colors.textMuted, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        ...files.map(_buildRemovalRow),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 44,
+                          child: FilledButton.icon(
+                            key: const ValueKey<String>(
+                                'remove-selected-models'),
+                            onPressed:
+                                _selectedForRemoval.isEmpty || _removing
+                                    ? null
+                                    : _confirmRemoveSelected,
+                            icon: const Icon(Icons.delete_forever_rounded,
+                                size: 18),
+                            label: Text(
+                              _selectedForRemoval.isEmpty
+                                  ? '移除所选模型'
+                                  : '移除所选（${_selectedForRemoval.length}）',
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: Colors.redAccent,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRemovalRow(DownloadedModelFile f) {
+    final colors = appColorsOf(context);
+    final checked = _selectedForRemoval.contains(f.fileName);
+    final lower = f.fileName.toLowerCase();
+    final String kind;
+    if (lower.endsWith('.gguf')) {
+      kind = '翻译模型';
+    } else if (lower == ModelStorage.sileroVadFileName ||
+        lower == ModelStorage.tenVadFileName) {
+      kind = 'VAD';
+    } else {
+      kind = '识别模型';
+    }
+    return InkWell(
+      key: ValueKey<String>('remove-option-${f.fileName}'),
+      onTap: () => _toggleRemoval(f.fileName),
+      child: Row(
+        children: [
+          Checkbox(
+            value: checked,
+            onChanged: (_) => _toggleRemoval(f.fileName),
+            visualDensity: VisualDensity.compact,
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  f.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: colors.textPrimary,
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+                Text(
+                  '$kind · ${f.sizeLabel}',
+                  style: TextStyle(color: colors.textMuted, fontSize: 10),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _toggleRemoval(String name) {
+    setState(() {
+      if (!_selectedForRemoval.remove(name)) {
+        _selectedForRemoval.add(name);
+      }
+    });
+  }
+
+  Future<void> _confirmRemoveSelected() async {
+    final names = _selectedForRemoval.toList(growable: false);
+    if (names.isEmpty) return;
+    final totalBytes = _modelFiles
+        .where((f) => _selectedForRemoval.contains(f.fileName))
+        .fold<int>(0, (sum, f) => sum + f.sizeBytes);
+    final preview = names.take(6).join('\n');
+    final more = names.length > 6 ? '\n…等共 ${names.length} 个文件' : '';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('移除所选模型'),
+        content: Text(
+          '将永久删除以下 ${names.length} 个文件（约 ${_humanBytes(totalBytes)}）：\n'
+          '$preview$more\n\n'
+          '删除后对应模型需要重新下载；若该模型正在使用，请先停止翻译服务。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('确认移除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _removing = true);
+    final removed = await ModelStorage.instance.deleteModelFiles(names);
+    await _refresh();
+    if (!mounted) return;
+    setState(() => _removing = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已移除 $removed 个文件，对应模型需重新下载')),
+    );
+  }
+
+  String _humanBytes(int bytes) {
+    var v = bytes.toDouble();
+    if (v < 1024) return '${v.round()} B';
+    v /= 1024;
+    if (v < 1024) return '${v.toStringAsFixed(1)} KB';
+    v /= 1024;
+    if (v < 1024) return '${v.toStringAsFixed(1)} MB';
+    v /= 1024;
+    return '${v.toStringAsFixed(2)} GB';
+  }
+
   Widget _buildFileListCard() {
     final status = _status;
 

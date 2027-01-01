@@ -37,6 +37,29 @@ class ModelFileSpec {
   final ModelKind kind;
 }
 
+/// 模型目录里一个已下载的文件（文件名 + 字节大小）
+class DownloadedModelFile {
+  const DownloadedModelFile({
+    required this.fileName,
+    required this.sizeBytes,
+  });
+
+  final String fileName;
+  final int sizeBytes;
+
+  /// 界面展示用的可读大小
+  String get sizeLabel {
+    var v = sizeBytes.toDouble();
+    if (v < 1024) return '${v.round()} B';
+    v /= 1024;
+    if (v < 1024) return '${v.toStringAsFixed(1)} KB';
+    v /= 1024;
+    if (v < 1024) return '${v.toStringAsFixed(1)} MB';
+    v /= 1024;
+    return '${v.toStringAsFixed(2)} GB';
+  }
+}
+
 /// 模型目录检测结果
 class ModelStatus {
   const ModelStatus({
@@ -360,10 +383,17 @@ class ModelStorage {
           final name = entity.uri.pathSegments.last;
           if (name.startsWith('.')) continue;
           final lower = name.toLowerCase();
+          // v0.40.2：引擎清单里的权重不一定以 encoder/decoder/joiner/model
+          // 开头，例如日语 ReazonSpeech 的 ja-encoder-int8.onnx /
+          // ja-decoder.onnx / ja-joiner.onnx。旧过滤规则会把它们直接丢掉，
+          // 导致「明明下完了却判定未下载、引擎选不了」。
+          // 模型目录里的 .onnx 与 tokens-*.txt 一律视为模型文件。
           final relevant = isAsrFileName(name) ||
               isMtFileName(name) ||
               lower == sileroVadFileName ||
-              lower == tenVadFileName;
+              lower == tenVadFileName ||
+              lower.endsWith('.onnx') ||
+              (lower.startsWith('tokens-') && lower.endsWith('.txt'));
           if (!relevant) continue;
           try {
             final length = await entity.length();
@@ -388,6 +418,69 @@ class ModelStorage {
       presentFiles: present,
       isCustomPath: _customPath != null,
     );
+  }
+
+  /// 列出模型目录里已下载的权重文件（含大小），供「移除模型」页使用
+  Future<List<DownloadedModelFile>> listModelFiles() async {
+    final Directory dir;
+    try {
+      dir = await resolveDirectory();
+    } catch (_) {
+      return const [];
+    }
+    final out = <DownloadedModelFile>[];
+    try {
+      if (await dir.exists()) {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is! File) continue;
+          final name = entity.uri.pathSegments.last;
+          if (name.startsWith('.')) continue;
+          try {
+            final length = await entity.length();
+            if (length > 0) {
+              out.add(DownloadedModelFile(fileName: name, sizeBytes: length));
+            }
+          } on FileSystemException {
+            // 单个文件读取失败不影响列表
+          }
+        }
+      }
+    } on FileSystemException {
+      // 目录列举失败：返回已收集到的部分
+    }
+    out.sort((a, b) => a.fileName.compareTo(b.fileName));
+    return out;
+  }
+
+  /// 按文件名删除模型目录里的若干文件，返回实际删除的数量
+  ///
+  /// 只接受纯文件名（拒绝路径分隔符与 `..`），避免误删目录外的文件。
+  Future<int> deleteModelFiles(Iterable<String> names) async {
+    final Directory dir;
+    try {
+      dir = await resolveDirectory();
+    } catch (_) {
+      return 0;
+    }
+    var removed = 0;
+    for (final name in names) {
+      if (name.isEmpty ||
+          name.contains('/') ||
+          name.contains('\\') ||
+          name.contains('..')) {
+        continue;
+      }
+      try {
+        final file = File('${dir.path}${Platform.pathSeparator}$name');
+        if (await file.exists()) {
+          await file.delete();
+          removed++;
+        }
+      } catch (_) {
+        // 单个文件删除失败不影响其它文件
+      }
+    }
+    return removed;
   }
 
   /// 按**精确文件名**解析绝对路径（v0.20.0）
