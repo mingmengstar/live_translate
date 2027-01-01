@@ -51,6 +51,16 @@ class _ModelImportScreenState extends State<ModelImportScreen> {
   /// 默认收起（用户要求「点一下，下面会展示有什么模型」）。
   bool _modelsExpanded = false;
 
+  /// v0.40.2：「移除模型」折叠栏的状态
+  bool _removeExpanded = false;
+  bool _removing = false;
+
+  /// 模型目录里当前已下载的全部文件（含大小）
+  List<DownloadedModelFile> _modelFiles = const [];
+
+  /// 在「移除模型」列表里勾选的文件名集合
+  final Set<String> _selectedForRemoval = <String>{};
+
   /// 当前选择的识别模型语种
   AsrModelVariant _variant = AsrModelVariant.zhEn;
 
