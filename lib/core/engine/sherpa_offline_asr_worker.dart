@@ -312,7 +312,13 @@ class _OfflineAsrState {
           numThreads: numThreads,
           provider: provider,
           debug: false,
-          modelType: modelType.isEmpty ? 'zipformer2' : modelType,
+          // v0.40.5：**不要**给离线 transducer 传 modelType。
+          //
+          // sherpa-onnx 官方 Dart 示例（zipformer-transducer.dart）对离线
+          // transducer 完全不设 modelType，由原生按权重结构自动识别。
+          // 之前传 'zipformer2' 会让原生走错分支/校验失败，真机表现是
+          // 「下载完日语模型并选中 → 重启 App 打开即闪退」。
+          modelType: '',
         );
         break;
 

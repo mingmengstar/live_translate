@@ -695,6 +695,16 @@ class TranslationService extends ChangeNotifier {
       if (!asrOk) {
         final reason =
             _lastAsrSwitchNote ?? _summarizeReason(_engineManager.lastASRError);
+        // v0.40.5：与 initialize() 一致，离线引擎加载失败自动回退流式
+        if (_asrEngine != SherpaASREngine.kEngineId) {
+          _asrEngine = SherpaASREngine.kEngineId;
+          unawaited(
+            AppSettingsStore.instance.saveModelChoice(
+              asrEngine: SherpaASREngine.kEngineId,
+            ),
+          );
+          asrOk = await _selectASREngine();
+        }
         engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
       }
     }
@@ -1126,6 +1136,17 @@ class TranslationService extends ChangeNotifier {
       if (!asrOk) {
         final reason =
             _lastAsrSwitchNote ?? _summarizeReason(_engineManager.lastASRError);
+        // v0.40.5：离线引擎加载失败时自动回退流式并清掉持久化选择，
+        // 避免「权重不兼容 → 每次冷启动都重复加载失败」。
+        if (_asrEngine != SherpaASREngine.kEngineId) {
+          _asrEngine = SherpaASREngine.kEngineId;
+          unawaited(
+            AppSettingsStore.instance.saveModelChoice(
+              asrEngine: SherpaASREngine.kEngineId,
+            ),
+          );
+          asrOk = await _selectASREngine();
+        }
         engineNote = '真实 ASR 加载失败${reason == null ? '' : '（$reason）'}';
       }
     }

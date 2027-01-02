@@ -87,11 +87,15 @@ class ModelStatus {
   ///
   /// 不校验语种一致性：混装不同语种的模型会在加载时由引擎报错，
   /// 这里只负责「文件层面齐不齐」。
+  ///
+  /// v0.40.5：tokens 只认**流式词表**。离线引擎的词表（tokens-sensevoice.txt /
+  /// tokens-ja-reazon.txt …）也以 `tokens-` 开头，旧判据会把「只有离线词表 +
+  /// 流式 encoder/decoder/joiner」误判成流式就绪，启动即去加载不匹配的权重。
   bool get asrReady =>
       _matches('encoder') &&
       _matches('decoder') &&
       _matches('joiner') &&
-      _matches('tokens');
+      presentFiles.any(ModelStorage.isStreamingTokensFileName);
 
   /// 是否装了「离线单文件识别」引擎（SenseVoice / Paraformer / WeNet CTC）
   ///
@@ -147,7 +151,16 @@ class ModelStatus {
       presentFiles.any((name) => ModelStorage.matchRole(name, role));
 
   /// 找出满足某角色的第一个文件名（供引擎加载用）
+  ///
+  /// v0.40.5：`tokens` 角色优先返回**流式词表**。目录里同时存在离线引擎的
+  /// tokens-sensevoice.txt / tokens-ja-reazon.txt 时，按文件名排序取第一个
+  /// 会拿到离线词表，配给流式权重必然加载失败甚至原生崩溃。
   String? fileForRole(String role) {
+    if (role == 'tokens') {
+      for (final name in presentFiles) {
+        if (ModelStorage.isStreamingTokensFileName(name)) return name;
+      }
+    }
     for (final name in presentFiles) {
       if (ModelStorage.matchRole(name, role)) return name;
     }
@@ -205,6 +218,24 @@ class ModelStorage {
     'tokens',
   ];
 
+  /// 流式 zipformer 各语种变体的词表文件名（v0.40.5）
+  ///
+  /// 必须与 [ModelCatalog._asrVariants] 里 tokens 角色的文件名一致。
+  /// 用来把「流式词表」和「离线引擎专属词表」（tokens-sensevoice.txt /
+  /// tokens-whisper-tiny.txt / tokens-ja-reazon.txt …）区分开：
+  /// 离线词表同样以 `tokens-` 开头，会被 `matchRole('tokens')` 命中，
+  /// 一旦流式引擎回退到「按角色找第一个」，就会拿日语/离线词表去配
+  /// 中英流式权重 —— 词表大小不匹配，sherpa-onnx 原生层直接崩溃
+  /// （v0.40.5：用户安装 v0.40.2+ 后「打开就闪退」的根因）。
+  static const Set<String> streamingTokensFileNames = <String>{
+    'tokens.txt',
+    'tokens-zh-en.txt',
+    'tokens-zh-en-punct.txt',
+    'tokens-zh.txt',
+    'tokens-en-kroko.txt',
+    'tokens-multi.txt',
+  };
+
   /// 判断文件名是否承担某角色
   ///
   /// 匹配规则：去掉扩展名后，以 `encoder` 等前缀开头即算命中。
@@ -222,6 +253,15 @@ class ModelStorage {
         stem.startsWith('$role-') ||
         stem.startsWith('${role}_');
   }
+
+  /// 是否为**流式 zipformer** 的词表（v0.40.5）
+  ///
+  /// 离线引擎的词表同样叫 `tokens-xxx.txt`（tokens-sensevoice.txt /
+  /// tokens-ja-reazon.txt / tokens-whisper-tiny.txt …），单看前缀分不开。
+  /// 流式引擎回退到「按角色取第一个词表」时若拿到离线词表，词表大小与
+  /// 权重不匹配，sherpa-onnx 原生层会直接崩（真机表现：打开 App 即闪退）。
+  static bool isStreamingTokensFileName(String fileName) =>
+      streamingTokensFileNames.contains(fileName.toLowerCase());
 
   /// 是否为 ASR 相关文件
   static bool isAsrFileName(String fileName) =>

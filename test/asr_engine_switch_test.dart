@@ -162,6 +162,35 @@ void main() {
       expect(status.hasOfflineAsrModel, isFalse);
     });
 
+    test('离线词表不会污染流式 asrReady / 按角色取词表（v0.40.5）', () {
+      // 日语 ReazonSpeech 的词表同样叫 tokens-ja-reazon.txt，
+      // 旧 matchRole('tokens') 会把它当成流式四件套的 tokens。
+      final status = ModelStatus(
+        directoryPath: '/tmp',
+        presentFiles: const [
+          'encoder-zh-en-int8.onnx',
+          'decoder-zh-en-int8.onnx',
+          'joiner-zh-en-int8.onnx',
+          'tokens-ja-reazon.txt',
+        ],
+      );
+      expect(status.asrReady, isFalse,
+          reason: '只有离线词表，流式四件套不齐，不能判定流式就绪');
+      expect(status.fileForRole('tokens'), isNull,
+          reason: '流式引擎按角色取词表时不能拿到离线词表');
+
+      // 同时存在流式词表与离线词表时，必须优先返回流式词表
+      final both = ModelStatus(
+        directoryPath: '/tmp',
+        presentFiles: const [
+          'tokens-ja-reazon.txt',
+          'tokens-zh-en.txt',
+        ],
+      );
+      expect(both.fileForRole('tokens'), 'tokens-zh-en.txt');
+      expect(both.asrReady, isFalse);
+    });
+
     test('hasAllFiles 缺一个就 false', () {
       final status = ModelStatus(
         directoryPath: '/tmp',
