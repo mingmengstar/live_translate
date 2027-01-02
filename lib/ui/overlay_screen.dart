@@ -255,6 +255,31 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 每张卡片 = 一句对话（原文+译文），译文为空时渲染等高占位
   final List<_SentenceCard> _cards = [];
 
+  // ---- v0.40.6：隐藏待播队列 ----
+  //
+  // ## 为什么需要它（用户真机反馈）
+  //
+  // 「一下蹦出一堆，然后又一下消失」：新句一到就把当前卡片顶掉（_kMaxCards=1），
+  // 正在显示的那句还没看完就没了。
+  //
+  // 现在主侧推来的**新句子**先进这个待播队列（用户说的「隐藏的空间」），
+  // 当前卡片逐字播完之后，再从队列里取下一条上屏。这样：
+  // - 每条字幕都能完整看完，不会被新句顶掉；
+  // - 每条都是逐字输出，不会一次蹦一长串。
+  final List<_SentenceCard> _pendingQueue = [];
+
+  /// 待播队列上限：防止长时间不播（如暂停）时无限堆积内存
+  static const int _kMaxPendingQueue = 24;
+
+  /// 当前正在播的卡片是否已经逐字揭示完毕
+  bool get _currentRevealDone {
+    if (_cards.isEmpty) return true;
+    final srcFull = _revealSourceFull.runes.length;
+    final tgtFull = _revealTranslatedFull.runes.length;
+    return (_sourceRevealedRunes ?? 0) >= srcFull &&
+        (_translatedRevealedRunes ?? 0) >= tgtFull;
+  }
+
   /// 当前正在流式更新的卡片索引（通常是最后一张）
   int? _streamingCardIndex;
 
@@ -309,8 +334,24 @@ class _OverlayScreenState extends State<OverlayScreen>
   String _revealSourceFull = '';
   String _revealTranslatedFull = '';
 
+  /// 当前揭示的这一句是否已定稿（v0.40.6）
+  ///
+  /// 定稿不再瞬间全亮，而是用「可读速度」逐字走完；未定稿仍用快速追赶，
+  /// 避免实时字幕滞后太多。
+  bool _revealIsFinal = false;
+
   /// 积压文本的追赶时长上限（借鉴 Tomoru catchUpSec = 85ms）
   static const Duration _kRevealCatchUp = Duration(milliseconds: 85);
+
+  /// 定稿后的逐字输出节奏（v0.40.6）
+  ///
+  /// 用户要求「输出字的时候一个字一个字地出，不要一下子蹦一大长串」。
+  /// 定稿是整句一次性到达的，所以这里按固定节奏（每 45ms 一个字）推进，
+  /// 而不是按积压量瞬间追平 —— 45ms/字 ≈ 22 字/秒，是中文可舒适跟读的速度。
+  static const Duration _kRevealFinalTick = Duration(milliseconds: 45);
+
+  /// 定稿揭示的单帧步长（一次一个字）
+  static const int _kRevealFinalStep = 1;
 
   /// 揭示动画的帧间隔（约 60fps）
   static const Duration _kRevealTick = Duration(milliseconds: 16);
@@ -521,6 +562,26 @@ class _OverlayScreenState extends State<OverlayScreen>
     // 4. 兜底：超过 2.5s 没收到任何推送后突然来新内容 ⇒ 视为新句
     //    （主侧漏发 final 时唯一的自愈路径）。
     // v0.40.0：按段落 ID 定位。同一句话的草稿/定稿/重译共用 ID，
+    // v0.40.6：同一句的后续更新若命中「待播队列」里的卡片，就地更新队列项。
+    //
+    // 否则新句入队后，它的定稿/二遍校正会被当成「新句子」再入队一条，
+    // 队列里就会出现同一句的两份（一份草稿一份定稿）。
+    if (segmentId > 0) {
+      final qHit = _pendingQueue.indexWhere((c) => c.segmentId == segmentId);
+      if (qHit >= 0) {
+        final card = _pendingQueue[qHit];
+        _pendingQueue[qHit] = card.copyWith(
+          sourceText: source.isEmpty ? card.sourceText : source,
+          translatedText:
+              translated.isEmpty ? card.translatedText : translated,
+          isFinal: isFinal,
+          isPlaceholder: translated.isEmpty,
+          timestamp: timestamp,
+        );
+        return;
+      }
+    }
+
     // 只要这张卡片还在，就直接原地更新——不依赖「它恰好是最后一张」。
     if (segmentId > 0) {
       final hit = _cards.indexWhere((c) => c.segmentId == segmentId);
@@ -589,21 +650,36 @@ class _OverlayScreenState extends State<OverlayScreen>
         _streamingCardIndex = _cards.length - 1;
       }
       if (isNewSentence) {
-        // 新句子：追加卡片，译文为占位
-        _cards.add(_SentenceCard(
+        // v0.40.6：新句子先进入「隐藏待播队列」，不直接顶掉当前卡片。
+        //
+        // 当前没有卡片（或当前卡片已逐字播完）时立即上屏并开始逐字揭示；
+        // 否则先排队，等当前这句播完再切过去 —— 用户要求「不要一下蹦出
+        // 一堆、也不要没看完就消失」。
+        final incoming = _SentenceCard(
           sourceText: source,
           translatedText: translated.isEmpty ? '' : translated,
           isFinal: isFinal,
           isPlaceholder: translated.isEmpty,
           timestamp: timestamp,
           segmentId: segmentId,
-        ));
-        _streamingCardIndex = _cards.length - 1;
-        // v0.29.0：新句重置揭示进度 —— 否则上一句已揭示的字数会让
-        // 这一句的首字被误判成「已经揭示过」而不做平滑出现。
-        _sourceRevealedRunes = null;
-        _translatedRevealedRunes = null;
-        _stopRevealTimer();
+        );
+        if (_cards.isEmpty || _currentRevealDone) {
+          _cards
+            ..clear()
+            ..add(incoming);
+          _streamingCardIndex = 0;
+          _sourceRevealedRunes = null;
+          _translatedRevealedRunes = null;
+          _stopRevealTimer();
+        } else {
+          _pendingQueue.add(incoming);
+          if (_pendingQueue.length > _kMaxPendingQueue) {
+            _pendingQueue.removeRange(
+              0,
+              _pendingQueue.length - _kMaxPendingQueue,
+            );
+          }
+        }
       } else if (_streamingCardIndex != null &&
           _streamingCardIndex! < _cards.length) {
         // 更新最后一张流式卡片
@@ -666,21 +742,24 @@ class _OverlayScreenState extends State<OverlayScreen>
   /// 规则（对齐 Tomoru 的 backlog pacing 思路）：
   /// - 全文变短（换句 / 被改写）→ 直接跳到全文（不倒退动画）；
   /// - 全文变长 → 已揭示的 rune 数保持不变，由 [_revealTick] 按速度追上新长度；
-  /// - 定稿（isFinal）→ 立即全量揭示（定稿是权威结果，不该再拖）。
+  /// - 定稿（isFinal）→ **v0.40.6：不再瞬间全量揭示**。
+  ///
+  /// ## v0.40.6 为什么改掉「定稿立即全亮」
+  ///
+  /// 用户真机反馈：「一下子蹦出一堆，然后又一下子消失」。旧实现在
+  /// `isFinal == true` 时直接把 `_sourceRevealedRunes / _translatedRevealedRunes`
+  /// 设成全文长度 —— 定稿那一拍整句瞬间铺满，紧接着下一句定稿又把它
+  /// 顶掉，观感就是「蹦一串 → 没了」。
+  ///
+  /// 现在定稿也走逐字揭示，只是允许更快的追赶速度（[_kRevealCatchUpFinal]），
+  /// 并且**已揭示的字不会因为新内容到来而倒退**（只增不减）。
   void _beginReveal(String source, String translated, bool isFinal) {
     _revealSourceFull = source;
     _revealTranslatedFull = translated;
+    _revealIsFinal = isFinal;
 
     final srcRunes = source.runes.length;
     final tgtRunes = translated.runes.length;
-
-    // 定稿：立即全量显示
-    if (isFinal) {
-      _sourceRevealedRunes = srcRunes;
-      _translatedRevealedRunes = tgtRunes;
-      _stopRevealTimer();
-      return;
-    }
 
     // 原文：只增不减（ASR 中间结果会改写前半段，变短时直接跳全量）
     final prevSrc = _sourceRevealedRunes;
@@ -714,7 +793,11 @@ class _OverlayScreenState extends State<OverlayScreen>
     }
     if (_revealTimer?.isActive ?? false) return;
     _lastRevealTick = DateTime.now();
-    _revealTimer = Timer.periodic(_kRevealTick, (_) => _revealTick());
+    // v0.40.6：定稿用 45ms/字 的可读节奏，非定稿仍用 16ms 帧驱动追赶
+    _revealTimer = Timer.periodic(
+      _revealIsFinal ? _kRevealFinalTick : _kRevealTick,
+      (_) => _revealTick(),
+    );
   }
 
   void _stopRevealTimer() {
@@ -723,6 +806,9 @@ class _OverlayScreenState extends State<OverlayScreen>
   }
 
   /// 每帧推进揭示：按 backlog 大小动态提速，最多 _kRevealMaxPerTick 字
+  ///
+  /// v0.40.6：定稿（`_revealIsFinal`）改为「每 [_kRevealFinalTick] 一个字」
+  /// 的固定可读节奏 —— 用户要求「一个字一个字地出，不要一下子蹦一大长串」。
   void _revealTick() {
     if (!mounted) {
       _stopRevealTimer();
@@ -737,6 +823,30 @@ class _OverlayScreenState extends State<OverlayScreen>
     final tgtFull = _revealTranslatedFull.runes.length;
     var srcShown = _sourceRevealedRunes ?? 0;
     var tgtShown = _translatedRevealedRunes ?? 0;
+
+    // 定稿：按固定节奏逐字出（45ms/字），不追积压、不瞬间全亮
+    if (_revealIsFinal) {
+      if (srcShown < srcFull) {
+        srcShown = (srcShown + _kRevealFinalStep).clamp(0, srcFull).toInt();
+      }
+      if (tgtShown < tgtFull) {
+        tgtShown = (tgtShown + _kRevealFinalStep).clamp(0, tgtFull).toInt();
+      }
+      _sourceRevealedRunes = srcShown;
+      _translatedRevealedRunes = tgtShown;
+      setState(() {});
+      _scheduleResize();
+      if (srcShown >= srcFull && tgtShown >= tgtFull) {
+        _stopRevealTimer();
+        if (_pendingQueue.isNotEmpty) {
+          _pumpPendingQueue();
+        } else {
+          // 队列播空：从「这一刻」开始算停留时间，而不是从推送到达时算
+          _armIdleHideTimer();
+        }
+      }
+      return;
+    }
 
     // 追赶速度：积压越多越快，但单帧不超过 _kRevealMaxPerTick
     int stepFor(int backlog) {
@@ -763,7 +873,33 @@ class _OverlayScreenState extends State<OverlayScreen>
     if ((_sourceRevealedRunes ?? 0) >= srcFull &&
         (_translatedRevealedRunes ?? 0) >= tgtFull) {
       _stopRevealTimer();
+      if (_pendingQueue.isNotEmpty) {
+        _pumpPendingQueue();
+      } else {
+        _armIdleHideTimer();
+      }
     }
+  }
+
+  /// 从待播队列取下一条上屏（v0.40.6）
+  ///
+  /// 只有当前卡片逐字播完才会调用 —— 保证每条字幕都能完整显示，
+  /// 不会被后来的新句瞬间顶掉。
+  void _pumpPendingQueue() {
+    if (_pendingQueue.isEmpty) return;
+    if (!_currentRevealDone) return;
+    final next = _pendingQueue.removeAt(0);
+    setState(() {
+      _cards
+        ..clear()
+        ..add(next);
+      _streamingCardIndex = 0;
+      _sourceRevealedRunes = null;
+      _translatedRevealedRunes = null;
+    });
+    _scheduleResize();
+    _beginReveal(next.sourceText, next.translatedText, next.isFinal);
+    _armIdleHideTimer();
   }
 
   /// 把全文按「已揭示 rune 数」截断成当前应显示的文本
@@ -779,13 +915,24 @@ class _OverlayScreenState extends State<OverlayScreen>
   ///
   /// 用户要求：「一段话说完之后，它那个字幕还是会留在那里，
   /// 我希望做一个超时，然后消失的那个限制」。
+  ///
+  /// v0.40.6：**还在逐字输出或有待播字幕时绝不隐藏**。
+  /// 旧实现每次推送都重排倒计时，但定稿瞬间全亮后再无推送 → 6s 后
+  /// 整块清空，用户观感就是「刚蹦出来一堆，然后又一下消失」。
   void _armIdleHideTimer() {
     _idleHideTimer?.cancel();
+    if (_pendingQueue.isNotEmpty) return; // 还有字幕没播
+    if (_cards.isNotEmpty && !_currentRevealDone) return; // 还在逐字输出
     final seconds = _settings.autoHideSeconds;
     if (seconds <= 0) return; // 0 = 永不自动隐藏
     _idleHideTimer = Timer(Duration(seconds: seconds), () {
       if (!mounted) return;
       if (_cards.isEmpty) return;
+      // 到点时如果还有待播内容 / 正在逐字输出，继续等，不打断
+      if (_pendingQueue.isNotEmpty || !_currentRevealDone) {
+        _armIdleHideTimer();
+        return;
+      }
       debugPrint('[Overlay] idle hide after ${seconds}s (cards=${_cards.length})');
       setState(() {
         _cards.clear();
@@ -799,6 +946,7 @@ class _OverlayScreenState extends State<OverlayScreen>
         _translatedRevealedRunes = null;
         _revealSourceFull = '';
         _revealTranslatedFull = '';
+        _revealIsFinal = false;
         _stopRevealTimer();
       });
       _scheduleResize();

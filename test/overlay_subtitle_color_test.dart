@@ -200,4 +200,57 @@ void main() {
       );
     });
   });
+
+  group('字幕逐字输出 + 隐藏待播队列（v0.40.6）', () {
+    late String overlaySrc;
+
+    setUpAll(() {
+      overlaySrc = stripDartComments(
+        File('lib/ui/overlay_screen.dart').readAsStringSync(),
+      );
+    });
+
+    test('定稿不得瞬间全量揭示（必须逐字走完）', () {
+      // 旧实现在 isFinal 时直接把已揭示字数设成全文长度 → 整句瞬间蹦出。
+      expect(
+        RegExp(r'if \(isFinal\) \{\s*_sourceRevealedRunes = srcRunes;')
+            .hasMatch(overlaySrc),
+        false,
+        reason: '定稿瞬间全亮会让字幕「一下蹦出一堆」',
+      );
+      expect(
+        overlaySrc.contains('_kRevealFinalStep'),
+        true,
+        reason: '定稿必须按固定步长逐字揭示',
+      );
+      expect(
+        overlaySrc.contains('_kRevealFinalTick'),
+        true,
+        reason: '定稿必须按固定节奏（45ms/字）推进',
+      );
+    });
+
+    test('必须存在隐藏待播队列，新句不得直接顶掉当前字幕', () {
+      expect(overlaySrc.contains('_pendingQueue'), true);
+      expect(overlaySrc.contains('_pumpPendingQueue'), true);
+      expect(
+        overlaySrc.contains('_kMaxPendingQueue'),
+        true,
+        reason: '待播队列必须有上限，避免无限堆积',
+      );
+    });
+
+    test('还有待播字幕或正在逐字输出时，不得自动隐藏', () {
+      expect(
+        overlaySrc.contains('if (_pendingQueue.isNotEmpty) return;'),
+        true,
+        reason: '队列非空时不能启动自动隐藏倒计时',
+      );
+      expect(
+        overlaySrc.contains('if (_cards.isNotEmpty && !_currentRevealDone)'),
+        true,
+        reason: '逐字输出未完成时不能自动隐藏',
+      );
+    });
+  });
 }
