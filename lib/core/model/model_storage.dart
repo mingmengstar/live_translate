@@ -152,14 +152,17 @@ class ModelStatus {
 
   /// 找出满足某角色的第一个文件名（供引擎加载用）
   ///
-  /// v0.40.5：`tokens` 角色优先返回**流式词表**。目录里同时存在离线引擎的
+  /// v0.40.5：`tokens` 角色**只返回流式词表**。目录里同时存在离线引擎的
   /// tokens-sensevoice.txt / tokens-ja-reazon.txt 时，按文件名排序取第一个
   /// 会拿到离线词表，配给流式权重必然加载失败甚至原生崩溃。
+  /// 只有离线词表时返回 null（调用方会按「缺 tokens」处理），
+  /// 而不是把离线词表塞给流式引擎。
   String? fileForRole(String role) {
     if (role == 'tokens') {
       for (final name in presentFiles) {
         if (ModelStorage.isStreamingTokensFileName(name)) return name;
       }
+      return null;
     }
     for (final name in presentFiles) {
       if (ModelStorage.matchRole(name, role)) return name;
